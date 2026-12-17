@@ -1,0 +1,226 @@
+export type AssetType =
+  | 'server'
+  | 'workstation'
+  | 'switch'
+  | 'router'
+  | 'printer'
+  | 'iot'
+  | 'storage'
+  | 'access_point'
+  | 'unknown';
+
+export type AssetStatus = 'online' | 'offline' | 'warning' | 'unknown';
+export type Criticality = 'critical' | 'high' | 'medium' | 'low';
+export type Severity = 'critical' | 'high' | 'medium' | 'low';
+export type DiscoverySource = 'snmp' | 'ssh' | 'wmi' | 'cloud' | 'network' | 'manual';
+export type Protocol = 'snmp' | 'ssh' | 'wmi' | 'cloud';
+export type ScanMode = 'live' | 'demo';
+
+export interface WmiRuntime {
+  backend: 'windows' | 'impacket' | null;
+  command: string | null;
+  note: string;
+  setupCommand: string | null;
+}
+
+type ScanStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export interface PortInfo {
+  port: number;
+  protocol: 'tcp' | 'udp';
+  service: string;
+  product?: string;
+  exposed?: boolean;
+}
+
+export interface Asset {
+  id: string;
+  externalId: string | null;
+  hostname: string;
+  ip: string | null;
+  mac: string | null;
+  type: AssetType;
+  manufacturer: string | null;
+  model: string | null;
+  serial: string | null;
+  os: string | null;
+  osVersion: string | null;
+  firmware: string | null;
+  status: AssetStatus;
+  criticality: Criticality;
+  location: string | null;
+  department: string | null;
+  owner: string | null;
+  subnet: string | null;
+  vlan: string | null;
+  gateway: string | null;
+  uptimeHours: number | null;
+  cpuModel: string | null;
+  cpuCores: number | null;
+  memoryGb: number | null;
+  diskGb: number | null;
+  openPorts: PortInfo[];
+  sources: DiscoverySource[];
+  tags: string[];
+  notes: string;
+  cloudProvider: string | null;
+  cloudRegion: string | null;
+  cloudAccountId: string | null;
+  instanceType: string | null;
+  firstSeen: string;
+  lastSeen: string;
+  lastScanId: string | null;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AssetInput = Partial<Omit<Asset, 'id' | 'firstSeen' | 'lastSeen' | 'createdAt' | 'updatedAt'>> & {
+  hostname?: string;
+  ip?: string | null;
+};
+
+export interface Finding {
+  id: string;
+  assetId: string;
+  assetHostname?: string;
+  assetIp?: string | null;
+  assetType?: AssetType;
+  title: string;
+  description: string;
+  severity: Severity;
+  category: string;
+  remediation: string;
+  status: 'open' | 'resolved';
+  detectedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ScanLogEntry {
+  t: string;
+  message: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+}
+
+export interface Scan {
+  id: string;
+  name: string;
+  target: string;
+  profile: string;
+  mode: ScanMode;
+  protocols: Protocol[];
+  credentialIds: string[];
+  status: ScanStatus;
+  progress: number;
+  phase: string;
+  discovered: number;
+  updated: number;
+  failed: number;
+  startedAt: string | null;
+  completedAt: string | null;
+  durationMs: number | null;
+  logs: ScanLogEntry[];
+  error: string | null;
+  createdAt: string;
+}
+
+export interface Credential {
+  id: string;
+  name: string;
+  protocol: 'snmp' | 'ssh' | 'wmi';
+  kind: 'snmp_v2c' | 'snmp_v3' | 'ssh_password' | 'ssh_key' | 'wmi';
+  hostHint: string | null;
+  username: string | null;
+  summary: string;
+  fields: Record<string, string>;
+  isDemo: boolean;
+  lastUsedAt: string | null;
+  lastTestStatus: 'ok' | 'failed' | null;
+  lastTestMessage: string | null;
+  createdAt: string;
+}
+
+export type CloudProvider = 'aws' | 'azure' | 'gcp';
+
+export interface CloudAccount {
+  id: string;
+  provider: CloudProvider;
+  name: string;
+  accountId: string;
+  regions: string[];
+  summary: string;
+  status: 'connected' | 'error' | 'syncing' | 'sample';
+  assetCount: number;
+  lastSync: string | null;
+  lastError: string | null;
+  isDemo: boolean;
+  fields: Record<string, string>;
+  createdAt: string;
+}
+
+export interface Schedule {
+  id: string;
+  name: string;
+  target: string;
+  profile: string;
+  mode: ScanMode;
+  protocols: Protocol[];
+  cadence: 'hourly' | 'daily' | 'weekly';
+  nextRun: string | null;
+  lastRun: string | null;
+  enabled: boolean;
+  isDemo: boolean;
+  createdAt: string;
+}
+
+export interface Activity {
+  id: string;
+  type: 'discovery' | 'scan' | 'cloud' | 'finding' | 'system' | 'asset';
+  title: string;
+  detail: string;
+  assetId: string | null;
+  createdAt: string;
+}
+
+export interface OverviewData {
+  stats: {
+    totalAssets: number;
+    online: number;
+    offline: number;
+    warning: number;
+    unknown: number;
+    discoveredThisWeek: number;
+    openFindings: number;
+    criticalFindings: number;
+    sources: number;
+    coveragePercent: number;
+    lastScanAt: string | null;
+    lastScanName: string | null;
+    lastScanStatus: string | null;
+  };
+  typeDistribution: { key: AssetType; label: string; count: number }[];
+  sourceDistribution: { key: DiscoverySource; label: string; count: number }[];
+  statusDistribution: { key: AssetStatus; label: string; count: number }[];
+  locationDistribution: { location: string; count: number; online: number }[];
+  severityDistribution: { key: Severity; label: string; count: number }[];
+  osFamilies: { name: string; count: number }[];
+  recentAssets: Asset[];
+  recentScans: Scan[];
+  recentActivity: Activity[];
+  protocolHealth: {
+    key: Protocol;
+    label: string;
+    assets: number;
+    status: 'operational' | 'needs_setup';
+    detail: string;
+  }[];
+  attention: { id: string; title: string; detail: string; severity: Severity; assetId: string; createdAt: string }[];
+}
+
+export interface Paged<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pages: number;
+}

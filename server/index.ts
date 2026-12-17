@@ -1,0 +1,619 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AssetStatus, CloudProvider, Criticality, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
+import { maskSecret } from './crypto';
+import {
+  CRITICALITIES,
+  STATUSES,
+  addActivity,
+  createCloudAccount,
+  createCredential,
+  createScan,
+  createSchedule,
+  db,
+  deleteAsset,
+  deleteCloudAccount,
+  deleteCredential,
+  deleteSchedule,
+  failStaleScans,
+  getAsset,
+  getCloudAccount,
+  getCredential,
+  getDataCounts,
+  getFinding,
+  getOverviewData,
+  getScan,
+  initSchema,
+  listActivity,
+  listAssets,
+  listCloudAccounts,
+  listCredentials,
+  listFindings,
+  listScans,
+  listSchedules,
+  setFindingStatus,
+  TYPE_LABELS,
+  updateAssetDetails,
+  updateSchedule,
+  type AssetQuery,
+} from './db';
+import { expandTargets } from './collectors/network';
+import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
+import { seedIfEmpty } from './seed';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const PORT = Number(process.env.PORT) || 3000;
+
+initSchema();
+const seeded = seedIfEmpty();
+failStaleScans();
+startScheduleRunner();
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function str(value: unknown, max = 200): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function required(value: unknown, label: string, max = 200): string {
+  const s = str(value, max);
+  if (!s) throw new HttpError(400, `${label} is required.`);
+  return s;
+}
+
+function isPrivateIp(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+}
+
+const DEFAULT_PROTOCOLS: Record<string, Protocol[]> = {
+  quick: ['snmp'],
+  deep: ['snmp', 'wmi', 'ssh'],
+  'windows-wmi': ['snmp', 'wmi'],
+  'network-snmp': ['snmp', 'ssh'],
+  'linux-ssh': ['snmp', 'ssh'],
+  custom: ['snmp'],
+};
+
+const PROFILE_LABELS: Record<string, string> = {
+  quick: 'Quick sweep',
+  deep: 'Deep inventory',
+  'windows-wmi': 'Windows fleet',
+  'network-snmp': 'Network gear',
+  'linux-ssh': 'Linux servers',
+  custom: 'Custom',
+};
+
+const VALID_PROTOCOLS: Protocol[] = ['snmp', 'wmi', 'ssh'];
+
+function normalizeProtocols(raw: unknown, profile: string): Protocol[] {
+  const source = Array.isArray(raw) && raw.length ? raw : DEFAULT_PROTOCOLS[profile] ?? ['snmp'];
+  const protocols = Array.from(new Set(source.filter((p): p is Protocol => VALID_PROTOCOLS.includes(p as Protocol))));
+  if (!protocols.length) throw new HttpError(400, 'Select at least one collection protocol (SNMP, WMI or SSH).');
+  return protocols;
+}
+
+// ── Health & overview ────────────────────────────────────────
+
+app.get('/api/health', (_req, res) => {
+  const overview = getOverviewData();
+  res.json({
+    ok: true,
+    name: 'Sightline',
+    counts: getDataCounts(),
+    openFindings: overview.stats.openFindings,
+    criticalFindings: overview.stats.criticalFindings,
+    activeScans: overview.recentScans.filter((s) => s.status === 'running' || s.status === 'queued').length,
+    protocolHealth: overview.protocolHealth,
+    time: new Date().toISOString(),
+  });
+});
+
+app.get('/api/overview', (_req, res) => {
+  res.json(getOverviewData());
+});
+
+// ── Assets ───────────────────────────────────────────────────
+
+app.get('/api/assets/meta', (_req, res) => {
+  const locations = (db.prepare("SELECT DISTINCT location FROM assets WHERE location IS NOT NULL AND location != '' ORDER BY location").all() as { location: string }[]).map((r) => r.location);
+  const types = (db.prepare('SELECT type, COUNT(*) AS count FROM assets GROUP BY type').all() as { type: string; count: number }[]);
+  res.json({ locations, types });
+});
+
+function exportQuery(req: Request): AssetQuery {
+  return {
+    search: str(req.query.search, 120) || undefined,
+    type: str(req.query.type, 60) || undefined,
+    status: str(req.query.status, 20) || undefined,
+    source: str(req.query.source, 20) || undefined,
+    location: str(req.query.location, 80) || undefined,
+    criticality: str(req.query.criticality, 20) || undefined,
+    sort: str(req.query.sort, 30) || undefined,
+    order: str(req.query.order, 8) || undefined,
+    pageSize: 100000,
+    page: 1,
+  };
+}
+
+function csvCell(value: unknown): string {
+  const s = value === null || value === undefined ? '' : String(value);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+app.get('/api/export/assets.csv', (req, res) => {
+  const { items, total } = listAssets(exportQuery(req));
+  const headers = [
+    'Asset ID', 'Hostname', 'IP address', 'MAC address', 'Type', 'Manufacturer', 'Model', 'Serial', 'OS', 'OS version',
+    'Firmware', 'Status', 'Criticality', 'Location', 'Department', 'Owner', 'Subnet', 'VLAN', 'Gateway', 'Sources',
+    'Open ports', 'Tags', 'Cloud provider', 'Cloud region', 'Instance type', 'First seen', 'Last seen', 'Notes',
+  ];
+  const rows = items.map((a) => [
+    a.id, a.hostname, a.ip, a.mac, TYPE_LABELS[a.type] ?? a.type, a.manufacturer, a.model, a.serial, a.os, a.osVersion, a.firmware,
+    a.status, a.criticality, a.location, a.department, a.owner, a.subnet, a.vlan, a.gateway, a.sources.join('; '),
+    a.openPorts.map((p) => `${p.port}/${p.protocol} ${p.service}`).join('; '), a.tags.join('; '), a.cloudProvider, a.cloudRegion, a.instanceType,
+    a.firstSeen, a.lastSeen, a.notes.replace(/\s+/g, ' '),
+  ]);
+  const csv = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const date = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="sightline-inventory-${date}.csv"`);
+  res.setHeader('X-Total-Count', String(total));
+  res.send(`\uFEFF${csv}\r\n`);
+});
+
+app.get('/api/export/assets.json', (req, res) => {
+  const { items, total } = listAssets(exportQuery(req));
+  const date = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Disposition', `attachment; filename="sightline-inventory-${date}.json"`);
+  res.json({ exportedAt: new Date().toISOString(), generator: 'Sightline agentless inventory', count: total, assets: items });
+});
+
+app.get('/api/assets', (req, res) => {
+  const query: AssetQuery = {
+    search: str(req.query.search, 120) || undefined,
+    type: str(req.query.type, 60) || undefined,
+    status: str(req.query.status, 20) || undefined,
+    source: str(req.query.source, 20) || undefined,
+    location: str(req.query.location, 80) || undefined,
+    criticality: str(req.query.criticality, 20) || undefined,
+    sort: str(req.query.sort, 30) || undefined,
+    order: str(req.query.order, 8) || undefined,
+    page: Number(req.query.page) || 1,
+    pageSize: Number(req.query.pageSize) || 12,
+  };
+  res.json(listAssets(query));
+});
+
+app.get('/api/assets/:id', (req, res) => {
+  const asset = getAsset(req.params.id);
+  if (!asset) throw new HttpError(404, 'Asset not found.');
+  const findings = listFindings({ assetId: asset.id });
+  const activity = listActivity(200).filter((a) => a.assetId === asset.id).slice(0, 10);
+  const lastScan = asset.lastScanId ? getScan(asset.lastScanId) : null;
+  res.json({ asset, findings, activity, lastScan });
+});
+
+app.patch('/api/assets/:id', (req, res) => {
+  const existing = getAsset(req.params.id);
+  if (!existing) throw new HttpError(404, 'Asset not found.');
+  const body = req.body ?? {};
+  const patch: Parameters<typeof updateAssetDetails>[1] = {};
+  if ('criticality' in body) {
+    if (!CRITICALITIES.includes(body.criticality)) throw new HttpError(400, 'Invalid criticality.');
+    patch.criticality = body.criticality as Criticality;
+  }
+  if ('status' in body) {
+    if (!STATUSES.includes(body.status)) throw new HttpError(400, 'Invalid status.');
+    patch.status = body.status as AssetStatus;
+  }
+  for (const key of ['owner', 'location', 'department'] as const) {
+    if (key in body) {
+      if (body[key] !== null && typeof body[key] !== 'string') throw new HttpError(400, `Invalid ${key}.`);
+      patch[key] = body[key] === null ? null : str(body[key], 120) || null;
+    }
+  }
+  if ('notes' in body) {
+    if (typeof body.notes !== 'string') throw new HttpError(400, 'Notes must be text.');
+    patch.notes = body.notes.slice(0, 4000);
+  }
+  if ('tags' in body) {
+    if (!Array.isArray(body.tags) || body.tags.some((t: unknown) => typeof t !== 'string')) throw new HttpError(400, 'Tags must be a list of text values.');
+    patch.tags = Array.from(new Set((body.tags as string[]).map((t) => t.trim().toLowerCase().slice(0, 32)).filter(Boolean))).slice(0, 16);
+  }
+  const updated = updateAssetDetails(existing.id, patch);
+  const changed = Object.keys(patch).filter((k) => JSON.stringify((existing as any)[k]) !== JSON.stringify((updated as any)[k]));
+  if (changed.length) addActivity('asset', `${existing.hostname} updated`, `Changed ${changed.join(', ')}`, existing.id);
+  res.json({ asset: updated });
+});
+
+app.delete('/api/assets/:id', (req, res) => {
+  const existing = getAsset(req.params.id);
+  if (!existing) throw new HttpError(404, 'Asset not found.');
+  deleteAsset(existing.id);
+  addActivity('asset', `${existing.hostname} removed`, `Asset record deleted from inventory${existing.ip ? ` (${existing.ip})` : ''}`);
+  res.json({ ok: true });
+});
+
+// ── Findings ─────────────────────────────────────────────────
+
+app.get('/api/findings', (req, res) => {
+  const status = str(req.query.status, 20) || 'all';
+  const severity = str(req.query.severity, 20) || 'all';
+  const category = str(req.query.category, 80) || 'all';
+  const assetId = str(req.query.assetId, 60) || undefined;
+  const items = listFindings({ status, severity, category, assetId });
+  const all = listFindings({});
+  const countBy = (s: Severity) => all.filter((f) => f.status === 'open' && f.severity === s).length;
+  res.json({
+    items,
+    total: items.length,
+    summary: {
+      open: all.filter((f) => f.status === 'open').length,
+      resolved: all.filter((f) => f.status === 'resolved').length,
+      critical: countBy('critical'), high: countBy('high'), medium: countBy('medium'), low: countBy('low'),
+    },
+    categories: Array.from(new Set(all.map((f) => f.category))).sort(),
+  });
+});
+
+app.patch('/api/findings/:id', (req, res) => {
+  const status = str(req.body?.status, 20);
+  if (status !== 'open' && status !== 'resolved') throw new HttpError(400, 'Status must be "open" or "resolved".');
+  const existing = getFinding(req.params.id);
+  if (!existing) throw new HttpError(404, 'Finding not found.');
+  const updated = setFindingStatus(existing.id, status);
+  addActivity('finding', status === 'resolved' ? `Resolved: ${existing.title}` : `Reopened: ${existing.title}`, existing.assetHostname ? `${existing.assetHostname} · ${existing.category}` : existing.category, existing.assetId);
+  res.json({ finding: updated });
+});
+
+// ── Scans ────────────────────────────────────────────────────
+
+app.get('/api/scans', (_req, res) => {
+  const items = listScans(100);
+  res.json({ items, active: items.filter((s) => s.status === 'running' || s.status === 'queued') });
+});
+
+app.get('/api/scans/:id', (req, res) => {
+  const scan = getScan(req.params.id);
+  if (!scan) throw new HttpError(404, 'Scan not found.');
+  res.json(scan);
+});
+
+app.post('/api/scans', (req, res) => {
+  const body = req.body ?? {};
+  const target = required(body.target, 'Target', 80);
+  const mode: ScanMode = body.mode === 'demo' ? 'demo' : 'live';
+  const profile = Object.prototype.hasOwnProperty.call(PROFILE_LABELS, body.profile) ? body.profile : 'custom';
+  const protocols = normalizeProtocols(body.protocols, profile);
+
+  let expanded: ReturnType<typeof expandTargets>;
+  try {
+    expanded = expandTargets(target);
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Invalid target.');
+  }
+  if (mode === 'live') {
+    const nonPrivate = expanded.targets.filter((ip) => !isPrivateIp(ip));
+    if (nonPrivate.length) {
+      throw new HttpError(400, 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Use Demo lab mode to preview with other addresses.');
+    }
+  }
+
+  const credentialIds: string[] = Array.isArray(body.credentialIds)
+    ? Array.from(new Set<string>(body.credentialIds.filter((id: unknown): id is string => typeof id === 'string' && !!getCredential(id))))
+    : [];
+  const name = str(body.name, 80) || `${target} ${mode === 'demo' ? 'demo sweep' : 'sweep'}`;
+  const scan = createScan({ name, target, profile, mode, protocols, credentialIds });
+  addActivity('scan', `${mode === 'demo' ? 'Demo scan' : 'Scan'} started: ${scan.name}`, `${target} · ${protocols.map((p) => p.toUpperCase()).join(', ')} · ${PROFILE_LABELS[profile] ?? profile}`);
+  startScan(scan.id);
+  res.status(201).json({ scan: getScan(scan.id) });
+});
+
+// ── Credentials ──────────────────────────────────────────────
+
+app.get('/api/credentials', (_req, res) => {
+  res.json({ items: listCredentials(), runtime: listConnectorRuntime() });
+});
+
+const KIND_PROTOCOL: Record<string, 'snmp' | 'ssh' | 'wmi'> = {
+  snmp_v2c: 'snmp', snmp_v3: 'snmp', ssh_password: 'ssh', ssh_key: 'ssh', wmi: 'wmi',
+};
+
+app.post('/api/credentials', (req, res) => {
+  const body = req.body ?? {};
+  const name = required(body.name, 'Profile name', 80);
+  const kind = str(body.kind, 20);
+  if (!KIND_PROTOCOL[kind]) throw new HttpError(400, 'Choose a valid credential type.');
+  const protocol = KIND_PROTOCOL[kind];
+  const hostHint = str(body.hostHint, 120) || null;
+  const usernameRaw = str(body.username, 120);
+  const fields = body.fields && typeof body.fields === 'object' ? body.fields : {};
+  const secretIn = body.secret && typeof body.secret === 'object' ? body.secret : {};
+  const portRaw = Number(fields.port) || (kind === 'snmp_v2c' || kind === 'snmp_v3' ? 161 : kind === 'ssh_password' || kind === 'ssh_key' ? 22 : 0);
+  if (portRaw && (portRaw < 1 || portRaw > 65535)) throw new HttpError(400, 'Port must be between 1 and 65535.');
+
+  let username: string | null = usernameRaw || null;
+  let summary = '';
+  let meta: Record<string, string> = {};
+  let secret: Record<string, string> = {};
+
+  if (kind === 'snmp_v2c') {
+    const community = required(secretIn.community, 'Community string', 200);
+    meta = { port: String(portRaw || 161) };
+    secret = { community };
+    summary = `Community · ${maskSecret(community)}`;
+  } else if (kind === 'snmp_v3') {
+    username = required(usernameRaw, 'SNMPv3 username', 80);
+    const securityLevel = ['noAuthNoPriv', 'authNoPriv', 'authPriv'].includes(fields.securityLevel) ? fields.securityLevel : 'authPriv';
+    const authProtocols = ['md5', 'sha', 'sha224', 'sha256', 'sha384', 'sha512'];
+    const privProtocols = ['des', 'aes', 'aes256b', 'aes256r'];
+    const authProtocol = authProtocols.includes(fields.authProtocol) ? fields.authProtocol : 'sha';
+    const privProtocol = privProtocols.includes(fields.privProtocol) ? fields.privProtocol : 'aes';
+    if (securityLevel !== 'noAuthNoPriv') {
+      secret.authKey = required(secretIn.authKey, 'Authentication key', 200);
+    }
+    if (securityLevel === 'authPriv') {
+      secret.privKey = required(secretIn.privKey, 'Privacy key', 200);
+    }
+    meta = { port: String(portRaw || 161), securityLevel, authProtocol, privProtocol };
+    summary = `${securityLevel} · ${authProtocol.toUpperCase()} / ${privProtocol.toUpperCase()}`;
+  } else if (kind === 'ssh_password') {
+    username = required(usernameRaw, 'Username', 80);
+    const password = required(secretIn.password, 'Password', 300);
+    meta = { port: String(portRaw || 22) };
+    secret = { password };
+    summary = 'Password authentication';
+  } else if (kind === 'ssh_key') {
+    username = required(usernameRaw, 'Username', 80);
+    const privateKey = required(secretIn.privateKey, 'Private key', 12000);
+    meta = { port: String(portRaw || 22) };
+    secret = { privateKey, passphrase: str(secretIn.passphrase, 300) };
+    summary = `Private key · ${secret.passphrase ? 'with passphrase' : 'no passphrase'}`;
+  } else if (kind === 'wmi') {
+    username = required(usernameRaw, 'Username', 120);
+    const password = required(secretIn.password, 'Password', 300);
+    const domain = str(fields.domain, 80);
+    meta = { domain };
+    secret = { password };
+    summary = domain ? `Domain ${domain} · least privilege` : 'Local account · least privilege';
+  }
+
+  const credential = createCredential({ name, protocol, kind: kind as any, hostHint, username, summary, meta, secret, isDemo: false });
+  addActivity('system', 'Credential profile added', `${name} · ${protocol.toUpperCase()} · secrets encrypted at rest`);
+  res.status(201).json({ credential });
+});
+
+app.delete('/api/credentials/:id', (req, res) => {
+  const existing = getCredential(req.params.id);
+  if (!existing) throw new HttpError(404, 'Credential profile not found.');
+  deleteCredential(existing.id);
+  addActivity('system', 'Credential profile removed', existing.name);
+  res.json({ ok: true });
+});
+
+app.post('/api/credentials/:id/test', async (req, res) => {
+  try {
+    const result = await runCredentialTest(req.params.id, str(req.body?.host, 80) || undefined);
+    res.json({ ...result, credential: getCredential(req.params.id) });
+  } catch (err) {
+    const status = err instanceof HttpError ? err.status : 400;
+    res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// ── Cloud accounts ───────────────────────────────────────────
+
+app.get('/api/cloud', (_req, res) => {
+  res.json({ items: listCloudAccounts(), runtime: listConnectorRuntime() });
+});
+
+function parseRegions(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,\s]+/) : [];
+  return Array.from(new Set(raw.map((r) => String(r).trim().toLowerCase()).filter((r) => /^[a-z0-9-]{2,32}$/.test(r)))).slice(0, 12);
+}
+
+app.post('/api/cloud', (req, res) => {
+  const body = req.body ?? {};
+  const provider = str(body.provider, 10) as CloudProvider;
+  if (!['aws', 'azure', 'gcp'].includes(provider)) throw new HttpError(400, 'Choose AWS, Azure or Google Cloud.');
+  const name = required(body.name, 'Account name', 80);
+  const fields = body.fields && typeof body.fields === 'object' ? body.fields : {};
+  const regions = parseRegions(body.regions);
+
+  if (provider === 'aws') {
+    const accessKeyId = required(fields.accessKeyId, 'Access key ID', 200);
+    const secretAccessKey = required(fields.secretAccessKey, 'Secret access key', 300);
+    const sessionToken = str(fields.sessionToken, 2000);
+    if (!regions.length) regions.push('us-east-1');
+    const accountId = str(body.accountId, 40) || 'AWS account';
+    const account = createCloudAccount({
+      provider, name, accountId, regions,
+      summary: `Read-only IAM key · ${maskSecret(accessKeyId)}`,
+      meta: { accessKeyHint: maskSecret(accessKeyId) },
+      secret: { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) },
+      status: 'connected', isDemo: false,
+    });
+    addActivity('cloud', 'Cloud account connected', `${name} · AWS · regions: ${regions.join(', ')}`);
+    res.status(201).json({ account });
+    return;
+  }
+
+  if (provider === 'azure') {
+    const tenantId = required(fields.tenantId, 'Tenant ID', 100);
+    const clientId = required(fields.clientId, 'Client ID', 100);
+    const clientSecret = required(fields.clientSecret, 'Client secret', 400);
+    const subscriptionId = required(fields.subscriptionId, 'Subscription ID', 100);
+    const account = createCloudAccount({
+      provider, name, accountId: subscriptionId, regions,
+      summary: 'Reader role · App registration',
+      meta: { tenantId, clientId, subscriptionId },
+      secret: { tenantId, clientId, clientSecret, subscriptionId },
+      status: 'connected', isDemo: false,
+    });
+    addActivity('cloud', 'Cloud account connected', `${name} · Azure subscription ${subscriptionId.slice(0, 8)}…`);
+    res.status(201).json({ account });
+    return;
+  }
+
+  const rawKey = fields.serviceAccountJson;
+  let parsed: { client_email?: string; private_key?: string; project_id?: string };
+  try {
+    parsed = typeof rawKey === 'string' ? JSON.parse(rawKey) : rawKey ?? {};
+  } catch {
+    throw new HttpError(400, 'The service account key must be valid JSON. Paste the full JSON key file.');
+  }
+  if (!parsed.client_email || !parsed.private_key) throw new HttpError(400, 'The service account key is missing client_email or private_key.');
+  const projectId = str(fields.projectId, 100) || str(parsed.project_id, 100);
+  if (!projectId) throw new HttpError(400, 'Project ID is required.');
+  const account = createCloudAccount({
+    provider, name, accountId: projectId, regions: [],
+    summary: 'Read-only service account · Compute Viewer',
+    meta: { projectId, clientEmail: parsed.client_email },
+    secret: { serviceAccountJson: JSON.stringify(parsed), projectId },
+    status: 'connected', isDemo: false,
+  });
+  addActivity('cloud', 'Cloud account connected', `${name} · Google Cloud project ${projectId}`);
+  res.status(201).json({ account });
+});
+
+app.delete('/api/cloud/:id', (req, res) => {
+  const existing = getCloudAccount(req.params.id);
+  if (!existing) throw new HttpError(404, 'Cloud account not found.');
+  deleteCloudAccount(existing.id);
+  addActivity('cloud', 'Cloud account removed', existing.name);
+  res.json({ ok: true });
+});
+
+app.post('/api/cloud/:id/sync', async (req, res) => {
+  try {
+    const result = await syncCloudAccount(req.params.id);
+    res.json({ ok: true, ...result, account: getCloudAccount(req.params.id) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const status = /not found|sample cloud account/i.test(message) ? 400 : 502;
+    res.status(status).json({ error: message });
+  }
+});
+
+// ── Schedules ────────────────────────────────────────────────
+
+app.get('/api/schedules', (_req, res) => {
+  res.json({ items: listSchedules() });
+});
+
+app.post('/api/schedules', (req, res) => {
+  const body = req.body ?? {};
+  const target = required(body.target, 'Target', 80);
+  const mode: ScanMode = body.mode === 'demo' ? 'demo' : 'live';
+  const profile = Object.prototype.hasOwnProperty.call(PROFILE_LABELS, body.profile) ? body.profile : 'custom';
+  const protocols = normalizeProtocols(body.protocols, profile);
+  const cadence: Schedule['cadence'] = ['hourly', 'daily', 'weekly'].includes(body.cadence) ? body.cadence : 'daily';
+  try {
+    const expanded = expandTargets(target);
+    if (mode === 'live' && expanded.targets.some((ip) => !isPrivateIp(ip))) {
+      throw new Error('Scheduled live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges.');
+    }
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Invalid target.');
+  }
+  const cadenceMs = cadence === 'hourly' ? 3600000 : cadence === 'weekly' ? 7 * 86400000 : 86400000;
+  const schedule = createSchedule({
+    name: str(body.name, 80) || `${target} ${cadence} sweep`, target, profile, mode, protocols, cadence,
+    nextRun: new Date(Date.now() + cadenceMs).toISOString(), isDemo: false,
+  });
+  addActivity('system', 'Schedule created', `${schedule.name} · ${cadence} · next run ${new Date(schedule.nextRun!).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}`);
+  res.status(201).json({ schedule });
+});
+
+app.patch('/api/schedules/:id', (req, res) => {
+  const body = req.body ?? {};
+  if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
+  const schedules = listSchedules();
+  const existing = schedules.find((s) => s.id === req.params.id);
+  if (!existing) throw new HttpError(404, 'Schedule not found.');
+  if (existing.isDemo) throw new HttpError(400, 'This is a sample schedule. Create a new schedule to automate real scans.');
+  let nextRun = existing.nextRun;
+  const cadenceMs = existing.cadence === 'hourly' ? 3600000 : existing.cadence === 'weekly' ? 7 * 86400000 : 86400000;
+  if (body.enabled && (!nextRun || new Date(nextRun).getTime() < Date.now())) nextRun = new Date(Date.now() + cadenceMs).toISOString();
+  const schedule = updateSchedule(existing.id, { enabled: body.enabled, nextRun });
+  res.json({ schedule });
+});
+
+app.delete('/api/schedules/:id', (req, res) => {
+  if (!deleteSchedule(req.params.id)) throw new HttpError(404, 'Schedule not found.');
+  res.json({ ok: true });
+});
+
+app.get('/api/meta', (_req, res) => {
+  res.json({
+    typeLabels: TYPE_LABELS,
+    profiles: Object.entries(PROFILE_LABELS).map(([key, label]) => ({ key, label, protocols: DEFAULT_PROTOCOLS[key] ?? [] })),
+    seeded,
+  });
+});
+
+// ── Static frontend (production build) ───────────────────────
+
+const distDir = path.join(ROOT, 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+} else {
+  app.get('/', (_req, res) => {
+    res.type('text/plain').send('Sightline API is running. Build the frontend with "npm run build" or run "npm run dev" and open http://localhost:5173.');
+  });
+}
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API route not found.' });
+});
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ error: err.message });
+    return;
+  }
+  if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Request body is not valid JSON.' });
+    return;
+  }
+  console.error('[api] Unhandled error:', err);
+  res.status(500).json({ error: 'Unexpected server error. Check the server log for details.' });
+});
+
+const server = app.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n  Sightline API + UI listening on http://localhost:${PORT}`);
+  console.log(`  Database: ${db ? 'data/sightline.db' : 'unavailable'} · ${seeded ? 'sample workspace seeded' : 'existing data loaded'}\n`);
+});
+
+function shutdown() {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

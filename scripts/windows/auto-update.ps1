@@ -1,0 +1,143 @@
+param(
+  [int]$Port = 3000,
+  [int]$IntervalSeconds = 300
+)
+
+$ErrorActionPreference = 'Stop'
+$env:GIT_TERMINAL_PROMPT = '0'
+
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$StateDir = Join-Path $Root '.sightline'
+$LogDir = Join-Path $Root 'logs'
+$LogFile = Join-Path $LogDir 'updater.log'
+$BuildLog = Join-Path $LogDir 'build.log'
+$PidFile = Join-Path $StateDir 'sightline.pid'
+$BuiltFile = Join-Path $StateDir 'built-commit'
+New-Item -ItemType Directory -Force -Path $StateDir, $LogDir | Out-Null
+
+function Write-Log {
+  param([string]$Message)
+  $line = '[{0}] {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message
+  Add-Content -Path $LogFile -Value $line
+}
+
+function Limit-Log {
+  if ((Test-Path $LogFile) -and ((Get-Item $LogFile).Length -gt 1MB)) {
+    Move-Item -Path $LogFile -Destination "$LogFile.old" -Force
+  }
+}
+
+function Test-Sightline {
+  try {
+    $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/health" -UseBasicParsing -TimeoutSec 3
+    return $response.StatusCode -eq 200
+  } catch {
+    return $false
+  }
+}
+
+function Get-Npm {
+  $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if (-not $npm) { throw 'npm.cmd was not found on PATH. Install Node.js 24 or newer.' }
+  return $npm.Source
+}
+
+function Stop-Sightline {
+  if (-not (Test-Path $PidFile)) { return }
+  $pidText = Get-Content -Path $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($pidText -and $pidText.Trim() -match '^\d+$') {
+    $processId = [int]$pidText.Trim()
+    $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+    if ($process) {
+      & taskkill.exe /PID $processId /T /F 2>$null | Out-Null
+      Write-Log "Stopped Sightline process tree $processId."
+    }
+  }
+  Remove-Item -Path $PidFile -Force -ErrorAction SilentlyContinue
+}
+
+function Start-Sightline {
+  Get-Npm | Out-Null
+  $stdout = Join-Path $LogDir 'app.log'
+  $stderr = Join-Path $LogDir 'app-error.log'
+  $env:PORT = [string]$Port
+  $process = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'npm start') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+  Set-Content -Path $PidFile -Value $process.Id -Encoding ascii
+  Write-Log "Started Sightline (PID $($process.Id)) on port $Port."
+}
+
+function Sync-Source {
+  & git -C $Root fetch --quiet origin
+  if ($LASTEXITCODE -ne 0) { throw 'git fetch failed.' }
+  $head = (& git -C $Root rev-parse HEAD | Out-String).Trim()
+  $remote = (& git -C $Root rev-parse 'origin/main' | Out-String).Trim()
+  if ($head -ne $remote) {
+    & git -C $Root pull --ff-only --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'git pull failed. Check for local file changes on the laptop.' }
+    Write-Log "Pulled commit $remote."
+  }
+}
+
+function Ensure-Built {
+  $head = (& git -C $Root rev-parse HEAD | Out-String).Trim()
+  $built = ''
+  if (Test-Path $BuiltFile) {
+    $built = (Get-Content -Path $BuiltFile -Raw -ErrorAction SilentlyContinue | Out-String).Trim()
+  }
+  $distIndex = Join-Path $Root 'dist\index.html'
+  if ($built -eq $head -and (Test-Path $distIndex) -and (Test-Path (Join-Path $Root 'node_modules'))) {
+    return $false
+  }
+
+  $npm = Get-Npm
+  Write-Log "Installing packages and building commit $head. This can take a minute."
+  & $npm ci --no-audit --no-fund *> $BuildLog
+  if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE. See logs\build.log." }
+  & $npm run build *>> $BuildLog
+  if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE. See logs\build.log." }
+  Set-Content -Path $BuiltFile -Value $head -Encoding ascii
+  Write-Log "Build finished for commit $head."
+  return $true
+}
+
+Write-Log "Updater started. Port $Port. Check interval $IntervalSeconds seconds."
+
+while ($true) {
+  Limit-Log
+  $rebuilt = $false
+  $buildFailed = $false
+
+  if (Test-Path (Join-Path $Root '.git')) {
+    try {
+      Sync-Source
+    } catch {
+      Write-Log "Update check failed: $($_.Exception.Message)"
+    }
+    try {
+      $rebuilt = Ensure-Built
+    } catch {
+      $buildFailed = $true
+      Write-Log "Build failed: $($_.Exception.Message)"
+    }
+  }
+
+  try {
+    $healthy = Test-Sightline
+    if (-not $healthy) {
+      if ($buildFailed) {
+        Write-Log 'Sightline is not running, and the build failed. Skipping start until the build succeeds.'
+      } else {
+        Stop-Sightline
+        Start-Sightline
+      }
+    } elseif ($rebuilt) {
+      Stop-Sightline
+      Start-Sleep -Seconds 2
+      Start-Sightline
+    }
+  } catch {
+    Write-Log "Start failed: $($_.Exception.Message)"
+  }
+
+  Start-Sleep -Seconds $IntervalSeconds
+}

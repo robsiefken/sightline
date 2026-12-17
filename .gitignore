@@ -1,0 +1,11 @@
+node_modules
+dist
+.sightline/
+logs/
+screenshots/
+data/*.db
+data/*.db-*
+data/.secret.key
+.env
+*.log
+.DS_Store

@@ -1,0 +1,241 @@
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AssetInput, AssetType, WmiRuntime } from '../../shared/types';
+
+export interface WmiConfig {
+  username: string;
+  password: string;
+  domain?: string;
+  timeoutMs?: number;
+}
+
+interface WmiFact extends AssetInput {
+  hostname: string;
+  ip: string;
+  type: AssetType;
+}
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const IMPACKET_VENV_BIN = path.join(PROJECT_ROOT, '.sightline', 'impacket-venv', 'bin');
+const IMPACKET_COMMANDS = ['impacket-wmiexec', 'impacket-wmiexec.py', 'wmiexec.py'];
+
+function which(cmd: string): string | null {
+  try {
+    const finder = process.platform === 'win32' ? 'where' : 'which';
+    const out = execFileSync(finder, [cmd], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().split(/\r?\n/)[0].trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+function isExecutableFile(file: string): boolean {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Prefer the isolated environment made by `npm run setup:wmi`, then fall back to PATH. */
+function findImpacket(): string | null {
+  for (const name of IMPACKET_COMMANDS) {
+    const local = path.join(IMPACKET_VENV_BIN, name);
+    if (isExecutableFile(local)) return local;
+  }
+  for (const name of IMPACKET_COMMANDS) {
+    const onPath = which(name);
+    if (onPath) return onPath;
+  }
+  return null;
+}
+
+/** Detect which WMI transport is available on the machine running Sightline. */
+export function wmiDependency(): WmiRuntime {
+  if (process.platform === 'win32') {
+    const ps = which('powershell.exe') || which('pwsh.exe') || which('pwsh');
+    if (ps) {
+      return { backend: 'windows', command: ps, note: 'Uses PowerShell Get-CimInstance over DCOM/WMI from this Windows host.', setupCommand: null };
+    }
+    return { backend: null, command: null, note: 'PowerShell was not found. Install Windows PowerShell 5.1 to query WMI.', setupCommand: null };
+  }
+  const impacket = findImpacket();
+  if (impacket) {
+    return { backend: 'impacket', command: impacket, note: 'Uses Impacket wmiexec over DCOM/WMI. Credentials are sent to the target over SMB.', setupCommand: null };
+  }
+  return {
+    backend: null,
+    command: null,
+    note: 'WMI from Linux needs Impacket. Install it once in an isolated Python environment inside the project folder.',
+    setupCommand: 'npm run setup:wmi',
+  };
+}
+
+function remoteQueryScript(): string {
+  return `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$os = Get-CimInstance Win32_OperatingSystem
+$cs = Get-CimInstance Win32_ComputerSystem
+$bios = Get-CimInstance Win32_BIOS
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$disk = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
+$nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
+[pscustomobject]@{
+  hostname = $cs.Name
+  manufacturer = $cs.Manufacturer
+  model = $cs.Model
+  serial = $bios.SerialNumber
+  os = $os.Caption
+  osVersion = $os.Version
+  lastBoot = $os.LastBootUpTime
+  cpu = $cpu.Name
+  cores = $cs.NumberOfLogicalProcessors
+  memoryBytes = $cs.TotalPhysicalMemory
+  diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
+  ip = @($nic.IPAddress)
+  mac = $nic.MACAddress
+} | ConvertTo-Json -Compress -Depth 3
+`.trim();
+}
+
+function localWindowsScript(host: string): string {
+  const safeHost = host.replace(/[^a-zA-Z0-9.:-]/g, '');
+  return `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
+$cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
+$opt = New-CimSessionOption -Protocol Dcom
+$s = New-CimSession -ComputerName '${safeHost}' -Credential $cred -SessionOption $opt
+try {
+  $os = Get-CimInstance -CimSession $s -ClassName Win32_OperatingSystem
+  $cs = Get-CimInstance -CimSession $s -ClassName Win32_ComputerSystem
+  $bios = Get-CimInstance -CimSession $s -ClassName Win32_BIOS
+  $cpu = Get-CimInstance -CimSession $s -ClassName Win32_Processor | Select-Object -First 1
+  $disk = Get-CimInstance -CimSession $s -ClassName Win32_LogicalDisk -Filter "DriveType=3"
+  $nic = Get-CimInstance -CimSession $s -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
+  [pscustomobject]@{
+    hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
+    os = $os.Caption; osVersion = $os.Version; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
+    cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
+    diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); ip = @($nic.IPAddress); mac = $nic.MACAddress
+  } | ConvertTo-Json -Compress -Depth 3
+} finally {
+  Remove-CimSession $s -ErrorAction SilentlyContinue
+}
+`.trim();
+}
+
+function execFileAsync(file: string, args: string[], options: { timeout: number; env?: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { timeout: options.timeout, maxBuffer: 4 * 1024 * 1024, env: options.env, windowsHide: true }, (error, stdout, stderr) => {
+      if (error) {
+        const detail = String(stderr || '').trim().split(/\r?\n/).slice(-2).join(' ');
+        const reason = error.killed ? `timed out after ${options.timeout} ms` : (detail || error.message);
+        reject(new Error(reason));
+        return;
+      }
+      resolve({ stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+}
+
+function extractJson(output: string): Record<string, unknown> {
+  const clean = output.replace(/\r/g, '');
+  const start = clean.indexOf('{');
+  const end = clean.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) {
+    throw new Error(`WMI did not return JSON. Output: ${clean.slice(0, 180).replace(/\s+/g, ' ').trim() || '(empty)'}`);
+  }
+  try {
+    return JSON.parse(clean.slice(start, end + 1)) as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(`Could not parse WMI output: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function parseBootTime(value: unknown): number | null {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const ms = value.match(/\/Date\((\d+)/);
+    if (ms) return Number(ms[1]);
+    const parsed = Date.parse(value);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return null;
+}
+
+async function runWmiQuery(host: string, cfg: WmiConfig): Promise<Record<string, unknown>> {
+  const timeout = cfg.timeoutMs ?? 30000;
+  const dependency = wmiDependency();
+  if (!dependency.backend || !dependency.command) throw new Error(dependency.note);
+
+  if (dependency.backend === 'windows') {
+    const { stdout } = await execFileAsync(
+      dependency.command,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', localWindowsScript(host)],
+      {
+        timeout,
+        env: {
+          ...process.env,
+          SIGHTLINE_WMI_PASSWORD: cfg.password,
+          SIGHTLINE_WMI_USER: cfg.domain ? `${cfg.domain}\\${cfg.username}` : cfg.username,
+        },
+      },
+    );
+    return extractJson(stdout);
+  }
+
+  const targetUser = cfg.domain ? `${cfg.domain}/${cfg.username}` : cfg.username;
+  const target = `${targetUser}:${cfg.password}@${host}`;
+  const encoded = Buffer.from(remoteQueryScript(), 'utf16le').toString('base64');
+  const cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+  const { stdout, stderr } = await execFileAsync(dependency.command, [target, cmd], { timeout });
+  try {
+    return extractJson(stdout);
+  } catch (err) {
+    throw new Error(`${err instanceof Error ? err.message : String(err)} ${stderr ? stderr.split(/\r?\n/).slice(-1)[0].slice(0, 160) : ''}`.trim());
+  }
+}
+
+export async function wmiCollect(host: string, cfg: WmiConfig): Promise<WmiFact> {
+  const data = await runWmiQuery(host, cfg);
+  const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
+  const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
+  const boot = parseBootTime(data.lastBoot);
+  const uptimeHours = boot ? Math.max(0, Math.round((Date.now() - boot) / 3600000)) : null;
+  const memoryBytes = Number(data.memoryBytes);
+  const diskBytes = Number(data.diskBytes);
+  const cores = Number(data.cores);
+  const hostname = String(data.hostname ?? host).trim() || host;
+  return {
+    hostname,
+    ip: host,
+    type: isServer ? 'server' : 'workstation',
+    manufacturer: data.manufacturer ? String(data.manufacturer).replace(/ Inc\.?$| Corporation$| Corp\.?$/i, '').trim() : null,
+    model: data.model ? String(data.model) : null,
+    serial: data.serial && !/to be filled|default string|none/i.test(String(data.serial)) ? String(data.serial) : null,
+    os: osCaption,
+    osVersion: data.osVersion ? String(data.osVersion) : null,
+    cpuModel: data.cpu ? String(data.cpu).replace(/\s+/g, ' ').trim() : null,
+    cpuCores: Number.isFinite(cores) && cores > 0 ? cores : null,
+    memoryGb: Number.isFinite(memoryBytes) && memoryBytes > 0 ? Math.round(memoryBytes / 1024 ** 3) : null,
+    diskGb: Number.isFinite(diskBytes) && diskBytes > 0 ? Math.round(diskBytes / 1024 ** 3) : null,
+    uptimeHours,
+    mac: data.mac ? String(data.mac) : null,
+    sources: ['wmi'],
+    tags: ['wmi-verified'],
+  };
+}
+
+export async function wmiTest(host: string, cfg: WmiConfig): Promise<string> {
+  const started = Date.now();
+  const fact = await wmiCollect(host, cfg);
+  const ms = Date.now() - started;
+  return `WMI replied in ${ms} ms · ${fact.hostname} · ${fact.os ?? 'Windows'} ${fact.osVersion ?? ''}`.trim();
+}

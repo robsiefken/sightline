@@ -1,0 +1,311 @@
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ListFilter, Radar, Search, X,
+} from 'lucide-react';
+import type { Asset, AssetType, Paged } from '../../shared/types';
+import { apiGet, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
+import { useAppActions } from '../lib/app-context';
+import {
+  CriticalityPill, EmptyState, SourcePill, StatusPill, TYPE_COLORS, TypeGlyph, cx,
+} from '../components/ui';
+import { ASSET_TYPE_LABELS } from '../lib/api';
+
+const PAGE_SIZE = 12;
+
+const SORT_OPTIONS = [
+  { value: 'hostname:asc', label: 'Hostname A–Z' },
+  { value: 'lastSeen:desc', label: 'Last seen (newest)' },
+  { value: 'risk:desc', label: 'Highest risk' },
+  { value: 'criticality:desc', label: 'Criticality' },
+  { value: 'type:asc', label: 'Device type' },
+  { value: 'firstSeen:desc', label: 'Recently discovered' },
+];
+
+type Filters = { search: string; type: string; status: string; source: string; location: string };
+
+export function Assets() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const urlKey = searchParams.toString();
+  const { openScan, refreshTick, bumpRefresh } = useAppActions();
+
+  const initialSort = searchParams.get('sort') ? `${searchParams.get('sort')}:${searchParams.get('order') ?? 'desc'}` : 'hostname:asc';
+  const [searchInput, setSearchInput] = useState(searchParams.get('search') ?? '');
+  const [search, setSearch] = useState(searchParams.get('search') ?? '');
+  const [type, setType] = useState(searchParams.get('type') ?? 'all');
+  const [status, setStatus] = useState(searchParams.get('status') ?? 'all');
+  const [source, setSource] = useState(searchParams.get('source') ?? 'all');
+  const [location, setLocation] = useState(searchParams.get('location') ?? 'all');
+  const [sort, setSort] = useState(SORT_OPTIONS.some((s) => s.value === initialSort) ? initialSort : 'hostname:asc');
+  const [page, setPage] = useState(Number(searchParams.get('page')) || 1);
+
+  const [result, setResult] = useState<Paged<Asset> | null>(null);
+  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [] });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Sync filters when navigation comes from the top bar or from dashboard links.
+  useEffect(() => {
+    const params = new URLSearchParams(urlKey);
+    const nextSearch = params.get('search') ?? '';
+    setSearchInput(nextSearch);
+    setSearch(nextSearch);
+    setType(params.get('type') ?? 'all');
+    setStatus(params.get('status') ?? 'all');
+    setSource(params.get('source') ?? 'all');
+    setLocation(params.get('location') ?? 'all');
+    setPage(Number(params.get('page')) || 1);
+    const nextSort = params.get('sort') ? `${params.get('sort')}:${params.get('order') ?? 'desc'}` : null;
+    if (nextSort && SORT_OPTIONS.some((s) => s.value === nextSort)) setSort(nextSort);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlKey]);
+
+  // Debounce the search box.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setSearch((prev) => {
+        if (prev !== searchInput) setPage(1);
+        return searchInput;
+      });
+    }, 260);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+
+  useEffect(() => {
+    apiGet<AssetsMeta>('/api/assets/meta').then(setMeta).catch(() => undefined);
+  }, [refreshTick]);
+
+  const queryString = useMemo(() => {
+    const [sortKey, order] = sort.split(':');
+    const params = new URLSearchParams();
+    if (search.trim()) params.set('search', search.trim());
+    if (type !== 'all') params.set('type', type);
+    if (status !== 'all') params.set('status', status);
+    if (source !== 'all') params.set('source', source);
+    if (location !== 'all') params.set('location', location);
+    params.set('sort', sortKey);
+    params.set('order', order);
+    return params;
+  }, [search, type, status, source, location, sort]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    const params = new URLSearchParams(queryString);
+    params.set('page', String(page));
+    params.set('pageSize', String(PAGE_SIZE));
+    apiGet<Paged<Asset>>(`/api/assets?${params.toString()}`)
+      .then((res) => { if (active) setResult(res); })
+      .catch((err) => { if (active) setError(err instanceof Error ? err.message : 'Could not load assets.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [queryString, page, refreshTick]);
+
+  const filters: Filters = { search, type, status, source, location };
+  const activeChips = [
+    filters.search && { key: 'search', label: `“${filters.search}”`, clear: () => { setSearchInput(''); setSearch(''); setPage(1); } },
+    filters.type !== 'all' && { key: 'type', label: `Type: ${ASSET_TYPE_LABELS[filters.type as AssetType] ?? filters.type}`, clear: () => { setType('all'); setPage(1); } },
+    filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => { setStatus('all'); setPage(1); } },
+    filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => { setSource('all'); setPage(1); } },
+    filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => { setLocation('all'); setPage(1); } },
+  ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
+
+  function clearAll() {
+    setSearchInput(''); setSearch(''); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setPage(1);
+  }
+
+  const exportHref = `/api/export/assets.csv?${queryString.toString()}`;
+  const items = result?.items ?? [];
+  const total = result?.total ?? 0;
+  const pages = result?.pages ?? 1;
+  const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(total, page * PAGE_SIZE);
+
+  return (
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <div className="eyebrow">Inventory <span className="eyebrow__sep">/</span> All assets</div>
+          <h1>Assets</h1>
+          <p className="page-sub">Every server, workstation, switch, printer and connected thing — without an agent on any of them.</p>
+        </div>
+        <div className="page-head__actions">
+          <a className="btn btn--secondary" href={exportHref} download><ArrowDownToLine size={15} /> Export CSV</a>
+          <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={16} /> New scan</button>
+        </div>
+      </div>
+
+      <div className="card filter-card">
+        <div className="filter-bar">
+          <div className="filter-search">
+            <Search size={16} aria-hidden="true" />
+            <input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search hostname, IP, serial, owner, tag…"
+              aria-label="Search assets"
+            />
+            {searchInput && <button type="button" className="filter-search__clear" onClick={() => setSearchInput('')} aria-label="Clear search"><X size={14} /></button>}
+          </div>
+          <label className="filter-select">
+            <span>Type</span>
+            <select value={type} onChange={(e) => { setType(e.target.value); setPage(1); }}>
+              <option value="all">All types</option>
+              {Object.entries(ASSET_TYPE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+          <label className="filter-select">
+            <span>Status</span>
+            <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+              <option value="all">Any status</option>
+              <option value="online">Online</option>
+              <option value="warning">Warning</option>
+              <option value="offline">Offline</option>
+              <option value="unknown">Unknown</option>
+            </select>
+          </label>
+          <label className="filter-select">
+            <span>Source</span>
+            <select value={source} onChange={(e) => { setSource(e.target.value); setPage(1); }}>
+              <option value="all">Any source</option>
+              <option value="snmp">SNMP</option>
+              <option value="wmi">WMI</option>
+              <option value="ssh">SSH</option>
+              <option value="cloud">Cloud API</option>
+              <option value="network">Network probe</option>
+            </select>
+          </label>
+          <label className="filter-select filter-select--location">
+            <span>Location</span>
+            <select value={location} onChange={(e) => { setLocation(e.target.value); setPage(1); }}>
+              <option value="all">All locations</option>
+              {meta.locations.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
+              <option value="Unassigned">Unassigned</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="filter-meta">
+          <div className="filter-chips">
+            <span className="filter-meta__count"><ListFilter size={14} /> {pluralize(total, 'asset')}{activeChips.length ? ' match' : ''}</span>
+            {activeChips.map((chip) => (
+              <button type="button" className="filter-chip" key={chip.key} onClick={chip.clear}>
+                {chip.label} <X size={12} />
+              </button>
+            ))}
+            {activeChips.length > 1 && <button type="button" className="link-btn" onClick={clearAll}>Clear all</button>}
+          </div>
+          <label className="sort-select">
+            <ArrowUpDown size={14} />
+            <span className="sr-only">Sort assets</span>
+            <select value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }}>
+              {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div className={cx('card table-card', loading && 'is-loading')} aria-busy={loading}>
+        {error ? (
+          <EmptyState icon={<Boxes size={26} />} title="Could not load the inventory" description={error} action={<button className="btn btn--secondary" onClick={bumpRefresh}>Try again</button>} />
+        ) : !result && loading ? (
+          <div className="table-skeleton">
+            {Array.from({ length: 8 }).map((_, i) => <div className="sk sk--row" key={i} />)}
+          </div>
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon={<Boxes size={28} />}
+            title="No assets match these filters"
+            description={activeChips.length ? 'Try a different search term or clear the filters to see the full inventory.' : 'Run a discovery scan to find devices on your network.'}
+            action={activeChips.length ? <button className="btn btn--secondary" onClick={clearAll}>Clear filters</button> : <button className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={15} /> Run discovery</button>}
+          />
+        ) : (
+          <>
+            <div className="table-scroll">
+              <table className="data-table assets-table">
+                <thead>
+                  <tr>
+                    <th>Asset</th>
+                    <th>Type</th>
+                    <th>IP address</th>
+                    <th>Operating system</th>
+                    <th>Discovered via</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>Last seen</th>
+                    <th aria-label="Open" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((asset) => (
+                    <tr
+                      key={asset.id}
+                      className="data-table__row"
+                      tabIndex={0}
+                      onClick={() => navigate(`/assets/${asset.id}`)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/assets/${asset.id}`); }}
+                    >
+                      <td>
+                        <div className="asset-cell">
+                          <TypeGlyph type={asset.type} size="md" />
+                          <div className="asset-cell__text">
+                            <Link to={`/assets/${asset.id}`} className="asset-cell__name" onClick={(e) => e.stopPropagation()}>{asset.hostname}</Link>
+                            <span className="asset-cell__meta">{asset.manufacturer ?? 'Unknown vendor'}{asset.model ? ` · ${asset.model}` : ''}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="type-chip" style={{ '--chip-color': TYPE_COLORS[asset.type] } as CSSProperties}>
+                          <i style={{ background: TYPE_COLORS[asset.type] }} /> {ASSET_TYPE_LABELS[asset.type]}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="stack-cell">
+                          <span className="mono">{asset.ip ?? '—'}</span>
+                          {asset.mac && <small className="mono muted">{asset.mac}</small>}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="stack-cell">
+                          <span>{asset.os ?? 'Unknown OS'}</span>
+                          {asset.osVersion && <small className="muted">{asset.osVersion}</small>}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="source-stack">
+                          {asset.sources.slice(0, 3).map((s) => <SourcePill key={s} source={s} compact />)}
+                          <span className="source-stack__names">{asset.sources.slice(0, 3).map((s) => s.toUpperCase()).join(' · ')}</span>
+                        </div>
+                      </td>
+                      <td><CriticalityPill level={asset.criticality} compact /></td>
+                      <td><StatusPill status={asset.status} /></td>
+                      <td><span className="time-cell">{timeAgo(asset.lastSeen)}</span></td>
+                      <td><span className="row-arrow"><ChevronRight size={17} /></span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-foot">
+              <span className="table-foot__info">Showing <b>{from}–{to}</b> of <b>{total}</b> assets</span>
+              <div className="pagination">
+                <button type="button" className="page-btn" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} aria-label="Previous page"><ChevronLeft size={16} /></button>
+                {Array.from({ length: pages }).slice(0, 6).map((_, i) => (
+                  <button type="button" key={i} className={cx('page-btn', page === i + 1 && 'page-btn--active')} onClick={() => setPage(i + 1)} aria-current={page === i + 1 ? 'page' : undefined}>{i + 1}</button>
+                ))}
+                {pages > 6 && <span className="page-ellipsis">… {pages}</span>}
+                <button type="button" className="page-btn" disabled={page >= pages} onClick={() => setPage((p) => Math.min(pages, p + 1))} aria-label="Next page"><ChevronRight size={16} /></button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="table-note">
+        <ArrowRight size={13} /> Select any asset to see hardware, network, findings and its discovery trail.
+      </div>
+    </div>
+  );
+}

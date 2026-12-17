@@ -1,0 +1,1097 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  Activity,
+  Asset,
+  AssetInput,
+  AssetStatus,
+  AssetType,
+  CloudAccount,
+  CloudProvider,
+  Credential,
+  Criticality,
+  DiscoverySource,
+  Finding,
+  OverviewData,
+  Paged,
+  Protocol,
+  Scan,
+  ScanLogEntry,
+  ScanMode,
+  Schedule,
+  Severity,
+} from '../shared/types';
+import { decryptJson, encryptJson, newId } from './crypto';
+import { wmiDependency } from './collectors/wmi';
+
+const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_FILE = path.join(DATA_DIR, 'sightline.db');
+export const db = new DatabaseSync(DB_FILE);
+
+const ASSET_TYPES: AssetType[] = [
+  'server',
+  'workstation',
+  'switch',
+  'router',
+  'printer',
+  'iot',
+  'storage',
+  'access_point',
+  'unknown',
+];
+export const CRITICALITIES: Criticality[] = ['critical', 'high', 'medium', 'low'];
+const SEVERITIES: Severity[] = ['critical', 'high', 'medium', 'low'];
+export const STATUSES: AssetStatus[] = ['online', 'offline', 'warning', 'unknown'];
+
+export const TYPE_LABELS: Record<AssetType, string> = {
+  server: 'Servers',
+  workstation: 'Workstations',
+  switch: 'Switches',
+  router: 'Routers & firewalls',
+  printer: 'Printers',
+  iot: 'IoT & sensors',
+  storage: 'Storage',
+  access_point: 'Access points',
+  unknown: 'Unclassified',
+};
+
+const SOURCE_LABELS: Record<DiscoverySource, string> = {
+  snmp: 'SNMP',
+  ssh: 'SSH',
+  wmi: 'WMI',
+  cloud: 'Cloud APIs',
+  network: 'Network probe',
+  manual: 'Manual',
+};
+
+export function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export function initSchema(): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS assets (
+      id TEXT PRIMARY KEY,
+      external_id TEXT,
+      hostname TEXT NOT NULL,
+      ip TEXT,
+      mac TEXT,
+      type TEXT NOT NULL DEFAULT 'unknown',
+      manufacturer TEXT,
+      model TEXT,
+      serial TEXT,
+      os TEXT,
+      os_version TEXT,
+      firmware TEXT,
+      status TEXT NOT NULL DEFAULT 'online',
+      criticality TEXT NOT NULL DEFAULT 'medium',
+      location TEXT,
+      department TEXT,
+      owner TEXT,
+      subnet TEXT,
+      vlan TEXT,
+      gateway TEXT,
+      uptime_hours INTEGER,
+      cpu_model TEXT,
+      cpu_cores INTEGER,
+      memory_gb REAL,
+      disk_gb REAL,
+      open_ports TEXT NOT NULL DEFAULT '[]',
+      sources TEXT NOT NULL DEFAULT '[]',
+      tags TEXT NOT NULL DEFAULT '[]',
+      notes TEXT NOT NULL DEFAULT '',
+      cloud_provider TEXT,
+      cloud_region TEXT,
+      cloud_account_id TEXT,
+      instance_type TEXT,
+      first_seen TEXT NOT NULL,
+      last_seen TEXT NOT NULL,
+      last_scan_id TEXT,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_assets_ip ON assets(ip);
+    CREATE INDEX IF NOT EXISTS idx_assets_external ON assets(external_id);
+    CREATE INDEX IF NOT EXISTS idx_assets_type ON assets(type);
+
+    CREATE TABLE IF NOT EXISTS findings (
+      id TEXT PRIMARY KEY,
+      asset_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      category TEXT NOT NULL,
+      remediation TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      detected_at TEXT NOT NULL,
+      resolved_at TEXT,
+      FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_findings_asset ON findings(asset_id);
+
+    CREATE TABLE IF NOT EXISTS scans (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      target TEXT NOT NULL,
+      profile TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'live',
+      protocols TEXT NOT NULL DEFAULT '[]',
+      credential_ids TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'queued',
+      progress INTEGER NOT NULL DEFAULT 0,
+      phase TEXT NOT NULL DEFAULT 'Queued',
+      discovered INTEGER NOT NULL DEFAULT 0,
+      updated INTEGER NOT NULL DEFAULT 0,
+      failed INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT,
+      completed_at TEXT,
+      duration_ms INTEGER,
+      logs TEXT NOT NULL DEFAULT '[]',
+      error TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS credentials (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      protocol TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      host_hint TEXT,
+      username TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      meta TEXT NOT NULL DEFAULT '{}',
+      secret_encrypted TEXT NOT NULL,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT,
+      last_test_status TEXT,
+      last_test_message TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS cloud_accounts (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      name TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      regions TEXT NOT NULL DEFAULT '[]',
+      summary TEXT NOT NULL DEFAULT '',
+      meta TEXT NOT NULL DEFAULT '{}',
+      credential_encrypted TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'connected',
+      asset_count INTEGER NOT NULL DEFAULT 0,
+      last_sync TEXT,
+      last_error TEXT,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS schedules (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      target TEXT NOT NULL,
+      profile TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'live',
+      protocols TEXT NOT NULL DEFAULT '[]',
+      cadence TEXT NOT NULL DEFAULT 'daily',
+      next_run TEXT,
+      last_run TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS activity (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      asset_id TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at);
+  `);
+}
+
+type Row = Record<string, any>;
+
+function jsonParse<T>(value: unknown, fallback: T): T {
+  if (typeof value !== 'string') return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+// ───────────────────────────── Assets ─────────────────────────────
+
+function rowToAsset(row: Row): Asset {
+  return {
+    id: row.id,
+    externalId: row.external_id ?? null,
+    hostname: row.hostname,
+    ip: row.ip ?? null,
+    mac: row.mac ?? null,
+    type: row.type,
+    manufacturer: row.manufacturer ?? null,
+    model: row.model ?? null,
+    serial: row.serial ?? null,
+    os: row.os ?? null,
+    osVersion: row.os_version ?? null,
+    firmware: row.firmware ?? null,
+    status: row.status,
+    criticality: row.criticality,
+    location: row.location ?? null,
+    department: row.department ?? null,
+    owner: row.owner ?? null,
+    subnet: row.subnet ?? null,
+    vlan: row.vlan ?? null,
+    gateway: row.gateway ?? null,
+    uptimeHours: row.uptime_hours ?? null,
+    cpuModel: row.cpu_model ?? null,
+    cpuCores: row.cpu_cores ?? null,
+    memoryGb: row.memory_gb ?? null,
+    diskGb: row.disk_gb ?? null,
+    openPorts: jsonParse(row.open_ports, []),
+    sources: jsonParse(row.sources, []),
+    tags: jsonParse(row.tags, []),
+    notes: row.notes ?? '',
+    cloudProvider: row.cloud_provider ?? null,
+    cloudRegion: row.cloud_region ?? null,
+    cloudAccountId: row.cloud_account_id ?? null,
+    instanceType: row.instance_type ?? null,
+    firstSeen: row.first_seen,
+    lastSeen: row.last_seen,
+    lastScanId: row.last_scan_id ?? null,
+    isDemo: !!row.is_demo,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface AssetQuery {
+  search?: string;
+  type?: string;
+  status?: string;
+  source?: string;
+  location?: string;
+  criticality?: string;
+  sort?: string;
+  order?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+export function listAssets(query: AssetQuery = {}): Paged<Asset> {
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  const page = Math.max(1, Number(query.page) || 1);
+  const pageSize = Math.min(10000, Math.max(1, Number(query.pageSize) || 25));
+
+  if (query.search?.trim()) {
+    const like = `%${escapeLike(query.search.trim())}%`;
+    where.push(`(
+      hostname LIKE ? ESCAPE '\\' OR IFNULL(ip,'') LIKE ? ESCAPE '\\' OR IFNULL(manufacturer,'') LIKE ? ESCAPE '\\'
+      OR IFNULL(model,'') LIKE ? ESCAPE '\\' OR IFNULL(os,'') LIKE ? ESCAPE '\\' OR IFNULL(serial,'') LIKE ? ESCAPE '\\'
+      OR IFNULL(location,'') LIKE ? ESCAPE '\\' OR IFNULL(owner,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\'
+    )`);
+    params.push(like, like, like, like, like, like, like, like, like);
+  }
+  if (query.type && query.type !== 'all') {
+    const types = query.type.split(',').filter((t) => ASSET_TYPES.includes(t as AssetType));
+    if (types.length) {
+      where.push(`type IN (${types.map(() => '?').join(',')})`);
+      params.push(...types);
+    }
+  }
+  if (query.status && query.status !== 'all' && STATUSES.includes(query.status as AssetStatus)) {
+    where.push('status = ?');
+    params.push(query.status);
+  }
+  if (query.criticality && query.criticality !== 'all' && CRITICALITIES.includes(query.criticality as Criticality)) {
+    where.push('criticality = ?');
+    params.push(query.criticality);
+  }
+  if (query.source && query.source !== 'all') {
+    const source = query.source.replace(/[^a-z_]/g, '');
+    where.push(`sources LIKE ?`);
+    params.push(`%"${source}"%`);
+  }
+  if (query.location && query.location !== 'all') {
+    where.push('location = ?');
+    params.push(query.location);
+  }
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const total = (db.prepare(`SELECT COUNT(*) AS c FROM assets ${whereSql}`).get(...params) as Row).c as number;
+
+  const sortMap: Record<string, string> = {
+    hostname: 'hostname COLLATE NOCASE',
+    ip: "ip COLLATE NOCASE",
+    type: 'type',
+    status: 'status',
+    criticality: "CASE criticality WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END",
+    lastSeen: 'last_seen',
+    firstSeen: 'first_seen',
+    manufacturer: 'IFNULL(manufacturer, "") COLLATE NOCASE',
+    risk: '(SELECT COUNT(*) FROM findings f WHERE f.asset_id = assets.id AND f.status = "open" AND f.severity = "critical") DESC, (SELECT COUNT(*) FROM findings f WHERE f.asset_id = assets.id AND f.status = "open")',
+  };
+  const sortSql = sortMap[query.sort || 'hostname'] || sortMap.hostname;
+  const orderSql = query.order === 'desc' ? 'DESC' : 'ASC';
+  const effectiveOrder = query.sort && query.sort !== 'hostname' && query.sort !== 'ip' ? (query.order === 'asc' ? 'ASC' : 'DESC') : orderSql;
+  const rows = db
+    .prepare(`SELECT * FROM assets ${whereSql} ORDER BY ${sortSql} ${effectiveOrder}, hostname COLLATE NOCASE ASC LIMIT ? OFFSET ?`)
+    .all(...params, pageSize, (page - 1) * pageSize) as Row[];
+
+  return {
+    items: rows.map(rowToAsset),
+    total,
+    page,
+    pageSize,
+    pages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+export function getAsset(id: string): Asset | null {
+  const row = db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as Row | undefined;
+  return row ? rowToAsset(row) : null;
+}
+
+export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null): Asset | null {
+  if (externalId) {
+    const row = db.prepare('SELECT * FROM assets WHERE external_id = ?').get(externalId) as Row | undefined;
+    if (row) return rowToAsset(row);
+  }
+  if (ip) {
+    const row = db.prepare('SELECT * FROM assets WHERE ip = ? ORDER BY created_at ASC LIMIT 1').get(ip) as Row | undefined;
+    if (row) return rowToAsset(row);
+  }
+  return null;
+}
+
+function defaultCriticality(type: AssetType): Criticality {
+  switch (type) {
+    case 'switch':
+    case 'router':
+    case 'storage':
+      return 'high';
+    case 'server':
+      return 'high';
+    case 'workstation':
+    case 'access_point':
+    case 'iot':
+    case 'unknown':
+      return 'medium';
+    case 'printer':
+      return 'low';
+  }
+}
+
+export type { AssetInput };
+
+/** Insert a discovered asset or merge new facts into an existing one (matched by external ID, then IP). */
+export function upsertDiscoveredAsset(
+  input: AssetInput,
+  source: DiscoverySource,
+  scanId: string | null,
+  opts: { isDemo?: boolean } = {},
+): { asset: Asset; created: boolean } {
+  const now = nowIso();
+  const existing = getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null);
+
+  if (!existing) {
+    const type = (input.type && ASSET_TYPES.includes(input.type) ? input.type : 'unknown') as AssetType;
+    const id = newId('ast');
+    const asset: Asset = {
+      id,
+      externalId: input.externalId ?? null,
+      hostname: input.hostname || input.ip || 'unknown-host',
+      ip: input.ip ?? null,
+      mac: input.mac ?? null,
+      type,
+      manufacturer: input.manufacturer ?? null,
+      model: input.model ?? null,
+      serial: input.serial ?? null,
+      os: input.os ?? null,
+      osVersion: input.osVersion ?? null,
+      firmware: input.firmware ?? null,
+      status: input.status ?? 'online',
+      criticality: input.criticality ?? defaultCriticality(type),
+      location: input.location ?? null,
+      department: input.department ?? null,
+      owner: input.owner ?? null,
+      subnet: input.subnet ?? null,
+      vlan: input.vlan ?? null,
+      gateway: input.gateway ?? null,
+      uptimeHours: input.uptimeHours ?? null,
+      cpuModel: input.cpuModel ?? null,
+      cpuCores: input.cpuCores ?? null,
+      memoryGb: input.memoryGb ?? null,
+      diskGb: input.diskGb ?? null,
+      openPorts: input.openPorts ?? [],
+      sources: Array.from(new Set([...(input.sources ?? []), source])) as DiscoverySource[],
+      tags: input.tags ?? [],
+      notes: input.notes ?? '',
+      cloudProvider: input.cloudProvider ?? null,
+      cloudRegion: input.cloudRegion ?? null,
+      cloudAccountId: input.cloudAccountId ?? null,
+      instanceType: input.instanceType ?? null,
+      firstSeen: now,
+      lastSeen: now,
+      lastScanId: scanId,
+      isDemo: !!opts.isDemo,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.prepare(`
+      INSERT INTO assets (
+        id, external_id, hostname, ip, mac, type, manufacturer, model, serial, os, os_version, firmware,
+        status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
+        cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
+        cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      )
+    `).run(
+      asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
+      asset.serial, asset.os, asset.osVersion, asset.firmware, asset.status, asset.criticality, asset.location,
+      asset.department, asset.owner, asset.subnet, asset.vlan, asset.gateway, asset.uptimeHours, asset.cpuModel,
+      asset.cpuCores, asset.memoryGb, asset.diskGb, JSON.stringify(asset.openPorts), JSON.stringify(asset.sources),
+      JSON.stringify(asset.tags), asset.notes, asset.cloudProvider, asset.cloudRegion, asset.cloudAccountId,
+      asset.instanceType, asset.firstSeen, asset.lastSeen, asset.lastScanId, asset.isDemo ? 1 : 0, asset.createdAt,
+      asset.updatedAt,
+    );
+    return { asset, created: true };
+  }
+
+  // Merge: prefer new non-empty facts, keep human-entered context such as notes, owner and tags.
+  const merged: Asset = { ...existing };
+  const scalarKeys: (keyof Asset)[] = [
+    'hostname', 'ip', 'mac', 'manufacturer', 'model', 'serial', 'os', 'osVersion', 'firmware', 'location',
+    'department', 'subnet', 'vlan', 'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb',
+    'cloudProvider', 'cloudRegion', 'cloudAccountId', 'instanceType', 'externalId',
+  ];
+  for (const key of scalarKeys) {
+    const incoming = (input as any)[key];
+    if (incoming !== undefined && incoming !== null && incoming !== '') {
+      (merged as any)[key] = incoming;
+    }
+  }
+  if (input.type && ASSET_TYPES.includes(input.type) && !(existing.type !== 'unknown' && input.type === 'unknown')) {
+    merged.type = input.type;
+  }
+  if (input.status) merged.status = input.status;
+  if (input.criticality) merged.criticality = input.criticality;
+  if (input.openPorts?.length) merged.openPorts = input.openPorts;
+  if (input.tags?.length) merged.tags = Array.from(new Set([...existing.tags, ...input.tags]));
+  merged.sources = Array.from(new Set([...existing.sources, source, ...(input.sources ?? [])])) as DiscoverySource[];
+  merged.lastSeen = now;
+  merged.updatedAt = now;
+  if (scanId) merged.lastScanId = scanId;
+
+  db.prepare(`
+    UPDATE assets SET
+      external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
+      os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
+      gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
+      sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
+      last_seen = ?, last_scan_id = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    merged.externalId, merged.hostname, merged.ip, merged.mac, merged.type, merged.manufacturer, merged.model,
+    merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
+    merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.cpuModel, merged.cpuCores,
+    merged.memoryGb, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
+    JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
+    merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
+  );
+
+  return { asset: merged, created: false };
+}
+
+export function updateAssetDetails(
+  id: string,
+  patch: Partial<Pick<Asset, 'criticality' | 'owner' | 'location' | 'department' | 'notes' | 'tags' | 'status'>>,
+): Asset | null {
+  const existing = getAsset(id);
+  if (!existing) return null;
+  const next = { ...existing, ...patch, updatedAt: nowIso() };
+  db.prepare(`
+    UPDATE assets SET criticality = ?, owner = ?, location = ?, department = ?, notes = ?, tags = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    next.criticality, next.owner, next.location, next.department, next.notes, JSON.stringify(next.tags), next.status,
+    next.updatedAt, id,
+  );
+  return getAsset(id);
+}
+
+export function deleteAsset(id: string): boolean {
+  const res = db.prepare('DELETE FROM assets WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── Findings ─────────────────────────────
+
+function rowToFinding(row: Row): Finding {
+  return {
+    id: row.id,
+    assetId: row.asset_id,
+    assetHostname: row.asset_hostname ?? undefined,
+    assetIp: row.asset_ip ?? undefined,
+    assetType: row.asset_type ?? undefined,
+    title: row.title,
+    description: row.description,
+    severity: row.severity,
+    category: row.category,
+    remediation: row.remediation,
+    status: row.status,
+    detectedAt: row.detected_at,
+    resolvedAt: row.resolved_at ?? null,
+  };
+}
+
+export function listFindings(opts: { status?: string; severity?: string; assetId?: string; category?: string } = {}): Finding[] {
+  const where: string[] = [];
+  const params: string[] = [];
+  if (opts.status && opts.status !== 'all') {
+    where.push('f.status = ?');
+    params.push(opts.status);
+  }
+  if (opts.severity && opts.severity !== 'all' && SEVERITIES.includes(opts.severity as Severity)) {
+    where.push('f.severity = ?');
+    params.push(opts.severity);
+  }
+  if (opts.assetId) {
+    where.push('f.asset_id = ?');
+    params.push(opts.assetId);
+  }
+  if (opts.category && opts.category !== 'all') {
+    where.push('f.category = ?');
+    params.push(opts.category);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const rows = db.prepare(`
+    SELECT f.*, a.hostname AS asset_hostname, a.ip AS asset_ip, a.type AS asset_type
+    FROM findings f JOIN assets a ON a.id = f.asset_id
+    ${whereSql}
+    ORDER BY CASE f.severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,
+      f.detected_at DESC
+  `).all(...params) as Row[];
+  return rows.map(rowToFinding);
+}
+
+export function getFinding(id: string): Finding | null {
+  const row = db.prepare(`
+    SELECT f.*, a.hostname AS asset_hostname, a.ip AS asset_ip, a.type AS asset_type
+    FROM findings f JOIN assets a ON a.id = f.asset_id WHERE f.id = ?
+  `).get(id) as Row | undefined;
+  return row ? rowToFinding(row) : null;
+}
+
+export function createFinding(input: Omit<Finding, 'assetHostname' | 'assetIp' | 'assetType' | 'resolvedAt'> & { resolvedAt?: string | null }): Finding {
+  const id = input.id || newId('fnd');
+  db.prepare(`
+    INSERT INTO findings (id, asset_id, title, description, severity, category, remediation, status, detected_at, resolved_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, input.assetId, input.title, input.description, input.severity, input.category, input.remediation, input.status, input.detectedAt, input.resolvedAt ?? null);
+  return getFinding(id)!;
+}
+
+export function setFindingStatus(id: string, status: 'open' | 'resolved'): Finding | null {
+  const existing = getFinding(id);
+  if (!existing) return null;
+  db.prepare('UPDATE findings SET status = ?, resolved_at = ? WHERE id = ?').run(status, status === 'resolved' ? nowIso() : null, id);
+  return getFinding(id);
+}
+
+// ───────────────────────────── Activity ─────────────────────────────
+
+export function addActivity(type: Activity['type'], title: string, detail = '', assetId: string | null = null, createdAt?: string): Activity {
+  const id = newId('act');
+  const when = createdAt ?? nowIso();
+  db.prepare('INSERT INTO activity (id, type, title, detail, asset_id, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+    id, type, title, detail, assetId, when,
+  );
+  return { id, type, title, detail, assetId, createdAt: when };
+}
+
+export function listActivity(limit = 30): Activity[] {
+  const rows = db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT ?').all(limit) as Row[];
+  return rows.map((r) => ({
+    id: r.id, type: r.type, title: r.title, detail: r.detail, assetId: r.asset_id ?? null, createdAt: r.created_at,
+  }));
+}
+
+// ───────────────────────────── Scans ─────────────────────────────
+
+function rowToScan(row: Row): Scan {
+  return {
+    id: row.id,
+    name: row.name,
+    target: row.target,
+    profile: row.profile,
+    mode: row.mode,
+    protocols: jsonParse<Protocol[]>(row.protocols, []),
+    credentialIds: jsonParse<string[]>(row.credential_ids, []),
+    status: row.status,
+    progress: row.progress,
+    phase: row.phase,
+    discovered: row.discovered,
+    updated: row.updated,
+    failed: row.failed,
+    startedAt: row.started_at ?? null,
+    completedAt: row.completed_at ?? null,
+    durationMs: row.duration_ms ?? null,
+    logs: jsonParse<ScanLogEntry[]>(row.logs, []),
+    error: row.error ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+export function listScans(limit = 50): Scan[] {
+  const rows = db.prepare('SELECT * FROM scans ORDER BY created_at DESC LIMIT ?').all(limit) as Row[];
+  return rows.map(rowToScan);
+}
+
+export function getScan(id: string): Scan | null {
+  const row = db.prepare('SELECT * FROM scans WHERE id = ?').get(id) as Row | undefined;
+  return row ? rowToScan(row) : null;
+}
+
+export function createScan(input: {
+  name: string;
+  target: string;
+  profile: string;
+  mode: ScanMode;
+  protocols: Protocol[];
+  credentialIds?: string[];
+}): Scan {
+  const id = newId('scn');
+  const now = nowIso();
+  db.prepare(`
+    INSERT INTO scans (id, name, target, profile, mode, protocols, credential_ids, status, progress, phase, logs, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, 'Queued', '[]', ?)
+  `).run(id, input.name, input.target, input.profile, input.mode, JSON.stringify(input.protocols), JSON.stringify(input.credentialIds ?? []), now);
+  return getScan(id)!;
+}
+
+export function updateScan(
+  id: string,
+  patch: Partial<Pick<Scan, 'status' | 'progress' | 'phase' | 'discovered' | 'updated' | 'failed' | 'startedAt' | 'completedAt' | 'durationMs' | 'logs' | 'error'>>,
+): void {
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+  const map: Record<string, string> = {
+    status: 'status', progress: 'progress', phase: 'phase', discovered: 'discovered', updated: 'updated', failed: 'failed',
+    startedAt: 'started_at', completedAt: 'completed_at', durationMs: 'duration_ms', logs: 'logs', error: 'error',
+  };
+  for (const [key, col] of Object.entries(map)) {
+    if (key in patch) {
+      const value = (patch as any)[key];
+      sets.push(`${col} = ?`);
+      if (key === 'logs') params.push(JSON.stringify(value ?? []));
+      else params.push(value ?? null);
+    }
+  }
+  if (!sets.length) return;
+  params.push(id);
+  db.prepare(`UPDATE scans SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+}
+
+export function appendScanLog(id: string, message: string, level: ScanLogEntry['level'] = 'info'): void {
+  const scan = getScan(id);
+  if (!scan) return;
+  const logs = [...scan.logs, { t: nowIso(), message, level }].slice(-120);
+  updateScan(id, { logs });
+}
+
+export function failStaleScans(): void {
+  const stale = db.prepare("SELECT id FROM scans WHERE status IN ('queued','running')").all() as Row[];
+  for (const row of stale) {
+    updateScan(row.id, { status: 'failed', phase: 'Interrupted', error: 'The server restarted before this scan finished.', completedAt: nowIso() });
+  }
+}
+
+// ───────────────────────────── Credentials ─────────────────────────────
+
+function rowToCredential(row: Row): Credential {
+  return {
+    id: row.id,
+    name: row.name,
+    protocol: row.protocol,
+    kind: row.kind,
+    hostHint: row.host_hint ?? null,
+    username: row.username ?? null,
+    summary: row.summary,
+    fields: jsonParse<Record<string, string>>(row.meta, {}),
+    isDemo: !!row.is_demo,
+    lastUsedAt: row.last_used_at ?? null,
+    lastTestStatus: row.last_test_status ?? null,
+    lastTestMessage: row.last_test_message ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+export function listCredentials(): Credential[] {
+  const rows = db.prepare('SELECT * FROM credentials ORDER BY created_at ASC').all() as Row[];
+  return rows.map(rowToCredential);
+}
+
+export function getCredential(id: string): Credential | null {
+  const row = db.prepare('SELECT * FROM credentials WHERE id = ?').get(id) as Row | undefined;
+  return row ? rowToCredential(row) : null;
+}
+
+export function getCredentialSecret(id: string): { credential: Credential; config: Record<string, string> } | null {
+  const row = db.prepare('SELECT * FROM credentials WHERE id = ?').get(id) as Row | undefined;
+  if (!row) return null;
+  return {
+    credential: rowToCredential(row),
+    config: decryptJson<Record<string, string>>(row.secret_encrypted, {}),
+  };
+}
+
+export function createCredential(input: {
+  name: string;
+  protocol: 'snmp' | 'ssh' | 'wmi';
+  kind: Credential['kind'];
+  hostHint?: string | null;
+  username?: string | null;
+  summary?: string;
+  meta?: Record<string, string>;
+  secret: Record<string, string>;
+  isDemo?: boolean;
+}): Credential {
+  const id = newId('crd');
+  db.prepare(`
+    INSERT INTO credentials (id, name, protocol, kind, host_hint, username, summary, meta, secret_encrypted, is_demo, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, input.name, input.protocol, input.kind, input.hostHint ?? null, input.username ?? null, input.summary ?? '',
+    JSON.stringify(input.meta ?? {}), encryptJson(input.secret), input.isDemo ? 1 : 0, nowIso(),
+  );
+  return getCredential(id)!;
+}
+
+export function updateCredentialTest(id: string, status: 'ok' | 'failed', message: string): void {
+  db.prepare('UPDATE credentials SET last_test_status = ?, last_test_message = ? WHERE id = ?').run(status, message.slice(0, 300), id);
+}
+
+export function touchCredential(id: string): void {
+  db.prepare('UPDATE credentials SET last_used_at = ? WHERE id = ?').run(nowIso(), id);
+}
+
+export function deleteCredential(id: string): boolean {
+  return Number(db.prepare('DELETE FROM credentials WHERE id = ?').run(id).changes) > 0;
+}
+
+// ───────────────────────────── Cloud accounts ─────────────────────────────
+
+function rowToCloudAccount(row: Row): CloudAccount {
+  return {
+    id: row.id,
+    provider: row.provider,
+    name: row.name,
+    accountId: row.account_id,
+    regions: jsonParse<string[]>(row.regions, []),
+    summary: row.summary,
+    status: row.status,
+    assetCount: row.asset_count,
+    lastSync: row.last_sync ?? null,
+    lastError: row.last_error ?? null,
+    isDemo: !!row.is_demo,
+    fields: jsonParse<Record<string, string>>(row.meta, {}),
+    createdAt: row.created_at,
+  };
+}
+
+export function listCloudAccounts(): CloudAccount[] {
+  const rows = db.prepare('SELECT * FROM cloud_accounts ORDER BY created_at ASC').all() as Row[];
+  return rows.map(rowToCloudAccount);
+}
+
+export function getCloudAccount(id: string): CloudAccount | null {
+  const row = db.prepare('SELECT * FROM cloud_accounts WHERE id = ?').get(id) as Row | undefined;
+  return row ? rowToCloudAccount(row) : null;
+}
+
+export function getCloudAccountSecret(id: string): { account: CloudAccount; config: Record<string, string> } | null {
+  const row = db.prepare('SELECT * FROM cloud_accounts WHERE id = ?').get(id) as Row | undefined;
+  if (!row) return null;
+  return {
+    account: rowToCloudAccount(row),
+    config: decryptJson<Record<string, string>>(row.credential_encrypted, {}),
+  };
+}
+
+export function createCloudAccount(input: {
+  provider: CloudProvider;
+  name: string;
+  accountId: string;
+  regions: string[];
+  summary?: string;
+  meta?: Record<string, string>;
+  secret: Record<string, string>;
+  status?: CloudAccount['status'];
+  assetCount?: number;
+  lastSync?: string | null;
+  isDemo?: boolean;
+}): CloudAccount {
+  const id = newId('cld');
+  db.prepare(`
+    INSERT INTO cloud_accounts (id, provider, name, account_id, regions, summary, meta, credential_encrypted, status, asset_count, last_sync, is_demo, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, input.provider, input.name, input.accountId, JSON.stringify(input.regions), input.summary ?? '', JSON.stringify(input.meta ?? {}),
+    encryptJson(input.secret), input.status ?? 'connected', input.assetCount ?? 0, input.lastSync ?? null, input.isDemo ? 1 : 0, nowIso(),
+  );
+  return getCloudAccount(id)!;
+}
+
+export function updateCloudAccount(
+  id: string,
+  patch: Partial<Pick<CloudAccount, 'status' | 'assetCount' | 'lastSync' | 'lastError'>>,
+): void {
+  const existing = getCloudAccount(id);
+  if (!existing) return;
+  const next = { ...existing, ...patch };
+  db.prepare('UPDATE cloud_accounts SET status = ?, asset_count = ?, last_sync = ?, last_error = ? WHERE id = ?').run(
+    next.status, next.assetCount, next.lastSync, next.lastError, id,
+  );
+}
+
+export function refreshCloudAssetCount(id: string): number {
+  const count = (db.prepare("SELECT COUNT(*) AS c FROM assets WHERE cloud_account_id = ? AND is_demo = 0").get(id) as Row).c as number;
+  db.prepare('UPDATE cloud_accounts SET asset_count = ? WHERE id = ?').run(count, id);
+  return count;
+}
+
+export function deleteCloudAccount(id: string): boolean {
+  return Number(db.prepare('DELETE FROM cloud_accounts WHERE id = ?').run(id).changes) > 0;
+}
+
+// ───────────────────────────── Schedules ─────────────────────────────
+
+function rowToSchedule(row: Row): Schedule {
+  return {
+    id: row.id,
+    name: row.name,
+    target: row.target,
+    profile: row.profile,
+    mode: row.mode,
+    protocols: jsonParse<Protocol[]>(row.protocols, []),
+    cadence: row.cadence,
+    nextRun: row.next_run ?? null,
+    lastRun: row.last_run ?? null,
+    enabled: !!row.enabled,
+    isDemo: !!row.is_demo,
+    createdAt: row.created_at,
+  };
+}
+
+export function listSchedules(): Schedule[] {
+  const rows = db.prepare('SELECT * FROM schedules ORDER BY created_at ASC').all() as Row[];
+  return rows.map(rowToSchedule);
+}
+
+export function createSchedule(input: {
+  name: string;
+  target: string;
+  profile: string;
+  mode: ScanMode;
+  protocols: Protocol[];
+  cadence: Schedule['cadence'];
+  nextRun: string;
+  isDemo?: boolean;
+}): Schedule {
+  const id = newId('sch');
+  db.prepare(`
+    INSERT INTO schedules (id, name, target, profile, mode, protocols, cadence, next_run, enabled, is_demo, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `).run(id, input.name, input.target, input.profile, input.mode, JSON.stringify(input.protocols), input.cadence, input.nextRun, input.isDemo ? 1 : 0, nowIso());
+  const row = db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Row;
+  return rowToSchedule(row);
+}
+
+export function updateSchedule(id: string, patch: Partial<Pick<Schedule, 'enabled' | 'nextRun' | 'lastRun'>>): Schedule | null {
+  const row = db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Row | undefined;
+  if (!row) return null;
+  const next = { ...rowToSchedule(row), ...patch };
+  db.prepare('UPDATE schedules SET enabled = ?, next_run = ?, last_run = ? WHERE id = ?').run(next.enabled ? 1 : 0, next.nextRun, next.lastRun, id);
+  const updated = db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Row;
+  return rowToSchedule(updated);
+}
+
+export function deleteSchedule(id: string): boolean {
+  return Number(db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes) > 0;
+}
+
+// ───────────────────────────── Overview & reports ─────────────────────────────
+
+function classifyOs(os: string | null, cloudProvider: string | null): string {
+  if (cloudProvider) {
+    if (/windows/i.test(os ?? '')) return 'Windows';
+    if (/ubuntu|debian|linux|amazon|red hat|centos|fedora/i.test(os ?? '')) return 'Linux (cloud)';
+  }
+  const value = os ?? '';
+  if (/windows server/i.test(value)) return 'Windows Server';
+  if (/windows/i.test(value)) return 'Windows';
+  if (/ubuntu/i.test(value)) return 'Ubuntu';
+  if (/debian/i.test(value)) return 'Debian';
+  if (/macos|mac os/i.test(value)) return 'macOS';
+  if (/ios|ios xe|nx-os|arista eos|fortiOS|pan-os/i.test(value)) return 'Network OS';
+  if (/linux/i.test(value)) return 'Linux';
+  if (/synology|dsm|pure|firmware|embedded/i.test(value)) return 'Appliance OS';
+  return 'Other / unknown';
+}
+
+export function getOverviewData(): OverviewData {
+  const assets = (db.prepare('SELECT * FROM assets').all() as Row[]).map(rowToAsset);
+  const scans = listScans(6);
+  const findings = listFindings({ status: 'open' });
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+
+  const countBy = <T extends string>(items: T[]): Record<string, number> =>
+    items.reduce<Record<string, number>>((acc, key) => { acc[key] = (acc[key] ?? 0) + 1; return acc; }, {});
+
+  const typeCounts = countBy(assets.map((a) => a.type));
+  const statusCounts = countBy(assets.map((a) => a.status));
+  const sourceCounts = countBy(assets.flatMap((a) => a.sources));
+  const severityCounts = countBy(findings.map((f) => f.severity));
+
+  const locationMap = new Map<string, { location: string; count: number; online: number }>();
+  for (const asset of assets) {
+    const location = asset.location || 'Unassigned';
+    const entry = locationMap.get(location) ?? { location, count: 0, online: 0 };
+    entry.count += 1;
+    if (asset.status === 'online') entry.online += 1;
+    locationMap.set(location, entry);
+  }
+
+  const osCounts = new Map<string, number>();
+  for (const asset of assets) {
+    const family = classifyOs(asset.os, asset.cloudProvider);
+    osCounts.set(family, (osCounts.get(family) ?? 0) + 1);
+  }
+
+  const lastScan = scans[0] ?? null;
+  const managed = assets.filter((a) => a.sources.some((s) => s !== 'network')).length;
+  const total = assets.length;
+
+  const creds = listCredentials();
+  const clouds = listCloudAccounts();
+  const cloudReady = clouds.some((c) => !c.isDemo);
+  const cloudSample = clouds.some((c) => c.isDemo);
+  const wmiTransport = wmiDependency();
+  const wmiProfiles = creds.some((c) => c.protocol === 'wmi' && !c.isDemo);
+  const protocolHealth: OverviewData['protocolHealth'] = [
+    {
+      key: 'snmp',
+      label: 'SNMP',
+      assets: assets.filter((a) => a.sources.includes('snmp')).length,
+      status: creds.some((c) => c.protocol === 'snmp' && !c.isDemo) ? 'operational' : 'needs_setup',
+      detail: creds.some((c) => c.protocol === 'snmp' && !c.isDemo) ? 'Read-only profile configured' : 'Add a community or v3 profile for live scans',
+    },
+    {
+      key: 'wmi',
+      label: 'WMI',
+      assets: assets.filter((a) => a.sources.includes('wmi')).length,
+      status: wmiTransport.backend && wmiProfiles ? 'operational' : 'needs_setup',
+      detail: !wmiTransport.backend
+        ? wmiTransport.setupCommand
+          ? `WMI transport missing — run ${wmiTransport.setupCommand} to install Impacket`
+          : 'WMI transport missing — install PowerShell 5.1 to query WMI'
+        : wmiProfiles
+          ? 'WMI transport ready · Windows profile configured'
+          : 'WMI transport ready — add a Windows profile',
+    },
+    {
+      key: 'ssh',
+      label: 'SSH',
+      assets: assets.filter((a) => a.sources.includes('ssh')).length,
+      status: creds.some((c) => c.protocol === 'ssh' && !c.isDemo) ? 'operational' : 'needs_setup',
+      detail: creds.some((c) => c.protocol === 'ssh' && !c.isDemo) ? 'Key or password profile configured' : 'Add a credential for Linux & network gear',
+    },
+    {
+      key: 'cloud',
+      label: 'Cloud APIs',
+      assets: assets.filter((a) => a.sources.includes('cloud')).length,
+      status: cloudReady ? 'operational' : 'needs_setup',
+      detail: cloudReady ? 'Read-only accounts connected' : cloudSample ? 'Sample accounts shown — connect a real account' : 'Connect AWS, Azure or GCP',
+    },
+  ];
+
+  const attention: OverviewData['attention'] = findings
+    .slice(0, 5)
+    .map((f) => ({
+      id: f.id,
+      title: f.title,
+      detail: f.assetHostname ? `${f.assetHostname} · ${f.category}` : f.category,
+      severity: f.severity,
+      assetId: f.assetId,
+      createdAt: f.detectedAt,
+    }));
+
+  return {
+    stats: {
+      totalAssets: total,
+      online: statusCounts.online ?? 0,
+      offline: statusCounts.offline ?? 0,
+      warning: statusCounts.warning ?? 0,
+      unknown: statusCounts.unknown ?? 0,
+      discoveredThisWeek: assets.filter((a) => new Date(a.firstSeen).getTime() > weekAgo).length,
+      openFindings: findings.length,
+      criticalFindings: severityCounts.critical ?? 0,
+      sources: 4,
+      coveragePercent: total ? Math.round((managed / total) * 100) : 0,
+      lastScanAt: lastScan?.completedAt ?? lastScan?.startedAt ?? null,
+      lastScanName: lastScan?.name ?? null,
+      lastScanStatus: lastScan?.status ?? null,
+    },
+    typeDistribution: ASSET_TYPES.filter((t) => typeCounts[t]).map((key) => ({ key, label: TYPE_LABELS[key], count: typeCounts[key] })),
+    sourceDistribution: (Object.keys(SOURCE_LABELS) as DiscoverySource[])
+      .filter((key) => sourceCounts[key])
+      .map((key) => ({ key, label: SOURCE_LABELS[key], count: sourceCounts[key] })),
+    statusDistribution: STATUSES.map((key) => ({
+      key,
+      label: key.charAt(0).toUpperCase() + key.slice(1),
+      count: statusCounts[key] ?? 0,
+    })),
+    locationDistribution: [...locationMap.values()].sort((a, b) => b.count - a.count),
+    severityDistribution: SEVERITIES.map((key) => ({
+      key,
+      label: key.charAt(0).toUpperCase() + key.slice(1),
+      count: severityCounts[key] ?? 0,
+    })),
+    osFamilies: [...osCounts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    recentAssets: [...assets].sort((a, b) => b.firstSeen.localeCompare(a.firstSeen)).slice(0, 5),
+    recentScans: scans,
+    recentActivity: listActivity(12),
+    protocolHealth,
+    attention,
+  };
+}
+
+export function getDataCounts() {
+  const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as Row).c as number;
+  return {
+    assets: count('assets'),
+    scans: count('scans'),
+    credentials: count('credentials'),
+    cloudAccounts: count('cloud_accounts'),
+    schedules: count('schedules'),
+    findings: count('findings'),
+    activity: count('activity'),
+  };
+}

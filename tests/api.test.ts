@@ -1005,6 +1005,10 @@ test('administrators can view and end active sessions for any user', async () =>
     assert.equal('userAgent' in session, false);
   }
   assert.deepEqual(new Set(list.json.items.map((session: any) => session.browser)), new Set(['Chrome 131', 'Firefox 132']));
+  assert.deepEqual(
+    new Set(list.json.items.map((session: any) => `${session.browser}|${session.os}|${session.deviceType}`)),
+    new Set(['Chrome 131|Windows|Desktop', 'Firefox 132|Linux|Desktop']),
+  );
   assert.equal((await request('GET', `/api/users/${userId}/sessions`, undefined, cookieA)).status, 403);
   assert.equal((await request('DELETE', `/api/users/${userId}/sessions`, undefined, cookieA)).status, 403);
 

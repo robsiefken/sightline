@@ -75,6 +75,8 @@ export interface UserSession {
   current: boolean;
   ipAddress: string;
   browser: string;
+  os: string;
+  deviceType: string;
 }
 
 export interface AuthStatus {

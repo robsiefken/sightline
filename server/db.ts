@@ -250,6 +250,8 @@ export function initSchema(): void {
       created_at TEXT NOT NULL,
       ip_address TEXT NOT NULL DEFAULT '',
       browser TEXT NOT NULL DEFAULT '',
+      os TEXT NOT NULL DEFAULT '',
+      device_type TEXT NOT NULL DEFAULT '',
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
@@ -266,6 +268,12 @@ export function initSchema(): void {
   }
   if (!sessionColumns.some((column) => column.name === 'browser')) {
     db.exec("ALTER TABLE sessions ADD COLUMN browser TEXT NOT NULL DEFAULT ''");
+  }
+  if (!sessionColumns.some((column) => column.name === 'os')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN os TEXT NOT NULL DEFAULT ''");
+  }
+  if (!sessionColumns.some((column) => column.name === 'device_type')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN device_type TEXT NOT NULL DEFAULT ''");
   }
 
   const now = nowIso();

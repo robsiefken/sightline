@@ -138,6 +138,31 @@ function browserLabel(raw: string | undefined): string {
   return 'Unknown browser';
 }
 
+function osLabel(raw: string | undefined): string {
+  const ua = (raw ?? '').trim();
+  if (!ua) return 'Unknown OS';
+  if (/Windows Phone/i.test(ua)) return 'Windows Phone';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/\b(?:iPhone|iPad|iPod)\b/i.test(ua) || (/Macintosh/i.test(ua) && /Mobile\//i.test(ua))) return 'iOS';
+  if (/Windows NT/i.test(ua)) return 'Windows';
+  if (/CrOS/i.test(ua)) return 'ChromeOS';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'macOS';
+  if (/Linux|X11/i.test(ua)) return 'Linux';
+  return 'Unknown OS';
+}
+
+function deviceTypeLabel(raw: string | undefined): string {
+  const ua = (raw ?? '').trim();
+  if (!ua) return 'Unknown';
+  if (/bot|crawler|spider|slurp/i.test(ua)) return 'Bot';
+  if (/\biPad\b/i.test(ua) || (/Macintosh/i.test(ua) && /Mobile\//i.test(ua))) return 'Tablet';
+  if (/\bAndroid\b/i.test(ua) && !/\bMobile\b/i.test(ua)) return 'Tablet';
+  if (/\b(?:iPhone|iPod|Windows Phone|Mobile)\b/i.test(ua)) return 'Mobile';
+  if (/Windows NT|Macintosh|Mac OS X|X11|Linux|CrOS/i.test(ua)) return 'Desktop';
+  if (/curl|Wget|HTTPie|python/i.test(ua)) return 'Other';
+  return 'Unknown';
+}
+
 function readCookie(header: string | undefined, name: string): string | null {
   if (!header) return null;
   for (const part of header.split(';')) {
@@ -190,10 +215,13 @@ function issueSession(req: Request, res: Response, userId: string): void {
   const now = nowIso();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
   const rawAgent = req.headers['user-agent'];
+  const userAgent = Array.isArray(rawAgent) ? rawAgent.join(' ') : rawAgent;
   const ipAddress = cleanIpAddress(req.ip ?? req.socket.remoteAddress);
-  const browser = browserLabel(Array.isArray(rawAgent) ? rawAgent.join(' ') : rawAgent);
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at, ip_address, browser) VALUES (?, ?, ?, ?, ?, ?)').run(
-    tokenHash(token), userId, expiresAt, now, ipAddress, browser,
+  const browser = browserLabel(userAgent);
+  const os = osLabel(userAgent);
+  const deviceType = deviceTypeLabel(userAgent);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at, ip_address, browser, os, device_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    tokenHash(token), userId, expiresAt, now, ipAddress, browser, os, deviceType,
   );
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
@@ -216,7 +244,7 @@ function revokeUserSessions(userId: string): void {
 export function listUserSessions(targetId: string, currentTokenHash?: string): UserSession[] {
   if (!getUser(targetId)) throw new AuthError(404, 'User not found.');
   const rows = db.prepare(`
-    SELECT token_hash, created_at, expires_at, ip_address, browser
+    SELECT token_hash, created_at, expires_at, ip_address, browser, os, device_type
     FROM sessions
     WHERE user_id = ? AND expires_at > ?
     ORDER BY created_at DESC
@@ -228,6 +256,8 @@ export function listUserSessions(targetId: string, currentTokenHash?: string): U
     current: !!currentTokenHash && row.token_hash === currentTokenHash,
     ipAddress: row.ip_address ?? '',
     browser: row.browser ?? '',
+    os: row.os || 'Unknown OS',
+    deviceType: row.device_type || 'Unknown',
   }));
 }
 

@@ -343,7 +343,8 @@ function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
               <span className="session-row__icon"><KeyRound size={15} /></span>
               <div className="session-row__text">
                 <strong>
-                  {session.browser || 'Unknown browser'}
+                  <span>{session.browser || 'Unknown browser'}</span>
+                  <span className="session-row__device">{session.os || 'Unknown OS'} · {session.deviceType || 'Unknown device'}</span>
                   {session.current && <span className="pill pill--info">Current</span>}
                 </strong>
                 <small>

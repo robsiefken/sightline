@@ -401,7 +401,7 @@ app.post('/api/credentials', requirePermission('integrations.manage'), (req, res
   const kind = str(body.kind, 20);
   if (!KIND_PROTOCOL[kind]) throw new HttpError(400, 'Choose a valid credential type.');
   const protocol = KIND_PROTOCOL[kind];
-  const hostHint = str(body.hostHint, 120) || null;
+  const hostHint = str(body.hostHint, 253) || null;
   const usernameRaw = str(body.username, 120);
   const fields = body.fields && typeof body.fields === 'object' ? body.fields : {};
   const secretIn = body.secret && typeof body.secret === 'object' ? body.secret : {};
@@ -469,7 +469,7 @@ app.delete('/api/credentials/:id', requirePermission('integrations.manage'), (re
 
 app.post('/api/credentials/:id/test', requirePermission('integrations.manage'), async (req, res) => {
   try {
-    const result = await runCredentialTest(String(req.params.id), str(req.body?.host, 80) || undefined);
+    const result = await runCredentialTest(String(req.params.id), str(req.body?.host, 253) || undefined);
     res.json({ ...result, credential: getCredential(String(req.params.id)) });
   } catch (err) {
     const status = err instanceof HttpError ? err.status : 400;

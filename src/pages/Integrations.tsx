@@ -3,6 +3,7 @@ import {
   Activity, Check, CheckCircle2, Cloud, Eye, FlaskConical, KeyRound, Lock, Monitor, Network, Plus, Radar,
   RefreshCw, ShieldCheck, Terminal, Trash2, TriangleAlert, X, XCircle,
 } from 'lucide-react';
+import { isPrivateIp, isValidHostname, isValidHostTarget } from '../../shared/network';
 import type { CloudAccount, CloudProvider, Credential } from '../../shared/types';
 import { apiDelete, apiGet, apiPost, formatDate, timeAgo, type CloudResponse, type CredentialsResponse, type RuntimeInfo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
@@ -464,8 +465,8 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
           <Field label="Profile name" required hint="Shown when you pick credentials for a scan.">
             <input className="input" value={v.name} onChange={(e) => set('name', e.target.value)} placeholder={kind.startsWith('snmp') ? 'e.g. Core switches — SNMPv3' : kind === 'wmi' ? 'e.g. Windows fleet — WMI' : 'e.g. Linux fleet — SSH key'} maxLength={80} autoFocus />
           </Field>
-          <Field label="Host hint (optional)" hint="Target IP, subnet or label. Used to prefill connection tests.">
-            <input className="input mono" value={v.hostHint} onChange={(e) => set('hostHint', e.target.value)} placeholder="10.20.0.21 or 10.20.0.0/24" />
+          <Field label="Host hint (optional)" hint="Target IP, hostname, FQDN, subnet or label. Used to prefill connection tests.">
+            <input className="input mono" value={v.hostHint} onChange={(e) => set('hostHint', e.target.value)} placeholder="10.20.0.21, server.example.local or 10.20.0.0/24" maxLength={253} />
           </Field>
         </div>
 
@@ -559,19 +560,24 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
 // ── Connection test modal ────────────────────────────────────
 
 function TestModal({ credential, onClose, onDone }: { credential: Credential; onClose: () => void; onDone: () => void }) {
-  const isIp = (value: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(value) && value.split('.').every((p) => Number(p) <= 255);
-  const [host, setHost] = useState(credential.hostHint && isIp(credential.hostHint) ? credential.hostHint : '');
+  const [host, setHost] = useState(credential.hostHint && isValidHostTarget(credential.hostHint) ? credential.hostHint : '');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const protocolName = credential.protocol.toUpperCase();
+  const hostnameTarget = isValidHostname(host);
 
   async function run(e: React.FormEvent) {
     e.preventDefault();
-    if (!isIp(host.trim())) { setResult({ ok: false, message: 'Enter a valid IPv4 address to test against.' }); return; }
+    const target = host.trim();
+    if (!isValidHostTarget(target)) { setResult({ ok: false, message: 'Enter a valid IPv4 address, hostname or FQDN to test against.' }); return; }
+    if (!isValidHostname(target) && !isPrivateIp(target)) {
+      setResult({ ok: false, message: 'Credential tests are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.' });
+      return;
+    }
     setRunning(true);
     setResult(null);
     try {
-      const res = await apiPost<{ ok: boolean; message: string }>(`/api/credentials/${credential.id}/test`, { host: host.trim() });
+      const res = await apiPost<{ ok: boolean; message: string }>(`/api/credentials/${credential.id}/test`, { host: target });
       setResult(res);
       onDone();
     } catch (err) {
@@ -587,8 +593,8 @@ function TestModal({ credential, onClose, onDone }: { credential: Credential; on
         <InlineNotice tone="neutral">
           Sightline will open one short, read-only {protocolName} session to the target below. Use a host you are authorized to query.
         </InlineNotice>
-        <Field label="Target IPv4 address" required hint={credential.hostHint ? `Host hint on this profile: ${credential.hostHint}` : 'This profile has no host hint. Enter the target IP.'}>
-          <input className="input mono" value={host} onChange={(e) => { setHost(e.target.value); setResult(null); }} placeholder="10.20.0.21" spellCheck={false} autoFocus />
+        <Field label="Target IP address or hostname" required hint={hostnameTarget ? 'Hostname will be resolved on the server. Tests must resolve to private IPv4 addresses.' : credential.hostHint ? `Host hint on this profile: ${credential.hostHint}` : 'This profile has no host hint. Enter the target IP or hostname.'}>
+          <input className="input mono" value={host} onChange={(e) => { setHost(e.target.value); setResult(null); }} placeholder="10.20.0.21 or server.example.local" maxLength={253} spellCheck={false} autoFocus />
         </Field>
         {result && (
           <div className={cx('test-result', result.ok ? 'test-result--ok' : 'test-result--fail')} role="status">

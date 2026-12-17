@@ -347,6 +347,35 @@ test('sample credential tests and sample cloud syncs return clear 400 errors', a
   assert.match(testRes.json.error, /sample profile/i);
   assert.equal((await api('DELETE', `/api/credentials/${sampleCredential.id}`)).status, 200);
 
+  const hostCredentialRes = await api('POST', '/api/credentials', {
+    name: 'API test hostname profile',
+    kind: 'ssh_password',
+    hostHint: 'localhost',
+    username: 'api-test',
+    fields: { port: '65534' },
+    secret: { password: 'api-test-password' },
+  });
+  assert.equal(hostCredentialRes.status, 201);
+  const hostCredential = hostCredentialRes.json.credential;
+  const hostTest = await api('POST', `/api/credentials/${hostCredential.id}/test`, {});
+  assert.equal(hostTest.status, 200);
+  assert.equal(hostTest.json.ok, false);
+  assert.match(hostTest.json.message, /127\.0\.0\.1:65534/);
+  const fqdnTest = await api('POST', `/api/credentials/${hostCredential.id}/test`, { host: '  LOCALHOST. ' });
+  assert.equal(fqdnTest.status, 200);
+  assert.match(fqdnTest.json.message, /127\.0\.0\.1:65534/);
+  for (const [body, pattern] of [
+    [{ host: '8.8.8.8' }, /private networks/i],
+    [{ host: 'bad host!' }, /valid hostname/i],
+    [{ host: '10.250.1.0/24' }, /single target/i],
+    [{ host: 'missing-host.invalid' }, /Could not resolve/i],
+  ] as [{ host: string }, RegExp][]) {
+    const invalidTest = await api('POST', `/api/credentials/${hostCredential.id}/test`, body);
+    assert.equal(invalidTest.status, 400, JSON.stringify(body));
+    assert.match(invalidTest.json.error, pattern);
+  }
+  assert.equal((await api('DELETE', `/api/credentials/${hostCredential.id}`)).status, 200);
+
   const createdCloud = await api('POST', '/api/cloud', {
     provider: 'aws',
     name: 'API test sample cloud',

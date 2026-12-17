@@ -553,10 +553,16 @@ export async function runCredentialTest(id: string, hostOverride?: string): Prom
   if (!entry) throw new Error('Credential profile not found.');
   const { credential } = entry;
   if (credential.isDemo) throw new Error('This is a sample profile. Add a real credential profile to test a connection.');
-  const host = (hostOverride || credential.hostHint || '').trim();
-  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.split('.').some((p) => Number(p) > 255)) {
-    throw new Error('Enter a target IPv4 address to test this profile against.');
+  const target = (hostOverride || credential.hostHint || '').trim();
+  if (!target) throw new Error('Enter a target IPv4 address or hostname to test this profile against.');
+  const resolved = await resolveTargets(target, {
+    privateOnly: true,
+    privateMessage: 'Credential tests are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
+  });
+  if (resolved.kind === 'cidr' || resolved.kind === 'range') {
+    throw new Error('Enter a single target IPv4 address or hostname to test this profile against.');
   }
+  const host = resolved.targets[0];
   try {
     let message: string;
     if (credential.protocol === 'snmp') message = await snmpTest(host, credSnmpConfig(entry));

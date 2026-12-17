@@ -14,6 +14,15 @@ function parseIpv4(ip: string): number[] | null {
   return numbers;
 }
 
+export function isIpv4(value: string): boolean {
+  return parseIpv4(value) !== null;
+}
+
+export function isValidHostTarget(value: string): boolean {
+  const target = value.trim();
+  return isIpv4(target) || isValidHostname(target);
+}
+
 export function isPrivateIp(ip: string): boolean {
   const parts = parseIpv4(ip);
   if (!parts) return false;

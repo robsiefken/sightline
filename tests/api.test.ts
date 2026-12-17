@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
@@ -1314,6 +1315,77 @@ test('later scans keep manual device edits and wait for approval before replacin
   assert.equal(acceptedTags.json.manualFields.includes('tags'), false);
   assert.deepEqual(acceptedTags.json.pendingChanges, []);
   assert.equal((await api('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {})).status, 404);
+});
+
+test('administrator edits to scan-collected fields stay after a later discovery scan', async () => {
+  const scanInput = {
+    hostname: 'scan-win-41', ip: '10.250.88.41', type: 'workstation', manufacturer: 'ScanMaker', model: 'ScanModel',
+    serial: 'SCAN-SERIAL', os: 'Windows 11 Pro', osVersion: '23H2', loggedOnUser: 'CORP\\scanuser', firmware: '1.0.0',
+    cpuModel: 'Scan CPU', cpuCores: 8, memoryGb: 16, diskGb: 512, tags: ['scan-tag'],
+  };
+  const adminPatch = {
+    hostname: 'admin-win-41', manufacturer: 'AdminMaker', model: 'AdminModel', serial: 'ADMIN-SERIAL',
+    os: 'Windows 10 Pro', osVersion: '22H2', loggedOnUser: 'CORP\\adminuser', firmware: '9.9.9',
+    cpuModel: 'Admin CPU', cpuCores: 16, memoryGb: 32, diskGb: 1024, tags: ['admin-tag'],
+  };
+  const laterScan = {
+    ...scanInput, hostname: 'scan-win-41-new', manufacturer: 'LaterScanMaker', model: 'LaterScanModel',
+    serial: 'LATER-SERIAL', os: 'Windows 12 Pro', osVersion: '24H2', loggedOnUser: 'CORP\\lateruser', firmware: '2.0.0',
+    cpuModel: 'Later CPU', cpuCores: 4, memoryGb: 8, diskGb: 256, tags: ['later-scan-tag'],
+  };
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const script = `
+import { initSchema, upsertDiscoveredAsset, updateAssetDetails, getAssetManualState } from ${JSON.stringify(dbUrl)};
+initSchema();
+const scanInput = ${JSON.stringify(scanInput)};
+const adminPatch = ${JSON.stringify(adminPatch)};
+const laterScan = ${JSON.stringify(laterScan)};
+const first = upsertDiscoveredAsset(scanInput, 'wmi', 'scan-manual-1');
+const edited = updateAssetDetails(first.asset.id, adminPatch);
+if (!edited) throw new Error('Could not apply the administrator edit.');
+const afterScan = upsertDiscoveredAsset(laterScan, 'wmi', 'scan-manual-2').asset;
+const state = getAssetManualState(first.asset.id);
+const manualFields = Object.keys(adminPatch);
+for (const field of manualFields) {
+  if (JSON.stringify(afterScan[field]) !== JSON.stringify(edited[field])) {
+    throw new Error('Manual field changed after scan: ' + field + ' was ' + JSON.stringify(edited[field]) + ', now ' + JSON.stringify(afterScan[field]));
+  }
+  if (!state.manualFields.includes(field)) throw new Error('Missing manual field marker: ' + field);
+  if (!state.pendingChanges.some((change) => change.field === field)) throw new Error('Missing pending scan change: ' + field);
+}
+const hostnameChange = state.pendingChanges.find((change) => change.field === 'hostname');
+if (!hostnameChange || hostnameChange.currentValue !== 'admin-win-41' || hostnameChange.scannedValue !== 'scan-win-41-new') {
+  throw new Error('Hostname pending change does not show both values.');
+}
+const tagsChange = state.pendingChanges.find((change) => change.field === 'tags');
+if (!tagsChange || JSON.stringify(tagsChange.currentValue) !== JSON.stringify(['admin-tag']) || JSON.stringify(tagsChange.scannedValue) !== JSON.stringify(['admin-tag', 'later-scan-tag'])) {
+  throw new Error('Tag pending change does not show both values.');
+}
+console.log('ADMIN_SCAN_FIELDS_PROTECTED');
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-db-check-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 20000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /ADMIN_SCAN_FIELDS_PROTECTED/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 // This test runs last because it disables the first administrator.

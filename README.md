@@ -67,14 +67,14 @@ The local query checks the WMI service on the laptop. To test a remote host, add
 
 ## Automatic updates on Windows
 
-Sightline can update itself from the public GitHub repo `robsiefken/sightline-inventory`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.
+Sightline can update itself from the public GitHub repo `robsiefken/sightline`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.
 
 Install Git for Windows and Node.js 24 or newer first.
 
 1. In a normal PowerShell window, clone the repo once:
 
 ```powershell
-git clone https://github.com/robsiefken/sightline-inventory.git "$env:USERPROFILE\Sightline"
+git clone https://github.com/robsiefken/sightline.git "$env:USERPROFILE\Sightline"
 ```
 
 2. Open PowerShell as Administrator and run the installer:
@@ -89,7 +89,7 @@ Logs are in the install folder: `logs\updater.log`, `logs\build.log`, `logs\app.
 
 ### Push updates from Freebuff
 
-Future Freebuff chats should push code changes to the `main` branch of `robsiefken/sightline-inventory`. Run `npm run build` and `npm test` first. Use the connected GitHub account `robsiefken`. If Git has no push credentials, add a temporary SSH key with write access through the GitHub connection, push the commit, then delete the key. Do not commit `data/`, `logs/`, `.sightline/` or `.env`.
+Future Freebuff chats should push code changes to the `main` branch of `robsiefken/sightline`. Run `npm run build` and `npm test` first. Use the connected GitHub account `robsiefken`. If Git has no push credentials, add a temporary SSH key with write access through the GitHub connection, push the commit, then delete the key. Do not commit `data/`, `logs/`, `.sightline/` or `.env`.
 
 ### Stop automatic updates
 

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
   [string]$InstallDir = (Join-Path $env:USERPROFILE 'Sightline'),
-  [string]$RepoUrl = 'https://github.com/robsiefken/sightline-inventory.git',
+  [string]$RepoUrl = 'https://github.com/robsiefken/sightline.git',
   [int]$Port = 3000,
   [string]$TaskName = 'SightlineAutoUpdate'
 )

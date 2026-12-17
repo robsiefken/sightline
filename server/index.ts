@@ -182,7 +182,7 @@ app.patch('/api/account/password', (req, res) => {
   const userId = req.authUser!.id;
   // Only the password changes. Existing self-edit checks stay in place, and the current session gets a new cookie.
   changeOwnPassword(userId, { currentPassword: body.currentPassword, password: body.password });
-  refreshUserSession(res, userId);
+  refreshUserSession(req, res, userId);
   res.json({ ok: true });
 });
 
@@ -644,7 +644,7 @@ app.patch('/api/users/:id', requirePermission('users.manage'), (req, res) => {
     password: body.password,
     enabled: body.enabled,
   });
-  if (result.passwordChanged && id === req.authUser!.id) refreshUserSession(res, id);
+  if (result.passwordChanged && id === req.authUser!.id) refreshUserSession(req, res, id);
   res.json({ user: result.user });
 });
 

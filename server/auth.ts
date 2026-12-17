@@ -112,6 +112,32 @@ function publicSessionId(hash: string): string {
   return crypto.createHash('sha256').update(`session:${hash}`).digest('hex').slice(0, 24);
 }
 
+function cleanIpAddress(raw: string | undefined): string {
+  const value = (raw ?? '').trim();
+  return (value.startsWith('::ffff:') ? value.slice(7) : value).slice(0, 64);
+}
+
+function browserLabel(raw: string | undefined): string {
+  const ua = (raw ?? '').trim();
+  if (!ua) return 'Unknown browser';
+  const checks: Array<{ pattern: RegExp; name: string }> = [
+    { pattern: /\bEdg(?:A|iOS)?\/(\d+)/, name: 'Edge' },
+    { pattern: /\bOPR\/(\d+)/, name: 'Opera' },
+    { pattern: /\bFirefox\/(\d+)/, name: 'Firefox' },
+    { pattern: /\b(?:HeadlessChrome|Chrome|CriOS)\/(\d+)/, name: 'Chrome' },
+    { pattern: /\bVersion\/(\d+).*Safari\//, name: 'Safari' },
+    { pattern: /\bSafari\//, name: 'Safari' },
+    { pattern: /\bMSIE (\d+)/, name: 'Internet Explorer' },
+    { pattern: /\bTrident\//, name: 'Internet Explorer' },
+    { pattern: /\bcurl\/(\d+)/, name: 'curl' },
+  ];
+  for (const { pattern, name } of checks) {
+    const match = pattern.exec(ua);
+    if (match) return match[1] ? `${name} ${match[1]}` : name;
+  }
+  return 'Unknown browser';
+}
+
 function readCookie(header: string | undefined, name: string): string | null {
   if (!header) return null;
   for (const part of header.split(';')) {
@@ -158,12 +184,17 @@ function authenticateRequest(req: Request): AuthUser | null {
   return user;
 }
 
-function issueSession(res: Response, userId: string): void {
+function issueSession(req: Request, res: Response, userId: string): void {
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso());
   const token = crypto.randomBytes(32).toString('base64url');
   const now = nowIso();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(tokenHash(token), userId, expiresAt, now);
+  const rawAgent = req.headers['user-agent'];
+  const ipAddress = cleanIpAddress(req.ip ?? req.socket.remoteAddress);
+  const browser = browserLabel(Array.isArray(rawAgent) ? rawAgent.join(' ') : rawAgent);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at, ip_address, browser) VALUES (?, ?, ?, ?, ?, ?)').run(
+    tokenHash(token), userId, expiresAt, now, ipAddress, browser,
+  );
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -185,7 +216,7 @@ function revokeUserSessions(userId: string): void {
 export function listUserSessions(targetId: string, currentTokenHash?: string): UserSession[] {
   if (!getUser(targetId)) throw new AuthError(404, 'User not found.');
   const rows = db.prepare(`
-    SELECT token_hash, created_at, expires_at
+    SELECT token_hash, created_at, expires_at, ip_address, browser
     FROM sessions
     WHERE user_id = ? AND expires_at > ?
     ORDER BY created_at DESC
@@ -195,6 +226,8 @@ export function listUserSessions(targetId: string, currentTokenHash?: string): U
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     current: !!currentTokenHash && row.token_hash === currentTokenHash,
+    ipAddress: row.ip_address ?? '',
+    browser: row.browser ?? '',
   }));
 }
 
@@ -503,7 +536,7 @@ export function requireAnyPermission(permissions: Permission[]) {
 export function setupSession(req: Request, res: Response): { user: AuthUser } {
   const body = req.body ?? {};
   const user = setupAdministrator({ username: body.username, displayName: body.displayName, password: body.password });
-  issueSession(res, user.id);
+  issueSession(req, res, user.id);
   return { user: toAuthUser(user) };
 }
 
@@ -530,7 +563,7 @@ export function loginSession(req: Request, res: Response): { user: AuthUser } {
     throw err;
   }
   loginFailures.delete(key);
-  issueSession(res, user.id);
+  issueSession(req, res, user.id);
   return { user: toAuthUser(user) };
 }
 
@@ -538,6 +571,6 @@ export function logoutSession(req: Request, res: Response): void {
   clearSession(req, res);
 }
 
-export function refreshUserSession(res: Response, userId: string): void {
-  issueSession(res, userId);
+export function refreshUserSession(req: Request, res: Response, userId: string): void {
+  issueSession(req, res, userId);
 }

@@ -343,9 +343,12 @@ function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
               <span className="session-row__icon"><KeyRound size={15} /></span>
               <div className="session-row__text">
                 <strong>
-                  {session.current ? 'This browser' : 'Signed-in device'}
+                  {session.browser || 'Unknown browser'}
                   {session.current && <span className="pill pill--info">Current</span>}
                 </strong>
+                <small>
+                  {session.current ? 'This browser' : 'Signed-in device'} · IP {session.ipAddress || 'unknown'}
+                </small>
                 <small title={`Expires ${formatDateTime(session.expiresAt)}`}>
                   Signed in {formatDateTime(session.createdAt)} · Expires {timeAgo(session.expiresAt)}
                 </small>

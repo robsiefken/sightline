@@ -246,10 +246,20 @@ export function initSchema(): void {
       user_id TEXT NOT NULL,
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL,
+      ip_address TEXT NOT NULL DEFAULT '',
+      browser TEXT NOT NULL DEFAULT '',
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   `);
+
+  const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];
+  if (!sessionColumns.some((column) => column.name === 'ip_address')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN ip_address TEXT NOT NULL DEFAULT ''");
+  }
+  if (!sessionColumns.some((column) => column.name === 'browser')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN browser TEXT NOT NULL DEFAULT ''");
+  }
 
   const now = nowIso();
   const upsertBuiltin = db.prepare(`

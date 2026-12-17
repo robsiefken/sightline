@@ -73,6 +73,8 @@ export interface UserSession {
   createdAt: string;
   expiresAt: string;
   current: boolean;
+  ipAddress: string;
+  browser: string;
 }
 
 export interface AuthStatus {

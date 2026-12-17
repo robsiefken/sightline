@@ -37,8 +37,8 @@ function sessionCookieFrom(headers: Headers): string | null {
   return null;
 }
 
-async function request(method: string, route: string, body?: unknown, cookie = sessionCookie): Promise<ApiResponse & { nextCookie: string | null }> {
-  const headers: Record<string, string> = {};
+async function request(method: string, route: string, body?: unknown, cookie = sessionCookie, extraHeaders: Record<string, string> = {}): Promise<ApiResponse & { nextCookie: string | null }> {
+  const headers: Record<string, string> = { ...extraHeaders };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (cookie) headers.Cookie = cookie;
   const res = await fetch(`${baseUrl}${route}`, {
@@ -63,8 +63,8 @@ async function api(method: string, route: string, body?: unknown): Promise<ApiRe
   return res;
 }
 
-async function loginCookie(username: string, password: string): Promise<string> {
-  const res = await request('POST', '/api/auth/login', { username, password }, '');
+async function loginCookie(username: string, password: string, extraHeaders: Record<string, string> = {}): Promise<string> {
+  const res = await request('POST', '/api/auth/login', { username, password }, '', extraHeaders);
   assert.equal(res.status, 200);
   assert.ok(res.nextCookie);
   return res.nextCookie!;
@@ -928,8 +928,10 @@ test('administrators can view and end active sessions for any user', async () =>
   });
   assert.equal(created.status, 201);
   const userId = created.json.user.id;
-  const cookieA = await loginCookie('sessions1@example.com', 'Sessions-Password-1!');
-  const cookieB = await loginCookie('sessions1@example.com', 'Sessions-Password-1!');
+  const chromeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const firefoxUa = 'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0';
+  const cookieA = await loginCookie('sessions1@example.com', 'Sessions-Password-1!', { 'User-Agent': chromeUa });
+  const cookieB = await loginCookie('sessions1@example.com', 'Sessions-Password-1!', { 'User-Agent': firefoxUa });
 
   const list = await api('GET', `/api/users/${userId}/sessions`);
   assert.equal(list.status, 200);
@@ -938,9 +940,12 @@ test('administrators can view and end active sessions for any user', async () =>
     assert.ok(session.id);
     assert.ok(session.createdAt);
     assert.ok(session.expiresAt);
+    assert.equal(session.ipAddress, '127.0.0.1');
     assert.equal(session.current, false);
     assert.equal('tokenHash' in session, false);
+    assert.equal('userAgent' in session, false);
   }
+  assert.deepEqual(new Set(list.json.items.map((session: any) => session.browser)), new Set(['Chrome 131', 'Firefox 132']));
   assert.equal((await request('GET', `/api/users/${userId}/sessions`, undefined, cookieA)).status, 403);
   assert.equal((await request('DELETE', `/api/users/${userId}/sessions`, undefined, cookieA)).status, 403);
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Pencil, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
-import type { Permission, Role, User } from '../../shared/auth';
+import { Check, KeyRound, LogOut, Pencil, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import type { Permission, Role, User, UserSession } from '../../shared/auth';
 import { ALL_PERMISSIONS, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../../shared/auth';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
@@ -22,6 +22,7 @@ export function UsersRoles() {
   const [roleModal, setRoleModal] = useState<{ open: boolean; existing?: Role; key: number }>({ open: false, key: 0 });
   const [deletingUser, setDeletingUser] = useState<string | null>(null);
   const [deletingRole, setDeletingRole] = useState<string | null>(null);
+  const [sessionsFor, setSessionsFor] = useState<User | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -140,6 +141,7 @@ export function UsersRoles() {
                         <td><span className="time-cell">{formatDate(account.createdAt)}</span></td>
                         <td>
                           <div className="row-actions">
+                            <button type="button" className="icon-btn icon-btn--sm" onClick={() => setSessionsFor(account)} aria-label={`Active sessions for ${account.displayName}`} title="Active sessions"><KeyRound size={14} /></button>
                             <button type="button" className="icon-btn icon-btn--sm" onClick={() => setUserModal((prev) => ({ open: true, existing: account, key: prev.key + 1 }))} aria-label={`Edit ${account.displayName}`} title="Edit user"><Pencil size={14} /></button>
                             <button
                               type="button"
@@ -239,7 +241,129 @@ export function UsersRoles() {
           }}
         />
       )}
+      {sessionsFor && (
+        <SessionsModal
+          key={sessionsFor.id}
+          user={sessionsFor}
+          onClose={() => setSessionsFor(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
+  const { toast } = useAppActions();
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    setLoading(true);
+    apiGet<{ items: UserSession[] }>(`/api/users/${user.id}/sessions`)
+      .then((res) => setSessions(res.items))
+      .catch((err) => setError(err instanceof Error ? err.message : 'Could not load active sessions.'))
+      .finally(() => setLoading(false));
+  }, [user.id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function endOne(sessionId: string) {
+    setBusy(sessionId);
+    setError(null);
+    try {
+      const res = await apiDelete<{ ok: boolean; endedCurrent: boolean }>(`/api/users/${user.id}/sessions/${sessionId}`);
+      if (res.endedCurrent) {
+        onClose();
+        window.dispatchEvent(new Event('sightline:unauthorized'));
+        return;
+      }
+      setSessions((prev) => prev.filter((session) => session.id !== sessionId));
+      toast('Session ended. That device must sign in again.', 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not end the session.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function endAll() {
+    if (!sessions.length) return;
+    const includesCurrent = sessions.some((session) => session.current);
+    const prompt = `End all active sessions for ${user.displayName}?${includesCurrent ? ' This includes your current session, so you will be signed out.' : ''}`;
+    if (!window.confirm(prompt)) return;
+    setBusy('all');
+    setError(null);
+    try {
+      const res = await apiDelete<{ ok: boolean; endedCurrent: boolean; ended: number }>(`/api/users/${user.id}/sessions`);
+      if (res.endedCurrent) {
+        onClose();
+        window.dispatchEvent(new Event('sightline:unauthorized'));
+        return;
+      }
+      setSessions([]);
+      toast(`${pluralize(res.ended, 'session')} ended.`, 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not end the sessions.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      title="Active sessions"
+      subtitle={`${user.displayName} · ${user.username}. Each session ends on its own at the expiry time.`}
+      icon={<KeyRound size={20} />}
+      size="md"
+      footer={
+        <>
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={!!busy}>Close</button>
+          <button type="button" className="btn btn--ghost btn--danger-text" onClick={endAll} disabled={!sessions.length || !!busy}>
+            {busy === 'all' ? <Spinner size={13} /> : <LogOut size={13} />} End all sessions
+          </button>
+        </>
+      }
+    >
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      {loading ? (
+        <div className="empty-inline"><Spinner size={14} /> Loading active sessions…</div>
+      ) : sessions.length === 0 ? (
+        <div className="empty-inline"><KeyRound size={14} /> No active sessions. This user is not signed in on any device.</div>
+      ) : (
+        <div className="session-list">
+          {sessions.map((session) => (
+            <div className="session-row" key={session.id}>
+              <span className="session-row__icon"><KeyRound size={15} /></span>
+              <div className="session-row__text">
+                <strong>
+                  {session.current ? 'This browser' : 'Signed-in device'}
+                  {session.current && <span className="pill pill--info">Current</span>}
+                </strong>
+                <small title={`Expires ${formatDateTime(session.expiresAt)}`}>
+                  Signed in {formatDateTime(session.createdAt)} · Expires {timeAgo(session.expiresAt)}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--xs btn--danger-text"
+                onClick={() => endOne(session.id)}
+                disabled={!!busy}
+                aria-label={session.current ? 'End your current session' : 'End this session'}
+              >
+                {busy === session.id ? <Spinner size={12} /> : <LogOut size={12} />} End
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Modal>
   );
 }
 

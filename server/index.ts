@@ -11,9 +11,12 @@ import {
   createUser,
   deleteRole,
   deleteUserAccount,
+  endUserSession,
+  endUserSessions,
   getAuthStatus,
   listRoles,
   listUsers,
+  listUserSessions,
   loginSession,
   logoutSession,
   refreshUserSession,
@@ -637,6 +640,22 @@ app.patch('/api/users/:id', requirePermission('users.manage'), (req, res) => {
   });
   if (result.passwordChanged && id === req.authUser!.id) refreshUserSession(res, id);
   res.json({ user: result.user });
+});
+
+app.get('/api/users/:id/sessions', requirePermission('users.manage'), (req, res) => {
+  res.json({ items: listUserSessions(String(req.params.id), req.authTokenHash) });
+});
+
+app.delete('/api/users/:id/sessions/:sessionId', requirePermission('users.manage'), (req, res) => {
+  const result = endUserSession(String(req.params.id), String(req.params.sessionId), req.authTokenHash);
+  if (result.endedCurrent) logoutSession(req, res);
+  res.json({ ok: true, ...result });
+});
+
+app.delete('/api/users/:id/sessions', requirePermission('users.manage'), (req, res) => {
+  const result = endUserSessions(String(req.params.id), req.authTokenHash);
+  if (result.endedCurrent) logoutSession(req, res);
+  res.json({ ok: true, ...result });
 });
 
 app.delete('/api/users/:id', requirePermission('users.manage'), (req, res) => {

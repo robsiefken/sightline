@@ -60,6 +60,13 @@ export interface AuthUser {
   permissions: Permission[];
 }
 
+export interface UserSession {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
 export interface AuthStatus {
   needsSetup: boolean;
   authenticated: boolean;

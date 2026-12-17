@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { AuthStatus, AuthUser, Permission, Role, User } from '../shared/auth';
+import type { AuthStatus, AuthUser, Permission, Role, User, UserSession } from '../shared/auth';
 import { ALL_PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../shared/auth';
 import { db, nowIso } from './db';
 import { newId } from './crypto';
@@ -9,6 +9,7 @@ declare global {
   namespace Express {
     interface Request {
       authUser?: AuthUser;
+      authTokenHash?: string;
     }
   }
 }
@@ -110,6 +111,10 @@ function tokenHash(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+function publicSessionId(hash: string): string {
+  return crypto.createHash('sha256').update(`session:${hash}`).digest('hex').slice(0, 24);
+}
+
 function readCookie(header: string | undefined, name: string): string | null {
   if (!header) return null;
   for (const part of header.split(';')) {
@@ -152,6 +157,7 @@ function authenticateRequest(req: Request): AuthUser | null {
   const token = readCookie(req.headers.cookie, SESSION_COOKIE);
   const user = authUserFromToken(token);
   req.authUser = user ?? undefined;
+  req.authTokenHash = user && token ? tokenHash(token) : undefined;
   return user;
 }
 
@@ -177,6 +183,37 @@ function clearSession(req: Request, res: Response): void {
 
 function revokeUserSessions(userId: string): void {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+}
+
+export function listUserSessions(targetId: string, currentTokenHash?: string): UserSession[] {
+  if (!getUser(targetId)) throw new AuthError(404, 'User not found.');
+  const rows = db.prepare(`
+    SELECT token_hash, created_at, expires_at
+    FROM sessions
+    WHERE user_id = ? AND expires_at > ?
+    ORDER BY created_at DESC
+  `).all(targetId, nowIso()) as Row[];
+  return rows.map((row) => ({
+    id: publicSessionId(row.token_hash),
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    current: !!currentTokenHash && row.token_hash === currentTokenHash,
+  }));
+}
+
+export function endUserSession(targetId: string, sessionId: string, currentTokenHash?: string): { endedCurrent: boolean } {
+  if (!getUser(targetId)) throw new AuthError(404, 'User not found.');
+  const rows = db.prepare('SELECT token_hash FROM sessions WHERE user_id = ? AND expires_at > ?').all(targetId, nowIso()) as Row[];
+  const match = rows.find((row) => publicSessionId(row.token_hash) === sessionId);
+  if (!match) throw new AuthError(404, 'Active session not found.');
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(match.token_hash);
+  return { endedCurrent: !!currentTokenHash && match.token_hash === currentTokenHash };
+}
+
+export function endUserSessions(targetId: string, currentTokenHash?: string): { ended: number; endedCurrent: boolean } {
+  const active = listUserSessions(targetId, currentTokenHash);
+  revokeUserSessions(targetId);
+  return { ended: active.length, endedCurrent: active.some((session) => session.current) };
 }
 
 export function getAuthStatus(req: Request): AuthStatus {

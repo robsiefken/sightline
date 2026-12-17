@@ -789,6 +789,66 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal((await request('GET', '/api/assets', undefined, admin2Cookie)).status, 200);
 });
 
+test('administrators can view and end active sessions for any user', async () => {
+  const created = await api('POST', '/api/users', {
+    username: 'sessions1@example.com', displayName: 'Sessions User', roleId: 'role_viewer', password: 'Sessions-Password-1!',
+  });
+  assert.equal(created.status, 201);
+  const userId = created.json.user.id;
+  const cookieA = await loginCookie('sessions1@example.com', 'Sessions-Password-1!');
+  const cookieB = await loginCookie('sessions1@example.com', 'Sessions-Password-1!');
+
+  const list = await api('GET', `/api/users/${userId}/sessions`);
+  assert.equal(list.status, 200);
+  assert.equal(list.json.items.length, 2);
+  for (const session of list.json.items) {
+    assert.ok(session.id);
+    assert.ok(session.createdAt);
+    assert.ok(session.expiresAt);
+    assert.equal(session.current, false);
+    assert.equal('tokenHash' in session, false);
+  }
+  assert.equal((await request('GET', `/api/users/${userId}/sessions`, undefined, cookieA)).status, 403);
+  assert.equal((await request('DELETE', `/api/users/${userId}/sessions`, undefined, cookieA)).status, 403);
+
+  const adminUser = (await api('GET', '/api/users')).json.items.find((item: any) => item.username === 'admin@example.com');
+  const adminSessions = await api('GET', `/api/users/${adminUser.id}/sessions`);
+  assert.equal(adminSessions.status, 200);
+  assert.equal(adminSessions.json.items.filter((session: any) => session.current).length, 1);
+
+  const endOne = await api('DELETE', `/api/users/${userId}/sessions/${list.json.items[0].id}`);
+  assert.equal(endOne.status, 200);
+  assert.equal(endOne.json.endedCurrent, false);
+  assert.equal((await api('GET', `/api/users/${userId}/sessions`)).json.items.length, 1);
+  const statusA = (await request('GET', '/api/assets', undefined, cookieA)).status;
+  const statusB = (await request('GET', '/api/assets', undefined, cookieB)).status;
+  assert.ok((statusA === 200 && statusB === 401) || (statusA === 401 && statusB === 200));
+  const liveCookie = statusA === 200 ? cookieA : cookieB;
+
+  const endAll = await api('DELETE', `/api/users/${userId}/sessions`);
+  assert.equal(endAll.status, 200);
+  assert.equal(endAll.json.ended, 1);
+  assert.equal(endAll.json.endedCurrent, false);
+  assert.equal((await request('GET', '/api/assets', undefined, liveCookie)).status, 401);
+  assert.deepEqual((await api('GET', `/api/users/${userId}/sessions`)).json.items, []);
+
+  assert.equal((await api('DELETE', `/api/users/${userId}/sessions/not-a-session`)).status, 404);
+  assert.equal((await api('GET', '/api/users/missing-user/sessions')).status, 404);
+
+  // Ending your own current session clears your cookie but keeps your other sessions.
+  const selfCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const selfList = await request('GET', `/api/users/${adminUser.id}/sessions`, undefined, selfCookie);
+  assert.equal(selfList.status, 200);
+  const current = selfList.json.items.find((session: any) => session.current);
+  assert.ok(current);
+  const selfEnd = await request('DELETE', `/api/users/${adminUser.id}/sessions/${current.id}`, undefined, selfCookie);
+  assert.equal(selfEnd.status, 200);
+  assert.equal(selfEnd.json.endedCurrent, true);
+  assert.equal(selfEnd.nextCookie, '');
+  assert.equal((await request('GET', '/api/assets', undefined, selfCookie)).status, 401);
+  assert.equal((await api('GET', '/api/auth/status')).json.authenticated, true);
+});
+
 test('signed-in users can change their own password without users.manage', async () => {
   const created = await api('POST', '/api/users', {
     username: 'selfpass1@example.com', displayName: 'Self Password', roleId: 'role_viewer', password: 'Self-Start-Password-1!',

@@ -624,15 +624,20 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
     // Any previously synced resource no longer returned by the provider is marked offline.
     const existingCloud = db.prepare('SELECT id, external_id FROM assets WHERE cloud_account_id = ? AND is_demo = 0').all(id) as { id: string; external_id: string | null }[];
     let gone = 0;
+    let keptManual = 0;
     let pendingOffline = 0;
     const now = nowIso();
     for (const row of existingCloud) {
       if (row.external_id && !seenIds.includes(row.id)) {
-        if (markMissingCloudAssetOffline(row.id, now)) {
+        const asset = markMissingCloudAssetOffline(row.id, now);
+        if (asset) {
           gone += 1;
-          const manualState = getAssetManualState(row.id);
-          if (manualState.pendingChanges.some((change) => change.field === 'status' && change.scannedValue === 'offline')) {
-            pendingOffline += 1;
+          if (asset.status !== 'offline') {
+            keptManual += 1;
+            const manualState = getAssetManualState(row.id);
+            if (manualState.pendingChanges.some((change) => change.field === 'status' && change.scannedValue === 'offline')) {
+              pendingOffline += 1;
+            }
           }
         }
       }
@@ -642,14 +647,21 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
     const notes = [...result.notes];
     if (createdFindings.length) notes.push(`${createdFindings.length} new exposure finding${createdFindings.length === 1 ? '' : 's'} created`);
     if (gone) {
-      if (pendingOffline === 0) {
-        notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · marked offline`);
-      } else if (pendingOffline === gone) {
-        notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · offline change${gone === 1 ? '' : 's'} pending`);
-      } else {
-        const markedOffline = gone - pendingOffline;
-        notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · ${markedOffline} marked offline · ${pendingOffline} offline change${pendingOffline === 1 ? '' : 's'} pending`);
+      const markedOffline = gone - keptManual;
+      const keptWithoutPending = keptManual - pendingOffline;
+      const parts: string[] = [];
+      if (markedOffline > 0) {
+        parts.push(gone === markedOffline ? 'marked offline' : `${markedOffline} marked offline`);
       }
+      if (pendingOffline > 0) {
+        const label = `offline change${pendingOffline === 1 ? '' : 's'} pending`;
+        parts.push(gone === pendingOffline ? label : `${pendingOffline} ${label}`);
+      }
+      if (keptWithoutPending > 0) {
+        const label = `manual status${keptWithoutPending === 1 ? '' : 'es'} kept, not marked offline`;
+        parts.push(gone === keptWithoutPending ? label : `${keptWithoutPending} ${label}`);
+      }
+      notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · ${parts.join(' · ')}`);
     }
     addActivity('cloud', `${account.name} synced`, `${discovered} new · ${updated} refreshed · ${count} resource${count === 1 ? '' : 's'} in inventory`);
     return { discovered, updated, total: count, notes };

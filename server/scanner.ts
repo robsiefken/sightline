@@ -23,7 +23,7 @@ import {
   updateSchedule,
   upsertDiscoveredAsset,
 } from './db';
-import { collectCloud } from './collectors/cloud';
+import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud';
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
@@ -647,21 +647,7 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
     const notes = [...result.notes];
     if (createdFindings.length) notes.push(`${createdFindings.length} new exposure finding${createdFindings.length === 1 ? '' : 's'} created`);
     if (gone) {
-      const markedOffline = gone - keptManual;
-      const keptWithoutPending = keptManual - pendingOffline;
-      const parts: string[] = [];
-      if (markedOffline > 0) {
-        parts.push(gone === markedOffline ? 'marked offline' : `${markedOffline} marked offline`);
-      }
-      if (pendingOffline > 0) {
-        const label = `offline change${pendingOffline === 1 ? '' : 's'} pending`;
-        parts.push(gone === pendingOffline ? label : `${pendingOffline} ${label}`);
-      }
-      if (keptWithoutPending > 0) {
-        const label = `manual status${keptWithoutPending === 1 ? '' : 'es'} kept, not marked offline`;
-        parts.push(gone === keptWithoutPending ? label : `${keptWithoutPending} ${label}`);
-      }
-      notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · ${parts.join(' · ')}`);
+      notes.push(formatMissingCloudResourceNote({ total: gone, keptManual, pendingOffline }));
     }
     addActivity('cloud', `${account.name} synced`, `${discovered} new · ${updated} refreshed · ${count} resource${count === 1 ? '' : 's'} in inventory`);
     return { discovered, updated, total: count, notes };

@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
+import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -1645,6 +1646,25 @@ console.log('ADMIN_SCAN_FIELDS_PROTECTED');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('cloud sync missing resource notes cover marked, pending, mixed and dismissed statuses', () => {
+  assert.equal(
+    formatMissingCloudResourceNote({ total: 2, keptManual: 0, pendingOffline: 0 }),
+    '2 resources no longer returned · marked offline',
+  );
+  assert.equal(
+    formatMissingCloudResourceNote({ total: 1, keptManual: 1, pendingOffline: 1 }),
+    '1 resource no longer returned · offline change pending',
+  );
+  assert.equal(
+    formatMissingCloudResourceNote({ total: 3, keptManual: 2, pendingOffline: 1 }),
+    '3 resources no longer returned · 1 marked offline · 1 offline change pending · 1 manual status kept, not marked offline',
+  );
+  assert.equal(
+    formatMissingCloudResourceNote({ total: 1, keptManual: 1, pendingOffline: 0 }),
+    '1 resource no longer returned · manual status kept, not marked offline',
+  );
 });
 
 test('cloud sync keeps a manually edited status and records the offline pending change', async () => {

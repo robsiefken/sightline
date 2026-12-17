@@ -464,3 +464,22 @@ export async function collectCloud(
   if (provider === 'gcp') return collectGcp(config, regions, accountId);
   throw new Error(`Unsupported cloud provider: ${provider}`);
 }
+
+export function formatMissingCloudResourceNote(summary: { total: number; keptManual: number; pendingOffline: number }): string {
+  if (!summary.total) return '';
+  const markedOffline = summary.total - summary.keptManual;
+  const keptWithoutPending = summary.keptManual - summary.pendingOffline;
+  const parts: string[] = [];
+  if (markedOffline > 0) {
+    parts.push(summary.total === markedOffline ? 'marked offline' : `${markedOffline} marked offline`);
+  }
+  if (summary.pendingOffline > 0) {
+    const label = `offline change${summary.pendingOffline === 1 ? '' : 's'} pending`;
+    parts.push(summary.total === summary.pendingOffline ? label : `${summary.pendingOffline} ${label}`);
+  }
+  if (keptWithoutPending > 0) {
+    const label = `manual status${keptWithoutPending === 1 ? '' : 'es'} kept, not marked offline`;
+    parts.push(summary.total === keptWithoutPending ? label : `${keptWithoutPending} ${label}`);
+  }
+  return `${summary.total} resource${summary.total === 1 ? '' : 's'} no longer returned · ${parts.join(' · ')}`;
+}

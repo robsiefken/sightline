@@ -39,5 +39,10 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.3"
+  },
+  "allowScripts": {
+    "cpu-features": true,
+    "esbuild": true,
+    "ssh2": true
   }
 }

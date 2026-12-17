@@ -1,3 +1,4 @@
+import { isPrivateIp, isValidHostname } from '../../shared/network';
 import type {
   Activity, Asset, AssetStatus, AssetType, CloudAccount, Credential, Finding, OverviewData, Scan, Schedule, Severity, WmiRuntime,
 } from '../../shared/types';
@@ -160,16 +161,10 @@ export function formatUptime(hours?: number | null): string {
   return `${days}d ${h}h`;
 }
 
-export function isHostnameTarget(target: string): boolean {
-  const name = target.trim().replace(/\.$/, '');
-  if (!name || name.length > 253 || !/[a-z]/i.test(name)) return false;
-  return name.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
-}
-
 export function hostCountHint(target: string): { count: number; hostname?: boolean; error?: string } {
   const t = target.trim();
   if (!t) return { count: 0 };
-  if (isHostnameTarget(t)) return { count: 1, hostname: true };
+  if (isValidHostname(t)) return { count: 1, hostname: true };
   const validIp = (ip: string) => {
     const parts = ip.split('.');
     return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
@@ -198,24 +193,15 @@ export function hostCountHint(target: string): { count: number; hostname?: boole
   return { count: 1 };
 }
 
-function isPrivateIp(ip: string): boolean {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = parts;
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
-}
-
 export function isPrivateTarget(target: string): boolean {
   const t = target.trim();
   if (t.includes('/')) {
     const [ip, prefixRaw] = t.split('/');
     const prefix = Number(prefixRaw);
-    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) return false;
-    return isPrivateIp(ip);
+    return Number.isInteger(prefix) && prefix >= 8 && prefix <= 32 && isPrivateIp(ip);
   }
   if (t.includes('-')) {
     const [start, endRaw] = t.split('-').map((s) => s.trim());
-    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(start)) return false;
     const end = endRaw.includes('.') ? endRaw : [...start.split('.').slice(0, 3), endRaw].join('.');
     return isPrivateIp(start) && isPrivateIp(end);
   }

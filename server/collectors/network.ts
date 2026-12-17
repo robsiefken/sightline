@@ -2,6 +2,7 @@ import dns from 'node:dns/promises';
 import https from 'node:https';
 import http from 'node:http';
 import net from 'node:net';
+import { isPrivateIp, isValidHostname } from '../../shared/network';
 import type { AssetInput, AssetType, PortInfo } from '../../shared/types';
 
 export interface NetworkFact extends AssetInput {
@@ -75,21 +76,6 @@ export interface TargetExpansion {
   label: string;
 }
 
-export function isPrivateIp(ip: string): boolean {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = parts;
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
-}
-
-const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-
-function isValidHostname(raw: string): boolean {
-  const name = raw.replace(/\.$/, '');
-  if (!name || name.length > 253 || !/[a-z]/i.test(name)) return false;
-  return name.split('.').every((label) => HOST_LABEL_RE.test(label));
-}
-
 async function lookupIPv4(hostname: string, timeoutMs = 5000): Promise<string[]> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -99,11 +85,9 @@ async function lookupIPv4(hostname: string, timeoutMs = 5000): Promise<string[]>
         timer = setTimeout(() => reject(new Error(`DNS lookup for ${hostname} timed out.`)), timeoutMs);
       }),
     ]);
-    const ips = Array.from(new Set(addresses.map((address) => address.address)));
-    if (!ips.length) throw new Error(`Could not resolve ${hostname} to an IPv4 address.`);
-    return ips;
+    return Array.from(new Set(addresses.map((address) => address.address)));
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('DNS lookup')) throw err;
+    if (err instanceof Error && err.message.startsWith('DNS lookup for ')) throw err;
     throw new Error(`Could not resolve ${hostname}. Check the spelling and DNS settings.`);
   } finally {
     if (timer) clearTimeout(timer);

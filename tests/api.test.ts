@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
+import { isPrivateIp, isValidHostname } from '../shared/network';
+import { resolveTargets } from '../server/collectors/network';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -443,6 +446,60 @@ test('schedules validate targets, block sample changes and support pause, resume
 
   const finalList = await api('GET', '/api/schedules');
   assert.equal(finalList.json.items.length, 0);
+});
+
+test('hostname validation, DNS lookup and private address edges are handled', async () => {
+  for (const name of ['localhost', 'server.example.local', 'Server-01.Example.COM.', 'xn--bcher-kva.example', '123.example.com']) {
+    assert.equal(isValidHostname(name), true, name);
+  }
+  for (const name of [
+    '', '   ', 'not a host', '-bad.example', 'bad-.example', 'bad..example', 'bad_host', '127.0.0.1', 'localhost..',
+    `${'a'.repeat(64)}.example`,
+    `${'a'.repeat(61)}.${'b'.repeat(61)}.${'c'.repeat(61)}.${'d'.repeat(61)}.example`,
+  ]) {
+    assert.equal(isValidHostname(name), false, name);
+  }
+
+  for (const ip of ['10.0.0.1', '10.255.255.255', '127.0.0.1', '172.16.0.1', '172.31.255.255', '192.168.0.1', '169.254.1.1', '100.64.0.1', '100.127.255.255']) {
+    assert.equal(isPrivateIp(ip), true, ip);
+  }
+  for (const ip of [
+    '8.8.8.8', '9.255.255.255', '11.0.0.1', '172.15.255.255', '172.32.0.1', '192.169.1.1', '169.253.1.1',
+    '100.63.255.255', '100.128.0.1', '0.0.0.0', '255.255.255.255', '127..0.1', '127.0.0.1 ', ' 127.0.0.1',
+    '127.0.0', '127.0.0.256', '127.0.0.1.1', 'abc.def.ghi.jkl', '127.0.0.-1',
+  ]) {
+    assert.equal(isPrivateIp(ip), false, ip);
+  }
+
+  const originalLookup = dns.lookup;
+  dns.lookup = (async (hostname: string) => {
+    if (hostname === 'public.example') return [{ address: '93.184.216.34', family: 4 }];
+    if (hostname === 'mixed.example') return [{ address: '10.0.0.5', family: 4 }, { address: '8.8.8.8', family: 4 }];
+    if (hostname === 'multi.example') return [{ address: '10.0.0.5', family: 4 }, { address: '10.0.0.5', family: 4 }];
+    if (hostname === 'too-many.example') {
+      return Array.from({ length: 257 }, (_, index) => ({ address: `10.0.${Math.floor(index / 250)}.${index % 250}`, family: 4 }));
+    }
+    throw new Error('getaddrinfo ENOTFOUND');
+  }) as unknown as typeof dns.lookup;
+  try {
+    await assert.rejects(() => resolveTargets('public.example', { privateOnly: true }), /private networks/);
+    await assert.rejects(() => resolveTargets('mixed.example', { privateOnly: true }), /private networks/);
+    await assert.rejects(() => resolveTargets('too-many.example'), /Scans are limited to 256 addresses/);
+    await assert.rejects(() => resolveTargets('missing.example', { privateOnly: true }), /Could not resolve/);
+    const multi = await resolveTargets('multi.example', { privateOnly: true });
+    assert.equal(multi.kind, 'hostname');
+    assert.deepEqual(multi.targets, ['10.0.0.5']);
+    const demoPublic = await resolveTargets('public.example');
+    assert.deepEqual(demoPublic.targets, ['93.184.216.34']);
+  } finally {
+    dns.lookup = originalLookup;
+  }
+
+  const local = await resolveTargets('LOCALHOST.', { privateOnly: true });
+  assert.equal(local.kind, 'hostname');
+  assert.deepEqual(local.targets, ['127.0.0.1']);
+  await assert.rejects(() => resolveTargets('not a host', { privateOnly: true }), /valid hostname/);
+  await assert.rejects(() => resolveTargets('8.8.8.8', { privateOnly: true }), /private networks/);
 });
 
 test('scan endpoint rejects unsafe or invalid requests and completes a demo scan', async () => {

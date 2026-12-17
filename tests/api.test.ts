@@ -1253,6 +1253,7 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.ok(editEntry);
   assert.match(editEntry.detail, /Serial: .* → .*EDITED-SERIAL/);
   assert.match(editEntry.detail, /Hostname: .* → .*edited-device\.example\.local/);
+  assert.match(editEntry.detail, / · Edited by API Admin$/);
 
   const followUp = await request('PATCH', `/api/assets/${target.id}`, { serial: 'SECOND-SERIAL', location: 'Lab C' }, adminCookie);
   assert.equal(followUp.status, 200);
@@ -1261,6 +1262,7 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.ok(followUpEntry);
   assert.match(followUpEntry.detail, /Serial: "EDITED-SERIAL" → "SECOND-SERIAL"/);
   assert.match(followUpEntry.detail, /Location: "Lab B" → "Lab C"/);
+  assert.match(followUpEntry.detail, / · Edited by API Admin$/);
 
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { hostname: '   ' }, adminCookie)).status, 400);
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { type: 'toaster' }, adminCookie)).status, 400);
@@ -1274,6 +1276,10 @@ test('administrators can edit all device fields while technicians keep basic edi
   const basic = await request('PATCH', `/api/assets/${target.id}`, { owner: 'Tech Owner' }, techCookie);
   assert.equal(basic.status, 200);
   assert.equal(basic.json.asset.owner, 'Tech Owner');
+  const basicReread = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
+  const basicEntry = basicReread.json.activity.find((entry: any) => entry.title === `${patch.hostname} updated` && entry.detail.includes('Tech Owner'));
+  assert.ok(basicEntry);
+  assert.match(basicEntry.detail, /Assigned to: "Alex" → "Tech Owner" · Edited by Device Tech$/);
   const forbiddenSerial = await request('PATCH', `/api/assets/${target.id}`, { serial: 'DENIED' }, techCookie);
   assert.equal(forbiddenSerial.status, 403);
   assert.match(forbiddenSerial.json.error, /Only administrators/);
@@ -1546,7 +1552,7 @@ test('later scans keep manual device edits and wait for approval before replacin
   assert.equal(acceptedDetail.status, 200);
   const acceptedLog = acceptedDetail.json.activity.find((entry: any) => entry.title === `${asset.hostname} scan change applied`);
   assert.ok(acceptedLog);
-  assert.equal(acceptedLog.detail, 'Criticality: "critical" → "high"');
+  assert.equal(acceptedLog.detail, 'Criticality: "critical" → "high" · Edited by API Admin');
 
   const dismissed = await api('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {});
   assert.equal(dismissed.status, 200);

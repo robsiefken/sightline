@@ -326,6 +326,11 @@ function describeAssetChanges(changed: string[], before: any, after: any): strin
   ).join('; ');
 }
 
+function withActivityActor(detail: string, req: Request): string {
+  const actor = req.authUser?.displayName?.trim() || req.authUser?.username || 'Unknown user';
+  return detail ? `${detail} · Edited by ${actor}` : `Edited by ${actor}`;
+}
+
 const ADMIN_TEXT_LIMITS: Record<string, number> = {
   externalId: 240, ip: 120, mac: 64, manufacturer: 200, model: 200, serial: 200, os: 200, osVersion: 120,
   loggedOnUser: 200, firmware: 200, location: 120, department: 120, owner: 120, subnet: 64, vlan: 64,
@@ -396,7 +401,7 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
   }
   const updated = updateAssetDetails(existing.id, patch);
   const changed = Object.keys(patch).filter((k) => JSON.stringify((existing as any)[k]) !== JSON.stringify((updated as any)[k]));
-  if (changed.length) addActivity('asset', `${existing.hostname} updated`, describeAssetChanges(changed, existing, updated), existing.id);
+  if (changed.length) addActivity('asset', `${existing.hostname} updated`, withActivityActor(describeAssetChanges(changed, existing, updated), req), existing.id);
   res.json({ asset: updated, ...getAssetManualState(existing.id) });
 });
 
@@ -414,8 +419,8 @@ app.post('/api/assets/:id/pending-changes/:field/:action', requirePermission('in
     const detail = pendingChange
       ? `${ASSET_FIELD_LABELS[field] ?? field}: ${describeActivityValue(pendingChange.currentValue)} → ${describeActivityValue(pendingChange.scannedValue)}`
       : `Applied scanned value for ${field}`;
-    addActivity('asset', `${asset.hostname} scan change applied`, detail, asset.id);
-  } else addActivity('asset', `${asset.hostname} manual value kept`, `Kept manual value for ${field}`, asset.id);
+    addActivity('asset', `${asset.hostname} scan change applied`, withActivityActor(detail, req), asset.id);
+  } else addActivity('asset', `${asset.hostname} manual value kept`, withActivityActor(`Kept manual value for ${field}`, req), asset.id);
   res.json({ asset, ...state });
 });
 

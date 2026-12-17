@@ -253,7 +253,7 @@ app.get('/api/export/assets.csv', requirePermission('inventory.view'), (req, res
   const { items, total } = listAssets(exportQuery(req));
   const headers = [
     'Asset ID', 'Hostname', 'IP address', 'MAC address', 'Type', 'Manufacturer', 'Model', 'Serial', 'OS', 'OS version',
-    'Logged-on user', 'Firmware', 'Status', 'Criticality', 'Location', 'Department', 'Owner', 'Subnet', 'VLAN', 'Gateway', 'Sources',
+    'Logged-on user', 'Firmware', 'Status', 'Criticality', 'Location', 'Department', 'Assigned to', 'Subnet', 'VLAN', 'Gateway', 'Sources',
     'Open ports', 'Tags', 'Cloud provider', 'Cloud region', 'Instance type', 'First seen', 'Last seen', 'Notes',
   ];
   const rows = items.map((a) => [

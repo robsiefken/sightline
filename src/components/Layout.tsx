@@ -225,7 +225,7 @@ export function Layout() {
                 ref={searchRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search hostname, IP, owner, model…"
+                placeholder="Search hostname, IP, assigned to, model…"
                 aria-label="Search inventory"
               />
               <Kbd>/</Kbd>

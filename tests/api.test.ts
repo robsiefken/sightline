@@ -749,6 +749,8 @@ test('CSV and JSON exports match inventory totals and do not include secrets', a
   const csvRows = parseCsv(exportedCsv.text.replace(/^\uFEFF/, ''));
   assert.equal(csvRows[0][0], 'Asset ID');
   assert.ok(csvRows[0].includes('Hostname'));
+  assert.ok(csvRows[0].includes('Assigned to'));
+  assert.equal(csvRows[0].includes('Owner'), false);
   assert.equal(csvRows.length - 1, total);
   assert.equal(exportedCsv.text.includes(community), false);
 

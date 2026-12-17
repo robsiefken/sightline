@@ -177,7 +177,6 @@ export function hostCountHint(target: string): { count: number; hostname?: boole
     const prefix = Number(prefixRaw);
     if (!validIp(ip) || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) return { count: 0, error: 'Invalid CIDR block. Example: 192.168.10.0/24.' };
     const size = 2 ** (32 - prefix);
-    if (size > 256) return { count: 0, error: `That block has ${size.toLocaleString()} addresses. Live scans are limited to 256 addresses (/24). Split it into smaller ranges.` };
     return { count: prefix <= 30 ? size - 2 : size };
   }
   if (t.includes('-')) {
@@ -189,7 +188,6 @@ export function hostCountHint(target: string): { count: number; hostname?: boole
     const toInt = (ip: string) => ip.split('.').reduce((a, p) => a * 256 + Number(p), 0);
     const n = toInt(end) - toInt(start) + 1;
     if (n < 1) return { count: 0, error: 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.' };
-    if (n > 256) return { count: 0, error: `That range has ${n.toLocaleString()} addresses. Live scans are limited to 256 addresses.` };
     return { count: n };
   }
   if (!validIp(t)) return { count: 0, error: 'Invalid IPv4 address. Example: 192.168.10.25.' };

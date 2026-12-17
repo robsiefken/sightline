@@ -180,7 +180,6 @@ PORT=8080 SIGHTLINE_DATA_DIR=/var/lib/sightline npm start
 - Live scans and scheduled live scans accept an IPv4 address, an IPv4 range or CIDR block, or a hostname or FQDN. Demo scans also accept these targets.
 - Sightline resolves a hostname with DNS and uses only its IPv4 addresses. The name must resolve. If the scan is live, every resolved address must be inside the allowed private ranges. Sightline resolves the name again when the scan starts and checks each address again. A DNS failure or public address stops the scan with a clear error.
 - Targets and resolved addresses must be inside these ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8` or `169.254.0.0/16`. Public addresses are rejected.
-- One scan can cover at most 256 addresses. A CIDR block must be `/24` or smaller. An explicit range must have 256 addresses or fewer.
 - Sightline sends read-only probes and queries. It does not install agents or make changes on targets.
 - Demo lab mode sends no packets. It creates synthetic results and accepts any IPv4 target.
 

@@ -441,6 +441,13 @@ test('schedules validate targets, block sample changes and support pause, resume
   assert.equal(hostSchedule.json.schedule.target, 'localhost');
   assert.equal((await api('DELETE', `/api/schedules/${hostSchedule.json.schedule.id}`)).status, 200);
 
+  const largeSchedule = await api('POST', '/api/schedules', {
+    name: 'API test large subnet schedule', target: '10.250.20.0/23', mode: 'live', profile: 'quick', protocols: ['snmp'], cadence: 'daily',
+  });
+  assert.equal(largeSchedule.status, 201);
+  assert.equal(largeSchedule.json.schedule.target, '10.250.20.0/23');
+  assert.equal((await api('DELETE', `/api/schedules/${largeSchedule.json.schedule.id}`)).status, 200);
+
   const created = await api('POST', '/api/schedules', {
     name: 'API test schedule',
     target: '10.250.20.0/24',
@@ -514,11 +521,12 @@ test('hostname validation, DNS lookup and private address edges are handled', as
   try {
     await assert.rejects(() => resolveTargets('public.example', { privateOnly: true }), /private networks/);
     await assert.rejects(() => resolveTargets('mixed.example', { privateOnly: true }), /private networks/);
-    await assert.rejects(() => resolveTargets('too-many.example'), /Scans are limited to 256 addresses/);
     await assert.rejects(() => resolveTargets('missing.example', { privateOnly: true }), /Could not resolve/);
     const multi = await resolveTargets('multi.example', { privateOnly: true });
     assert.equal(multi.kind, 'hostname');
     assert.deepEqual(multi.targets, ['10.0.0.5']);
+    const many = await resolveTargets('too-many.example');
+    assert.equal(many.targets.length, 257);
     const demoPublic = await resolveTargets('public.example');
     assert.deepEqual(demoPublic.targets, ['93.184.216.34']);
   } finally {
@@ -530,6 +538,12 @@ test('hostname validation, DNS lookup and private address edges are handled', as
   assert.deepEqual(local.targets, ['127.0.0.1']);
   await assert.rejects(() => resolveTargets('not a host', { privateOnly: true }), /valid hostname/);
   await assert.rejects(() => resolveTargets('8.8.8.8', { privateOnly: true }), /private networks/);
+  const largeBlock = await resolveTargets('10.0.0.0/23', { privateOnly: true });
+  assert.equal(largeBlock.kind, 'cidr');
+  assert.equal(largeBlock.targets.length, 510);
+  const largeRange = await resolveTargets('10.0.0.1-10.0.1.254', { privateOnly: true });
+  assert.equal(largeRange.kind, 'range');
+  assert.equal(largeRange.targets.length, 510);
 
   assert.deepEqual(hostCountHint('localhost'), { count: 1, hostname: true });
   assert.deepEqual(hostCountHint(' LOCALHOST. '), { count: 1, hostname: true });
@@ -537,7 +551,9 @@ test('hostname validation, DNS lookup and private address edges are handled', as
     assert.deepEqual(hostCountHint(bad), { count: 0, error: 'Enter a valid hostname or FQDN, for example server.example.local.' }, bad);
   }
   assert.deepEqual(hostCountHint('10.0.0.0/24'), { count: 254 });
-  assert.equal(hostCountHint('10.0.0.0/16').error, 'That block has 65,536 addresses. Live scans are limited to 256 addresses (/24). Split it into smaller ranges.');
+  assert.deepEqual(hostCountHint('10.0.0.0/23'), { count: 510 });
+  assert.deepEqual(hostCountHint('10.0.0.0/16'), { count: 65534 });
+  assert.deepEqual(hostCountHint('10.0.0.1-10.0.1.254'), { count: 510 });
   assert.equal(hostCountHint('10.0.0.20-10.0.0.10').error, 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.');
   assert.equal(hostCountHint('10.0.0.256').error, 'Invalid IPv4 address. Example: 192.168.10.25.');
 });
@@ -546,7 +562,6 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   const invalidCases: { body: Record<string, unknown>; pattern: RegExp }[] = [
     { body: { mode: 'live' }, pattern: /Target is required/ },
     { body: { target: '8.8.8.8', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /private networks/i },
-    { body: { target: '10.0.0.0/16', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /limited to 256 addresses/i },
     { body: { target: 'bad host!', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /valid hostname/i },
     { body: { target: 'missing-host.invalid', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /Could not resolve/ },
     { body: { target: '10.250.1.0/24', mode: 'live', profile: 'custom', protocols: ['ftp'] }, pattern: /at least one collection protocol/i },

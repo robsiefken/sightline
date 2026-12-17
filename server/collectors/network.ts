@@ -97,29 +97,28 @@ async function lookupIPv4(hostname: string, timeoutMs = 5000): Promise<string[]>
 /** Resolve an IPv4 target, range, CIDR block or hostname/FQDN to IPv4 addresses. */
 export async function resolveTargets(
   raw: string,
-  options: { maxHosts?: number; privateOnly?: boolean; privateMessage?: string } = {},
+  options: { privateOnly?: boolean; privateMessage?: string } = {},
 ): Promise<TargetExpansion> {
-  const { maxHosts = 256, privateOnly = false, privateMessage } = options;
+  const { privateOnly = false, privateMessage } = options;
   const target = raw.trim();
   if (!target) throw new Error('Enter an IPv4 address, hostname, range or CIDR block, for example 192.168.10.0/24.');
   if (/[a-z]/i.test(target)) {
     if (!isValidHostname(target)) throw new Error('Enter a valid hostname or FQDN, for example server.example.local.');
     const targets = await lookupIPv4(target);
-    if (targets.length > maxHosts) throw new Error(`${target} resolves to ${targets.length} addresses. Scans are limited to ${maxHosts} addresses.`);
     if (privateOnly && targets.some((ip) => !isPrivateIp(ip))) {
       throw new Error(privateMessage ?? 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.');
     }
     return { targets, kind: 'hostname', label: target };
   }
-  const expanded = expandTargets(target, maxHosts);
+  const expanded = expandTargets(target);
   if (privateOnly && expanded.targets.some((ip) => !isPrivateIp(ip))) {
     throw new Error(privateMessage ?? 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges.');
   }
   return expanded;
 }
 
-/** Parse an IPv4 host, CIDR block (≤ /24, 256 addresses) or a.b.c.d–a.b.c.e range. */
-function expandTargets(raw: string, maxHosts = 256): TargetExpansion {
+/** Parse an IPv4 host, CIDR block or a.b.c.d–a.b.c.e range. */
+function expandTargets(raw: string): TargetExpansion {
   const target = raw.trim();
   if (!target) throw new Error('Enter an IPv4 address, range or CIDR block, for example 192.168.10.0/24.');
 
@@ -135,9 +134,6 @@ function expandTargets(raw: string, maxHosts = 256): TargetExpansion {
       throw new Error('Invalid CIDR block. Example: 192.168.10.0/24.');
     }
     const size = 2 ** (32 - prefix);
-    if (size > maxHosts) {
-      throw new Error(`That block has ${size.toLocaleString()} addresses. Live scans are limited to ${maxHosts} addresses (/24). Split it into smaller ranges.`);
-    }
     first = base - (base % size) + (prefix <= 30 ? 1 : 0);
     last = base - (base % size) + size - (prefix <= 30 ? 2 : 1);
     kind = 'cidr';
@@ -152,7 +148,6 @@ function expandTargets(raw: string, maxHosts = 256): TargetExpansion {
     const start = ipToInt(startRaw);
     const end = ipToInt(endIp);
     if (start === null || end === null || end < start) throw new Error('Invalid IP range. Example: 192.168.10.20-192.168.10.60.');
-    if (end - start + 1 > maxHosts) throw new Error(`That range has ${end - start + 1} addresses. Live scans are limited to ${maxHosts} addresses.`);
     first = start;
     last = end;
     kind = 'range';

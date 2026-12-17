@@ -97,7 +97,6 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   cores = $cs.NumberOfLogicalProcessors
   memoryBytes = $cs.TotalPhysicalMemory
   diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
-  ip = @($nic.IPAddress)
   mac = $nic.MACAddress
 } | ConvertTo-Json -Compress -Depth 3
 `.trim();
@@ -110,9 +109,9 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
-$opt = New-CimSessionOption -Protocol Dcom
-$s = New-CimSession -ComputerName '${safeHost}' -Credential $cred -SessionOption $opt
+$s = $null
 try {
+  $s = New-CimSession -ComputerName '${safeHost}' -Credential $cred -SessionOption (New-CimSessionOption -Protocol Dcom)
   $os = Get-CimInstance -CimSession $s -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -CimSession $s -ClassName Win32_ComputerSystem
   $bios = Get-CimInstance -CimSession $s -ClassName Win32_BIOS
@@ -123,10 +122,10 @@ try {
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
     cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
-    diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); ip = @($nic.IPAddress); mac = $nic.MACAddress
+    diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
   } | ConvertTo-Json -Compress -Depth 3
 } finally {
-  Remove-CimSession $s -ErrorAction SilentlyContinue
+  if ($s) { Remove-CimSession $s -ErrorAction SilentlyContinue }
 }
 `.trim();
 }

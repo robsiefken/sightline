@@ -522,7 +522,7 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
         {kind === 'wmi' && (
           <>
             <div className="form-grid form-grid--2">
-              <Field label="Domain (optional)" hint="Leave empty for a local account on the target."><input className="input" value={v.domain} onChange={(e) => set('domain', e.target.value)} placeholder="MERIDIAN" autoComplete="off" /></Field>
+              <Field label="Domain (optional)" hint="Domain account: enter the domain. Target local account: enter the target computer name."><input className="input" value={v.domain} onChange={(e) => set('domain', e.target.value)} placeholder="MERIDIAN" autoComplete="off" /></Field>
               <Field label="Username" required><input className="input" value={v.username} onChange={(e) => set('username', e.target.value)} placeholder="svc_inventory" autoComplete="off" /></Field>
             </div>
             <Field label="Password" required hint="Use a least-privilege service account with WMI read access. The password is stored encrypted.">

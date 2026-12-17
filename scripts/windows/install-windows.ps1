@@ -42,7 +42,7 @@ if (Test-Path $InstallDir) {
   Write-Host "Cloning $RepoUrl to $InstallDir..."
   & git clone $RepoUrl $InstallDir
   if ($LASTEXITCODE -ne 0) {
-    Fail 'git clone failed. Check your GitHub access to the private repo, then try again.'
+    Fail 'git clone failed. Check your network connection and access to GitHub, then try again.'
   }
 }
 

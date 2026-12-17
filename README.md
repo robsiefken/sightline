@@ -50,16 +50,28 @@ Impacket is not needed on Windows. Sightline uses PowerShell and `Get-CimInstanc
 ### If a WMI test fails
 
 - **Firewall:** On the target, enable the built-in **Windows Management Instrumentation (WMI-In)** inbound rule for the network profile. WMI uses TCP port 135 and the dynamic port range (49152–65535 on current Windows).
-- **Account rights:** Use an account that is a local administrator on the target, or one with WMI and DCOM rights. Enter the domain for a domain account. For a local account on the target, try the target computer name as the domain.
+- **Account rights:** Use an account that is a local administrator on the target, or one with WMI and DCOM rights. For a domain account, enter the domain. For a local account on the target, enter the target computer name as the domain.
 - **Checks:** In PowerShell on the Sightline host, run `Test-NetConnection <target> -Port 135`. Confirm the target WMI service (`Winmgmt`) runs. Check the profile username, domain and password. Run the WMI test again. Read the error text in the test result or scan log.
+
+### Smoke test
+
+After `npm install` and `npm run build`, run this in PowerShell from the Sightline folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test.ps1
+```
+
+The script starts `npm start` on a free port with a temporary database. It checks `/api/health`, checks that `/api/credentials` detects the Windows WMI transport, and runs one local `Get-CimInstance Win32_OperatingSystem` query. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
+
+The local query checks the WMI service on the laptop. To test a remote host, add a real WMI profile in Integrations and use the profile test. To check the normal start command, run `npm start` in PowerShell and again in cmd, then open http://localhost:3000.
 
 ## Automatic updates on Windows
 
-Sightline can update itself from the private GitHub repo `robsiefken/sightline-inventory`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.
+Sightline can update itself from the public GitHub repo `robsiefken/sightline-inventory`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.
 
 Install Git for Windows and Node.js 24 or newer first.
 
-1. In a normal PowerShell window, clone the repo once and sign in to GitHub when Git asks:
+1. In a normal PowerShell window, clone the repo once:
 
 ```powershell
 git clone https://github.com/robsiefken/sightline-inventory.git "$env:USERPROFILE\Sightline"
@@ -74,6 +86,38 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Sightline\scripts\win
 The installer creates the scheduled task `SightlineAutoUpdate`. It starts Sightline at logon, checks for updates every 5 minutes, and restarts it after a new build. Pass `-InstallDir` or `-Port` to use a different folder or port.
 
 Logs are in the install folder: `logs\updater.log`, `logs\build.log`, `logs\app.log` and `logs\app-error.log`. Do not edit files in the install folder directly. Local changes block `git pull`. Make changes through Freebuff and the GitHub repo.
+
+### Push updates from Freebuff
+
+Future Freebuff chats should push code changes to the `main` branch of `robsiefken/sightline-inventory`. Run `npm run build` and `npm test` first. Use the connected GitHub account `robsiefken`. If Git has no push credentials, add a temporary SSH key with write access through the GitHub connection, push the commit, then delete the key. Do not commit `data/`, `logs/`, `.sightline/` or `.env`.
+
+### Stop automatic updates
+
+In PowerShell as Administrator, stop the scheduled task and remove it:
+
+```powershell
+Stop-ScheduledTask -TaskName SightlineAutoUpdate -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName SightlineAutoUpdate -Confirm:$false
+```
+
+This stops automatic updates and removes the scheduled task. The app and its data stay in place.
+
+### Remove Sightline from Windows
+
+Stop the running app if it is still active:
+
+```powershell
+$pidFile = "$env:USERPROFILE\Sightline\.sightline\sightline.pid"
+if (Test-Path $pidFile) { taskkill.exe /PID (Get-Content $pidFile | Select-Object -First 1) /T /F }
+```
+
+Remove the install folder. This deletes the database, saved credentials and logs:
+
+```powershell
+Remove-Item "$env:USERPROFILE\Sightline" -Recurse -Force
+```
+
+If you installed to another folder, change the paths above.
 
 ## Tests
 

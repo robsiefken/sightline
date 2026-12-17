@@ -476,6 +476,9 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
         <Field label="Target" required hint={scheduleTargetHint(target)} error={hint.error}>
           <input className="input mono" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="10.10.30.0/24 or server.example.local" maxLength={253} spellCheck={false} />
         </Field>
+        {mode === 'live' && target && !hint.error && !hint.hostname && !isPrivateTarget(target) && (
+          <InlineNotice tone="error">Scheduled live scans are limited to private IPv4 networks. Use demo mode to simulate public addresses.</InlineNotice>
+        )}
         <div className="form-grid form-grid--2">
           <Field label="Profile" hint={activeProfile?.desc}>
             <select className="select" value={profile} onChange={(e) => pickProfile(e.target.value)}>

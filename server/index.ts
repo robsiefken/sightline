@@ -305,6 +305,27 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
 
 const BASIC_ASSET_EDIT_FIELDS = new Set(['criticality', 'status', 'owner', 'location', 'department', 'notes', 'tags']);
 
+const ASSET_FIELD_LABELS: Record<string, string> = {
+  externalId: 'External ID', hostname: 'Hostname', ip: 'IP address', mac: 'MAC address', type: 'Type',
+  manufacturer: 'Manufacturer', model: 'Model', serial: 'Serial', os: 'OS', osVersion: 'OS version',
+  loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Criticality',
+  location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
+  gateway: 'Gateway', uptimeHours: 'Uptime hours', cpuModel: 'CPU model', cpuCores: 'CPU threads',
+  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', tags: 'Tags', notes: 'Notes',
+  cloudProvider: 'Cloud provider', cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
+};
+
+function describeActivityValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'empty';
+  return JSON.stringify(value);
+}
+
+function describeAssetChanges(changed: string[], before: any, after: any): string {
+  return changed.map((field) =>
+    `${ASSET_FIELD_LABELS[field] ?? field}: ${describeActivityValue(before[field])} → ${describeActivityValue(after[field])}`,
+  ).join('; ');
+}
+
 const ADMIN_TEXT_LIMITS: Record<string, number> = {
   externalId: 240, ip: 120, mac: 64, manufacturer: 200, model: 200, serial: 200, os: 200, osVersion: 120,
   loggedOnUser: 200, firmware: 200, location: 120, department: 120, owner: 120, subnet: 64, vlan: 64,
@@ -375,7 +396,7 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
   }
   const updated = updateAssetDetails(existing.id, patch);
   const changed = Object.keys(patch).filter((k) => JSON.stringify((existing as any)[k]) !== JSON.stringify((updated as any)[k]));
-  if (changed.length) addActivity('asset', `${existing.hostname} updated`, `Changed ${changed.join(', ')}`, existing.id);
+  if (changed.length) addActivity('asset', `${existing.hostname} updated`, describeAssetChanges(changed, existing, updated), existing.id);
   res.json({ asset: updated, ...getAssetManualState(existing.id) });
 });
 
@@ -385,11 +406,16 @@ app.post('/api/assets/:id/pending-changes/:field/:action', requirePermission('in
   const action = String(req.params.action);
   if (action !== 'accept' && action !== 'dismiss') throw new HttpError(400, 'Action must be accept or dismiss.');
   const field = String(req.params.field);
+  const pendingChange = getAssetManualState(existing.id).pendingChanges.find((entry) => entry.field === field);
   const state = resolveAssetPendingChange(existing.id, field, action);
   if (!state) throw new HttpError(404, 'Pending scan change not found.');
   const asset = getAsset(existing.id)!;
-  if (action === 'accept') addActivity('asset', `${asset.hostname} scan change applied`, `Applied scanned value for ${field}`, asset.id);
-  else addActivity('asset', `${asset.hostname} manual value kept`, `Kept manual value for ${field}`, asset.id);
+  if (action === 'accept') {
+    const detail = pendingChange
+      ? `${ASSET_FIELD_LABELS[field] ?? field}: ${describeActivityValue(pendingChange.currentValue)} → ${describeActivityValue(pendingChange.scannedValue)}`
+      : `Applied scanned value for ${field}`;
+    addActivity('asset', `${asset.hostname} scan change applied`, detail, asset.id);
+  } else addActivity('asset', `${asset.hostname} manual value kept`, `Kept manual value for ${field}`, asset.id);
   res.json({ asset, ...state });
 });
 

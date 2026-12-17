@@ -1176,6 +1176,18 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.equal(reread.json.asset.hostname, patch.hostname);
   assert.equal(reread.json.asset.loggedOnUser, patch.loggedOnUser);
   assert.equal(reread.json.asset.serial, patch.serial);
+  const editEntry = reread.json.activity.find((entry: any) => entry.title === `${target.hostname} updated`);
+  assert.ok(editEntry);
+  assert.match(editEntry.detail, /Serial: .* → .*EDITED-SERIAL/);
+  assert.match(editEntry.detail, /Hostname: .* → .*edited-device\.example\.local/);
+
+  const followUp = await request('PATCH', `/api/assets/${target.id}`, { serial: 'SECOND-SERIAL', location: 'Lab C' }, adminCookie);
+  assert.equal(followUp.status, 200);
+  const followUpReread = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
+  const followUpEntry = followUpReread.json.activity.find((entry: any) => entry.detail.includes('SECOND-SERIAL'));
+  assert.ok(followUpEntry);
+  assert.match(followUpEntry.detail, /Serial: "EDITED-SERIAL" → "SECOND-SERIAL"/);
+  assert.match(followUpEntry.detail, /Location: "Lab B" → "Lab C"/);
 
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { hostname: '   ' }, adminCookie)).status, 400);
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { type: 'toaster' }, adminCookie)).status, 400);
@@ -1196,7 +1208,7 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.equal(forbiddenMixed.status, 403);
   const unchanged = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
   assert.equal(unchanged.json.asset.owner, 'Tech Owner');
-  assert.equal(unchanged.json.asset.serial, patch.serial);
+  assert.equal(unchanged.json.asset.serial, 'SECOND-SERIAL');
   assert.equal((await request('DELETE', `/api/users/${tech.json.user.id}`, undefined, adminCookie)).status, 200);
 });
 

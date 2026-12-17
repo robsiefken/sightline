@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { hostCountHint } from '../src/lib/api';
+import { hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 
@@ -175,7 +175,7 @@ before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-api-test-'));
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
+  server = spawn(process.execPath, ['--import', 'tsx', '--import', './tests/dns-mock.mjs', 'server/index.ts'], {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -556,6 +556,19 @@ test('hostname validation, DNS lookup and private address edges are handled', as
   assert.deepEqual(hostCountHint('10.0.0.1-10.0.1.254'), { count: 510 });
   assert.equal(hostCountHint('10.0.0.20-10.0.0.10').error, 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.');
   assert.equal(hostCountHint('10.0.0.256').error, 'Invalid IPv4 address. Example: 192.168.10.25.');
+
+  const scanHostHint = 'Hostname or FQDN will be resolved on the server. Live scans must resolve to private IPv4 addresses.';
+  const scheduleHostHint = 'Hostname or FQDN will be resolved at the start of each run. Live runs must resolve to private IPv4 addresses.';
+  for (const name of ['localhost', ' LOCALHOST. ', 'public-host.test', 'server.example.local']) {
+    assert.equal(scanTargetHint(name), scanHostHint, `scan hint for ${name}`);
+    assert.equal(scheduleTargetHint(name), scheduleHostHint, `schedule hint for ${name}`);
+  }
+  assert.equal(scanTargetHint(''), 'IPv4 address, hostname or FQDN, range (192.168.10.20-60) or CIDR block.');
+  assert.equal(scheduleTargetHint(''), 'IPv4 address, hostname or FQDN, range or CIDR block.');
+  assert.equal(scanTargetHint('bad host!'), undefined);
+  assert.equal(scheduleTargetHint('bad host!'), undefined);
+  assert.equal(scanTargetHint('8.8.8.8'), '1 address will be probed · TCP sweep covers 29 common service ports.');
+  assert.equal(scheduleTargetHint('10.0.0.0/24'), '254 addresses per run');
 });
 
 test('scan endpoint rejects unsafe or invalid requests and completes a demo scan', async () => {
@@ -616,6 +629,51 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   }
   assert.equal(hostFinished.status, 'completed');
   assert.ok(hostFinished.logs.some((entry: any) => JSON.stringify(entry).includes('resolved to 127.0.0.1')));
+});
+
+test('hostname targets resolve safely in live scans and schedules', async () => {
+  const scanBody = (target: string) => ({
+    name: `API test hostname scan ${target}`, target, mode: 'live', profile: 'quick', protocols: ['snmp'],
+  });
+  const scheduleBody = (target: string) => ({
+    name: `API test hostname schedule ${target}`, target, mode: 'live', profile: 'quick', protocols: ['snmp'], cadence: 'daily',
+  });
+
+  const privateScan = await api('POST', '/api/scans', scanBody('private-host.test'));
+  assert.equal(privateScan.status, 201);
+  const scan = privateScan.json.scan;
+  assert.equal(scan.target, 'private-host.test');
+  let finished = scan;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const polled = await api('GET', `/api/scans/${scan.id}`);
+    assert.equal(polled.status, 200);
+    finished = polled.json;
+    if (finished.status === 'completed' || finished.status === 'failed') break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  assert.equal(finished.status, 'completed');
+  assert.ok(finished.logs.some((entry: any) => JSON.stringify(entry).includes('private-host.test resolved to 10.0.0.42')));
+
+  for (const target of ['public-host.test', 'mixed-host.test']) {
+    const rejectedScan = await api('POST', '/api/scans', scanBody(target));
+    assert.equal(rejectedScan.status, 400, target);
+    assert.match(rejectedScan.json.error, /Hostnames must resolve to private IPv4 addresses/i);
+    const rejectedSchedule = await api('POST', '/api/schedules', scheduleBody(target));
+    assert.equal(rejectedSchedule.status, 400, target);
+    assert.match(rejectedSchedule.json.error, /Hostnames must resolve to private IPv4 addresses/i);
+  }
+
+  const failedScan = await api('POST', '/api/scans', scanBody('missing-host.test'));
+  assert.equal(failedScan.status, 400);
+  assert.match(failedScan.json.error, /Could not resolve missing-host.test/);
+  const failedSchedule = await api('POST', '/api/schedules', scheduleBody('missing-host.test'));
+  assert.equal(failedSchedule.status, 400);
+  assert.match(failedSchedule.json.error, /Could not resolve missing-host.test/);
+
+  const privateSchedule = await api('POST', '/api/schedules', scheduleBody('private-host.test'));
+  assert.equal(privateSchedule.status, 201);
+  assert.equal(privateSchedule.json.schedule.target, 'private-host.test');
+  assert.equal((await api('DELETE', `/api/schedules/${privateSchedule.json.schedule.id}`)).status, 200);
 });
 
 test('findings resolve and reopen, update summary counts and validate input', async () => {

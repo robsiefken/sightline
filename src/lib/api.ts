@@ -194,6 +194,23 @@ export function hostCountHint(target: string): { count: number; hostname?: boole
   return { count: 1 };
 }
 
+export function scanTargetHint(target: string): string | undefined {
+  const hint = hostCountHint(target);
+  if (hint.error) return undefined;
+  if (!target) return 'IPv4 address, hostname or FQDN, range (192.168.10.20-60) or CIDR block.';
+  if (hint.hostname) return 'Hostname or FQDN will be resolved on the server. Live scans must resolve to private IPv4 addresses.';
+  if (hint.count > 0) return `${hint.count.toLocaleString()} address${hint.count === 1 ? '' : 'es'} will be probed · TCP sweep covers 29 common service ports.`;
+  return undefined;
+}
+
+export function scheduleTargetHint(target: string): string | undefined {
+  const hint = hostCountHint(target);
+  if (hint.error) return undefined;
+  if (hint.hostname) return 'Hostname or FQDN will be resolved at the start of each run. Live runs must resolve to private IPv4 addresses.';
+  if (hint.count > 0) return `${pluralize(hint.count, 'address', 'addresses')} per run`;
+  return 'IPv4 address, hostname or FQDN, range or CIDR block.';
+}
+
 export function isPrivateTarget(target: string): boolean {
   const t = target.trim();
   if (t.includes('/')) {

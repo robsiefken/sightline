@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal, X } from 'lucide-react';
 import type { Scan } from '../../shared/types';
-import { apiGet, apiPost, hostCountHint, isPrivateTarget, type CredentialsResponse } from '../lib/api';
+import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
@@ -143,7 +143,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
         <Field
           label="Target"
           required
-          hint={hint.error ? undefined : !target ? 'IPv4 address, hostname or FQDN, range (192.168.10.20-60) or CIDR block.' : hint.hostname ? 'Hostname or FQDN will be resolved on the server. Live scans must resolve to private IPv4 addresses.' : hint.count > 0 ? `${hint.count.toLocaleString()} address${hint.count === 1 ? '' : 'es'} will be probed · TCP sweep covers 29 common service ports.` : undefined}
+          hint={scanTargetHint(target)}
           error={hint.error}
         >
           <div className="input-with-icon">

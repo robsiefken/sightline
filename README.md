@@ -98,6 +98,17 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Sightline\scripts\win
 
 The installer creates the scheduled task `SightlineAutoUpdate`. It starts Sightline at logon, checks for updates every 5 minutes, and restarts it after a new build. Pass `-InstallDir` or `-Port` to use a different folder or port.
 
+### Restart the updater task
+
+The running task keeps the old updater script in memory. After an updater or installer script change, open PowerShell as Administrator and run:
+
+```powershell
+Stop-ScheduledTask -TaskName SightlineAutoUpdate -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName SightlineAutoUpdate
+```
+
+The task then loads the new script. The database and saved data do not change.
+
 Logs are in the install folder: `logs\updater.log`, `logs\build.log`, `logs\app.log` and `logs\app-error.log`. Do not edit files in the install folder directly. Local changes block `git pull`. Make changes through Freebuff and the GitHub repo.
 
 ### Push updates from Freebuff

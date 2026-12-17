@@ -13,6 +13,7 @@ $LogFile = Join-Path $LogDir 'updater.log'
 $BuildLog = Join-Path $LogDir 'build.log'
 $PidFile = Join-Path $StateDir 'sightline.pid'
 $BuiltFile = Join-Path $StateDir 'built-commit'
+$ScriptPath = $PSCommandPath
 New-Item -ItemType Directory -Force -Path $StateDir, $LogDir | Out-Null
 
 function Write-Log {
@@ -72,16 +73,26 @@ function Restart-Sightline {
   Start-Sightline
 }
 
+function Get-ScriptHash {
+  try {
+    return (Get-FileHash -Path $ScriptPath -Algorithm SHA256).Hash
+  } catch {
+    return $null
+  }
+}
+
 function Sync-Source {
-  & git -C $Root fetch --quiet origin
+  $null = & git -C $Root fetch --quiet origin
   if ($LASTEXITCODE -ne 0) { throw 'git fetch failed.' }
   $head = (& git -C $Root rev-parse HEAD | Out-String).Trim()
   $remote = (& git -C $Root rev-parse 'origin/main' | Out-String).Trim()
   if ($head -ne $remote) {
-    & git -C $Root pull --ff-only --quiet
+    $null = & git -C $Root pull --ff-only --quiet
     if ($LASTEXITCODE -ne 0) { throw 'git pull failed. Check for local file changes on the laptop.' }
     Write-Log "Pulled commit $remote."
+    return $true
   }
+  return $false
 }
 
 function Ensure-Built {
@@ -106,6 +117,7 @@ function Ensure-Built {
   return $true
 }
 
+$ScriptHash = Get-ScriptHash
 Write-Log "Updater started. Port $Port. Check interval $IntervalSeconds seconds."
 
 while ($true) {
@@ -114,10 +126,22 @@ while ($true) {
   $buildFailed = $false
 
   if (Test-Path (Join-Path $Root '.git')) {
+    $pulled = $false
     try {
-      Sync-Source
+      $pulled = Sync-Source
     } catch {
       Write-Log "Update check failed: $($_.Exception.Message)"
+    }
+    if ($pulled) {
+      $nextHash = Get-ScriptHash
+      if ($nextHash -and $nextHash -ne $ScriptHash) {
+        Write-Log 'Updater script changed in the new commit. Reloading it.'
+        try {
+          & $ScriptPath -Port $Port -IntervalSeconds $IntervalSeconds
+        } catch {
+          Write-Log "Updater reload failed: $($_.Exception.Message). Keeping the current script."
+        }
+      }
     }
     try {
       $rebuilt = Ensure-Built

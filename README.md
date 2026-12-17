@@ -74,7 +74,7 @@ After `npm install` and `npm run build`, run this in PowerShell from the Sightli
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test.ps1
 ```
 
-The script starts `npm start` on a free port with a temporary database. It checks the first-run setup screen, creates a temporary administrator, checks `/api/health`, checks that `/api/credentials` detects the Windows WMI transport, and runs one local `Get-CimInstance Win32_OperatingSystem` query. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
+The script starts `npm start` on a free port with a temporary database. It checks the first-run setup screen, checks that `/api/health` answers without sign-in, creates a temporary administrator, checks `/api/health` and `/api/credentials` as that administrator, and runs one local `Get-CimInstance Win32_OperatingSystem` query. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
 
 The local query checks the WMI service on the laptop. To test a remote host, add a real WMI profile in Integrations and use the profile test. To check the normal start command, run `npm start` in PowerShell and again in cmd, then open http://localhost:3000.
 
@@ -102,7 +102,9 @@ The installer creates the scheduled task `SightlineAutoUpdate`. It starts Sightl
 
 The scheduled task runs `scripts\windows\auto-update.ps1` as a small supervisor. After each pull, the worker checks the hash of `auto-update.ps1`. When a new commit changes the script, the worker stops before it runs a build or health check. The supervisor then loads the new script from disk and starts a fresh worker. Future updater fixes do not need a task restart, and the old health-check loop does not keep running.
 
-If the laptop still runs an older updater script without this supervisor, or if the task is not running, open PowerShell as Administrator and run:
+The updater health check calls `/api/health` without signing in. That endpoint returns a small heartbeat without sign-in and full details only after sign-in. An older running updater script also uses `/api/health`, so it keeps working after a sign-in update without a task restart.
+
+If the task is not running, open PowerShell as Administrator and run:
 
 ```powershell
 Stop-ScheduledTask -TaskName SightlineAutoUpdate -ErrorAction SilentlyContinue

@@ -53,6 +53,10 @@ try {
   if (-not $ready.needsSetup) {
     throw 'Expected a new database to need first-run setup.'
   }
+  $publicHealth = Invoke-RestMethod -Uri "$baseUrl/api/health" -TimeoutSec 5
+  if (-not $publicHealth.ok -or $null -ne $publicHealth.counts) {
+    throw 'Public /api/health must return a small heartbeat without sign-in.'
+  }
   $setupBody = @{
     username = 'smoke-admin@example.com'
     displayName = 'Smoke Test Admin'
@@ -60,7 +64,7 @@ try {
   } | ConvertTo-Json
   $null = Invoke-RestMethod -Uri "$baseUrl/api/auth/setup" -Method Post -ContentType 'application/json' -Body $setupBody -WebSession $session -TimeoutSec 5
   $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -WebSession $session -TimeoutSec 5
-  Write-Host 'OK: npm start is serving, first-run setup works and /api/health requires sign-in.'
+  Write-Host 'OK: npm start is serving, first-run setup works and /api/health answers without sign-in.'
 
   $creds = Invoke-RestMethod -Uri "$baseUrl/api/credentials" -WebSession $session -TimeoutSec 5
   $wmi = $creds.runtime.wmi

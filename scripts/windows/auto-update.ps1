@@ -70,8 +70,8 @@ if (-not $Worker) {
 
 function Test-Sightline {
   try {
-    # This public endpoint answers before first-run setup and after sign-in.
-    $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/auth/status" -UseBasicParsing -TimeoutSec 3
+    # The public health endpoint answers without sign-in for the local updater.
+    $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/health" -UseBasicParsing -TimeoutSec 3
     return $response.StatusCode -eq 200
   } catch {
     return $false

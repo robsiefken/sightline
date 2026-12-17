@@ -153,6 +153,26 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+// The local Windows updater checks /api/health without signing in.
+// Signed-out calls get a small heartbeat. Signed-in calls get full details.
+app.get('/api/health', (req, res) => {
+  if (!getAuthStatus(req).authenticated) {
+    res.json({ ok: true, name: 'Sightline', time: new Date().toISOString() });
+    return;
+  }
+  const overview = getOverviewData();
+  res.json({
+    ok: true,
+    name: 'Sightline',
+    counts: getDataCounts(),
+    openFindings: overview.stats.openFindings,
+    criticalFindings: overview.stats.criticalFindings,
+    activeScans: overview.recentScans.filter((s) => s.status === 'running' || s.status === 'queued').length,
+    protocolHealth: overview.protocolHealth,
+    time: new Date().toISOString(),
+  });
+});
+
 app.use('/api', requireAuth);
 
 // ── Account ──────────────────────────────────────────────────
@@ -166,21 +186,7 @@ app.patch('/api/account/password', (req, res) => {
   res.json({ ok: true });
 });
 
-// ── Health & overview ────────────────────────────────────────
-
-app.get('/api/health', (_req, res) => {
-  const overview = getOverviewData();
-  res.json({
-    ok: true,
-    name: 'Sightline',
-    counts: getDataCounts(),
-    openFindings: overview.stats.openFindings,
-    criticalFindings: overview.stats.criticalFindings,
-    activeScans: overview.recentScans.filter((s) => s.status === 'running' || s.status === 'queued').length,
-    protocolHealth: overview.protocolHealth,
-    time: new Date().toISOString(),
-  });
-});
+// ── Overview ─────────────────────────────────────────────────
 
 app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
   res.json(getOverviewData());

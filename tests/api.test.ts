@@ -222,6 +222,14 @@ after(async () => {
 // Tests share one server. The scan test creates demo assets and a finding for later tests.
 
 test('health returns an empty workspace and protocol status', async () => {
+  // The Windows updater calls this endpoint without signing in.
+  const anon = await request('GET', '/api/health', undefined, '');
+  assert.equal(anon.status, 200);
+  assert.equal(anon.json.ok, true);
+  assert.equal(anon.json.name, 'Sightline');
+  assert.equal('counts' in anon.json, false);
+  assert.equal('protocolHealth' in anon.json, false);
+
   const res = await api('GET', '/api/health');
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);
@@ -608,7 +616,9 @@ test('auth setup is guarded, APIs require sign-in and sessions can end', async (
   const unauthAssets = await request('GET', '/api/assets', undefined, '');
   assert.equal(unauthAssets.status, 401);
   const unauthHealth = await request('GET', '/api/health', undefined, '');
-  assert.equal(unauthHealth.status, 401);
+  assert.equal(unauthHealth.status, 200);
+  assert.equal(unauthHealth.json.ok, true);
+  assert.equal('counts' in unauthHealth.json, false);
 
   const secondSetup = await request('POST', '/api/auth/setup', { username: 'other@example.com', displayName: 'Other Admin', password: 'Another-Password-1!' }, '');
   assert.equal(secondSetup.status, 400);

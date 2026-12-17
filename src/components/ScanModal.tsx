@@ -123,7 +123,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
           </InlineNotice>
         ) : (
           <InlineNotice tone="neutral" icon={<ShieldCheck size={16} />}>
-            Live discovery sends read-only probes only: TCP connect checks, SNMP GETs and authenticated WMI/SSH inventory queries. No agents, no configuration changes.
+            Live discovery sends read-only probes only: TCP connect checks, SNMP GETs and authenticated WMI/SSH inventory queries. Windows scans deploy a temporary local scanner service that removes itself when finished.
           </InlineNotice>
         )}
 

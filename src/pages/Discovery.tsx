@@ -291,7 +291,7 @@ export function Discovery() {
                 ))}
               </div>
               <div className="quick-card__foot">
-                <div className="quick-card__note"><Info size={14} /> Live playbooks send read-only probes. No agents are installed.</div>
+                <div className="quick-card__note"><Info size={14} /> Live playbooks send read-only probes. Windows scans use a temporary scanner service that removes itself.</div>
                 <button type="button" className="btn btn--secondary btn--block" onClick={() => openScan({ profile: 'custom' })}><Plus size={15} /> Custom scan</button>
               </div>
             </>

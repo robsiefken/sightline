@@ -26,6 +26,7 @@ import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFac
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
 import { wmiCollect, wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
+import { windowsScannerCollect } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -151,7 +152,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
 
   if (kind === 'hostname') await log(scanId, `${scan.target} resolved to ${targets.join(', ')}`);
   await log(scanId, `Starting live inventory of ${scan.target} · ${total} address${total === 1 ? '' : 'es'} · TCP probe${protocols.has('snmp') ? ', SNMP' : ''}${protocols.has('wmi') ? ', WMI' : ''}${protocols.has('ssh') ? ', SSH' : ''}`);
-  await log(scanId, 'Only read-only queries are sent. No agents are installed on targets.');
+  await log(scanId, 'Only read-only inventory queries run on targets. Windows scans briefly deploy a temporary local scanner service and remove it when finished.');
 
   // Phase 1: TCP sweep
   updateScan(scanId, { progress: 4, phase: 'Probing live hosts' });
@@ -244,13 +245,25 @@ async function runLiveScan(scan: Scan): Promise<void> {
       } else {
         let wmiDone = 0;
         let wmiOk = 0;
+        let scannerOk = 0;
+        let directOk = 0;
         let wmiErrShown = 0;
         const wmiCfg = credWmiConfig(wmiEntry);
         touchCredential(wmiEntry.credential.id);
-        await log(scanId, `Querying ${winCandidates.length} Windows host${winCandidates.length === 1 ? '' : 's'} over WMI using ${wmiEntry.credential.name}`);
+        await log(scanId, `Deploying a temporary local scanner service to ${winCandidates.length} Windows host${winCandidates.length === 1 ? '' : 's'} using ${wmiEntry.credential.name}`);
         const wmiResults = await runPool(winCandidates, 3, async (cand) => {
           try {
+            try {
+              const fact = await windowsScannerCollect(cand.ip!, wmiCfg);
+              scannerOk += 1;
+              wmiOk += 1;
+              return { cand, fact, error: null as string | null };
+            } catch (scannerErr) {
+              const msg = scannerErr instanceof Error ? scannerErr.message : String(scannerErr);
+              if (wmiErrShown < 3) { wmiErrShown += 1; await log(scanId, `Local scanner ${cand.ip} failed: ${msg}. Trying direct WMI.`, 'warn'); }
+            }
             const fact = await wmiCollect(cand.ip!, wmiCfg);
+            directOk += 1;
             wmiOk += 1;
             return { cand, fact, error: null as string | null };
           } catch (err) {
@@ -265,7 +278,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
         for (const r of wmiResults) {
           if (r.fact) candidates.set(r.cand.ip!, mergeFacts(r.cand, r.fact, 'wmi'));
         }
-        await log(scanId, `WMI inventory returned for ${wmiOk} of ${winCandidates.length} Windows host${winCandidates.length === 1 ? '' : 's'}`, wmiOk ? 'info' : 'warn');
+        await log(scanId, `Windows inventory returned for ${wmiOk} of ${winCandidates.length} host${winCandidates.length === 1 ? '' : 's'} (${scannerOk} local scanner, ${directOk} direct WMI)`, wmiOk ? 'info' : 'warn');
       }
     }
   }

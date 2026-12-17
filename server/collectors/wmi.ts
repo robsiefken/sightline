@@ -11,7 +11,7 @@ export interface WmiConfig {
   timeoutMs?: number;
 }
 
-interface WmiFact extends AssetInput {
+export interface WmiFact extends AssetInput {
   hostname: string;
   ip: string;
   type: AssetType;
@@ -59,13 +59,13 @@ export function wmiDependency(): WmiRuntime {
   if (process.platform === 'win32') {
     const ps = which('powershell.exe') || which('pwsh.exe') || which('pwsh');
     if (ps) {
-      return { backend: 'windows', command: ps, note: 'Uses PowerShell Get-CimInstance over DCOM/WMI from this Windows host.', setupCommand: null };
+      return { backend: 'windows', command: ps, note: 'Uses PowerShell and DCOM/WMI. Windows scans deploy a temporary local scanner service that removes itself.', setupCommand: null };
     }
     return { backend: null, command: null, note: 'PowerShell was not found. Install Windows PowerShell 5.1 to query WMI.', setupCommand: null };
   }
   const impacket = findImpacket();
   if (impacket) {
-    return { backend: 'impacket', command: impacket, note: 'Uses Impacket wmiexec over DCOM/WMI. Credentials are sent to the target over SMB.', setupCommand: null };
+    return { backend: 'impacket', command: impacket, note: 'Uses Impacket wmiexec over DCOM/WMI and SMB. Windows scans deploy a temporary local scanner service that removes itself.', setupCommand: null };
   }
   return {
     backend: null,
@@ -203,8 +203,7 @@ async function runWmiQuery(host: string, cfg: WmiConfig): Promise<Record<string,
   }
 }
 
-export async function wmiCollect(host: string, cfg: WmiConfig): Promise<WmiFact> {
-  const data = await runWmiQuery(host, cfg);
+export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
   const boot = parseBootTime(data.lastBoot);
@@ -230,8 +229,68 @@ export async function wmiCollect(host: string, cfg: WmiConfig): Promise<WmiFact>
     uptimeHours,
     mac: data.mac ? String(data.mac) : null,
     sources: ['wmi'],
-    tags: ['wmi-verified'],
+    tags: options.tags ?? ['wmi-verified'],
   };
+}
+
+export async function wmiCollect(host: string, cfg: WmiConfig): Promise<WmiFact> {
+  const data = await runWmiQuery(host, cfg);
+  return wmiFactFromData(data, host);
+}
+
+/** Launch a PowerShell script on the target through WMI. Use this for fire-and-forget commands. */
+export async function launchWmiPowerShell(
+  host: string,
+  cfg: WmiConfig,
+  script: string,
+  timeoutMs = cfg.timeoutMs ?? 30000,
+): Promise<{ backend: 'windows' | 'impacket'; stdout: string; stderr: string; processId?: number }> {
+  const dependency = wmiDependency();
+  if (!dependency.backend || !dependency.command) throw new Error(dependency.note);
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const remoteCommand = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
+
+  if (dependency.backend === 'windows') {
+    const safeHost = host.replace(/[^a-zA-Z0-9.:-]/g, '');
+    const createScript = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
+$cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
+$s = $null
+try {
+  $s = New-CimSession -ComputerName '${safeHost}' -Credential $cred -SessionOption (New-CimSessionOption -Protocol Dcom)
+  $r = Invoke-CimMethod -CimSession $s -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:SIGHTLINE_REMOTE_COMMAND }
+  [pscustomobject]@{ returnValue = $r.ReturnValue; processId = $r.ProcessId } | ConvertTo-Json -Compress
+} finally {
+  if ($s) { Remove-CimSession $s -ErrorAction SilentlyContinue }
+}
+`.trim();
+    const { stdout } = await execFileAsync(
+      dependency.command,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', createScript],
+      {
+        timeout: timeoutMs,
+        env: {
+          ...process.env,
+          SIGHTLINE_WMI_PASSWORD: cfg.password,
+          SIGHTLINE_WMI_USER: cfg.domain ? `${cfg.domain}\\${cfg.username}` : cfg.username,
+          SIGHTLINE_REMOTE_COMMAND: remoteCommand,
+        },
+      },
+    );
+    const data = extractJson(stdout);
+    const returnValue = Number(data.returnValue);
+    if (returnValue !== 0) {
+      throw new Error(`WMI could not start the remote PowerShell process (Win32_Process.Create returned ${returnValue}).`);
+    }
+    return { backend: 'windows', stdout: '', stderr: '', processId: Number(data.processId) || undefined };
+  }
+
+  const targetUser = cfg.domain ? `${cfg.domain}/${cfg.username}` : cfg.username;
+  const target = `${targetUser}:${cfg.password}@${host}`;
+  const { stdout, stderr } = await execFileAsync(dependency.command, [target, remoteCommand], { timeout: timeoutMs });
+  return { backend: 'impacket', stdout, stderr };
 }
 
 export async function wmiTest(host: string, cfg: WmiConfig): Promise<string> {

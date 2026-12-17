@@ -65,6 +65,7 @@ import {
 } from './db';
 import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
+import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -172,6 +173,31 @@ app.get('/api/health', (req, res) => {
     protocolHealth: overview.protocolHealth,
     time: new Date().toISOString(),
   });
+});
+
+// The temporary Windows scanner service downloads its payload and posts results here.
+// These routes use one-time deployment tokens because the service has no sign-in session.
+app.get('/api/windows-scanner/:token/scanner.ps1', (req, res) => {
+  const script = getWindowsScannerPayload(String(req.params.token), 'scanner.ps1');
+  if (!script) throw new HttpError(404, 'Scanner deployment not found or expired.');
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('text/plain; charset=utf-8').send(script);
+});
+
+app.get('/api/windows-scanner/:token/service.cs', (req, res) => {
+  const source = getWindowsScannerPayload(String(req.params.token), 'service.cs');
+  if (!source) throw new HttpError(404, 'Scanner deployment not found or expired.');
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('text/plain; charset=utf-8').send(source);
+});
+
+app.post('/api/windows-scanner/:token/result', (req, res) => {
+  const outcome = handleWindowsScannerResult(String(req.params.token), req.body);
+  if (outcome.error) {
+    res.status(outcome.status).json({ error: outcome.error });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 app.use('/api', requireAuth);

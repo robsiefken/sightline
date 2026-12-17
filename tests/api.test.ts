@@ -10,6 +10,7 @@ import { after, before, test } from 'node:test';
 import { hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
+import { renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -1190,6 +1191,56 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.equal(unchanged.json.asset.owner, 'Tech Owner');
   assert.equal(unchanged.json.asset.serial, patch.serial);
   assert.equal((await request('DELETE', `/api/users/${tech.json.user.id}`, undefined, adminCookie)).status, 200);
+});
+
+test('Windows scanner payloads render deployment settings and map local scanner facts', async () => {
+  const config = {
+    token: '0123456789abcdef0123456789abcdef0123',
+    callbackBaseUrl: 'http://10.0.0.5:3000',
+    serviceName: 'SightlineScanner_0123456789ab',
+    workDir: 'C:\\ProgramData\\Sightline\\Scanner\\0123456789abcdef0123456789abcdef0123',
+  };
+  const script = renderWindowsScannerScript(config);
+  assert.match(script, /\$CallbackBase = 'http:\/\/10\.0\.0\.5:3000'/);
+  assert.match(script, /\$Token = '0123456789abcdef0123456789abcdef0123'/);
+  assert.match(script, /\$ResultUrl = "\$CallbackBase\/api\/windows-scanner\/\$Token\/result"/);
+  assert.equal(script.includes('__SIGHTLINE_'), false);
+  assert.match(script, /sc\.exe delete/);
+  assert.match(script, /Remove-Item/);
+  const bootstrap = renderWindowsScannerBootstrap(config);
+  assert.match(bootstrap, /\$ServiceName = 'SightlineScanner_0123456789ab'/);
+  assert.match(bootstrap, /New-Service -Name \$ServiceName/);
+  assert.match(bootstrap, /\$BaseUrl = 'http:\/\/10\.0\.0\.5:3000'/);
+  assert.match(bootstrap, /\/api\/windows-scanner\/\$Token\/service\.cs/);
+  assert.equal(bootstrap.includes('__SIGHTLINE_'), false);
+
+  const fact = windowsScannerFactFromData({
+    hostname: 'WIN-SCANNER-01',
+    manufacturer: 'Dell Inc.',
+    model: 'OptiPlex 7010',
+    serial: 'SCAN1234',
+    os: 'Microsoft Windows 11 Pro',
+    osVersion: '10.0.22631',
+    loggedOnUser: 'CORP\\alice',
+    lastBoot: '2026-12-16T10:00:00Z',
+    cpu: 'Intel Core i7',
+    cores: 8,
+    memoryBytes: 16 * 1024 ** 3,
+    diskBytes: 512 * 1024 ** 3,
+    mac: 'AA:BB:CC:DD:EE:FF',
+  }, '10.0.0.42');
+  assert.equal(fact.hostname, 'WIN-SCANNER-01');
+  assert.equal(fact.manufacturer, 'Dell');
+  assert.equal(fact.loggedOnUser, 'CORP\\alice');
+  assert.equal(fact.memoryGb, 16);
+  assert.equal(fact.diskGb, 512);
+  assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
+  assert.deepEqual(fact.sources, ['wmi']);
+
+  const missingPayload = await request('GET', '/api/windows-scanner/not-a-token/scanner.ps1', undefined, '');
+  assert.equal(missingPayload.status, 404);
+  const missingResult = await request('POST', '/api/windows-scanner/not-a-token/result', { ok: true, data: {} }, '');
+  assert.equal(missingResult.status, 404);
 });
 
 // This test runs last because it disables the first administrator.

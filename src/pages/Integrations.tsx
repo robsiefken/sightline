@@ -17,8 +17,8 @@ const PROTOCOL_CARDS: { key: 'snmp' | 'ssh' | 'wmi'; name: string; kicker: strin
   },
   {
     key: 'wmi', name: 'WMI', kicker: 'Windows Management Instrumentation', icon: Monitor, addLabel: 'Add WMI profile',
-    desc: 'Collects OS build, hardware model, serial, CPU, memory, disk and uptime from Windows workstations and servers over DCOM.',
-    note: 'The account needs remote WMI read access only. No remote commands are executed on the host.',
+    desc: 'Deploys a temporary local scanner service that collects OS build, hardware model, serial, CPU, memory, disk and uptime, then removes itself.',
+    note: 'The account needs local administrator rights on Windows targets. The scanner returns data to Sightline and removes its service and files.',
   },
   {
     key: 'ssh', name: 'SSH', kicker: 'Secure Shell', icon: Terminal, addLabel: 'Add SSH profile',
@@ -134,7 +134,7 @@ export function Integrations() {
         <div>
           <div className="eyebrow">Integrations <span className="eyebrow__sep">/</span> Collectors &amp; clouds</div>
           <h1>Integrations</h1>
-          <p className="page-sub">Give Sightline read-only access to your network devices, Windows fleet and cloud accounts. No agents, ever.</p>
+          <p className="page-sub">Give Sightline read-only access to your network devices, Windows fleet and cloud accounts. No permanent agents.</p>
         </div>
         {canManage && (
           <div className="page-head__actions">
@@ -326,11 +326,11 @@ export function Integrations() {
         </div>
         <div className="trust-item">
           <span className="trust-item__icon"><Eye size={18} /></span>
-          <div><strong>Read-only by design</strong><p>SNMP GETs, WMI queries, read-only SSH commands and cloud describe calls. Sightline never writes configuration to a target.</p></div>
+          <div><strong>Read-only collection</strong><p>SNMP GETs, WMI queries, read-only SSH commands and cloud describe calls. Windows scans deploy a temporary local scanner service that removes itself when finished.</p></div>
         </div>
         <div className="trust-item">
           <span className="trust-item__icon"><Radar size={18} /></span>
-          <div><strong>No agents, no footprint</strong><p>Nothing is installed on servers, workstations or network gear. The only thing on a target is the access you already have.</p></div>
+          <div><strong>No permanent agents</strong><p>Nothing stays installed on servers, workstations or network gear. The temporary Windows scanner service and its files are removed after each scan.</p></div>
         </div>
       </section>
 
@@ -537,14 +537,14 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
               <Field label="Domain (optional)" hint="Domain account: enter the domain. Target local account: enter the target computer name."><input className="input" value={v.domain} onChange={(e) => set('domain', e.target.value)} placeholder="MERIDIAN" autoComplete="off" /></Field>
               <Field label="Username" required><input className="input" value={v.username} onChange={(e) => set('username', e.target.value)} placeholder="svc_inventory" autoComplete="off" /></Field>
             </div>
-            <Field label="Password" required hint="Use a least-privilege service account with WMI read access. The password is stored encrypted.">
+            <Field label="Password" required hint="Use a local administrator account on Windows targets. The password is stored encrypted.">
               <input className="input" type="password" value={v.password} onChange={(e) => set('password', e.target.value)} placeholder="Service account password" autoComplete="new-password" />
             </Field>
           </>
         )}
 
         <InlineNotice tone="neutral" icon={<ShieldCheck size={15} />}>
-          {kind.startsWith('snmp') ? 'SNMP profiles should be read-only. Sightline only sends GET requests for the MIB-II system group.' : kind === 'wmi' ? 'WMI collection runs four read-only CIM queries: operating system, computer system, BIOS, processor, logical disks and network adapters.' : 'SSH collection runs one read-only shell script that prints OS, CPU, memory, disk, vendor, model and serial. No files are changed.'}
+          {kind.startsWith('snmp') ? 'SNMP profiles should be read-only. Sightline only sends GET requests for the MIB-II system group.' : kind === 'wmi' ? 'Windows scans deploy a temporary local scanner service that runs CIM queries, posts inventory data to Sightline, then removes its service and files.' : 'SSH collection runs one read-only shell script that prints OS, CPU, memory, disk, vendor, model and serial. No files are changed.'}
         </InlineNotice>
 
         {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}

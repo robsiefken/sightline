@@ -1,6 +1,6 @@
 # Sightline
 
-Sightline is an agentless IT asset inventory. It finds servers, switches, printers, Windows workstations, network gear and IoT devices with SNMP, WMI, SSH, TCP probes and cloud APIs. It installs no software on targets.
+Sightline is an agentless IT asset inventory. It finds servers, switches, printers, Windows workstations, network gear and IoT devices with SNMP, WMI, SSH, TCP probes and cloud APIs. It keeps no software on targets. Windows scans use a temporary local scanner service that removes itself when the scan finishes.
 
 ## Setup
 
@@ -59,6 +59,18 @@ npm start
 Open http://localhost:3000. Allow inbound TCP port 3000 in Windows Firewall if other machines must connect.
 
 Impacket is not needed on Windows. Sightline uses PowerShell and `Get-CimInstance` for WMI.
+
+### Temporary Windows scanner service
+
+When a live scan includes Windows hosts and the WMI protocol, Sightline deploys a temporary local scanner to each selected Windows host. The scanner files are stored in the Sightline folder at `scripts/windows/scanner.ps1`, `scanner-bootstrap.ps1` and `scanner-service.cs`. The server sends them from the running Sightline instance.
+
+1. Sightline starts the bootstrap script on the target over DCOM/WMI. The WMI profile needs local administrator rights on the target.
+2. The bootstrap script downloads the scanner and service host source from Sightline. It compiles the service host and creates a temporary Windows service named `SightlineScanner_<token>` with a manual start type.
+3. The service runs the scanner as `LocalSystem`. The scanner reads Windows facts locally with CIM and sends the JSON result to Sightline over HTTP. It needs network access from the target to the Sightline port (default TCP 3000).
+4. The scanner deletes the temporary service and schedules removal of the scanner files and service host executable. The server also runs a cleanup command if the scanner fails or times out.
+5. Sightline maps the result into the asset inventory. If the temporary scanner cannot run, the scan falls back to direct WMI queries for that host and logs a warning.
+
+By default, the callback URL uses the local IPv4 address that routes to the target plus the Sightline port. To use a different address or reverse proxy, set `SIGHTLINE_SCANNER_CALLBACK_URL`, for example `http://sightline.lan:3000`. To change the scanner wait timeout, set `SIGHTLINE_SCANNER_TIMEOUT_MS` (default `60000`). Allow inbound TCP 3000 in Windows Firewall on the Sightline host so targets can post results back. When the scan finishes, inspect the target for leftover `SightlineScanner_*` services or `C:\ProgramData\Sightline\Scanner` files if the network callback failed.
 
 ### If a WMI test fails
 
@@ -190,7 +202,7 @@ PORT=8080 SIGHTLINE_DATA_DIR=/var/lib/sightline npm start
 - Live scans and scheduled live scans accept an IPv4 address, an IPv4 range or CIDR block, or a hostname or FQDN. Demo scans also accept these targets.
 - Sightline resolves a hostname with DNS and uses only its IPv4 addresses. The name must resolve. If the scan is live, every resolved address must be inside the allowed private ranges. Sightline resolves the name again when the scan starts and checks each address again. A DNS failure or public address stops the scan with a clear error.
 - Targets and resolved addresses must be inside these ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8` or `169.254.0.0/16`. Public addresses are rejected.
-- Sightline sends read-only probes and queries. It does not install agents or make changes on targets.
+- Sightline sends read-only inventory queries. Windows scans temporarily install a local scanner service on the target, return data, then remove the service and its files. If the temporary scanner cannot run, Sightline falls back to direct WMI queries.
 - Demo lab mode sends no packets. It creates synthetic results and accepts any IPv4 target.
 
 ## Enable WMI on Linux with Impacket

@@ -1,0 +1,77 @@
+$ErrorActionPreference = 'Stop'
+
+$Token = '__SIGHTLINE_TOKEN__'
+$CallbackBase = '__SIGHTLINE_CALLBACK_BASE__'
+$ServiceName = '__SIGHTLINE_SERVICE_NAME__'
+$WorkDir = '__SIGHTLINE_WORK_DIR__'
+$ResultUrl = "$CallbackBase/api/windows-scanner/$Token/result"
+
+function Send-ScannerResult {
+  param(
+    [bool]$Ok,
+    $Data,
+    [string]$ErrorMessage
+  )
+  $body = @{ ok = $Ok; data = $Data; error = $ErrorMessage } | ConvertTo-Json -Compress -Depth 8
+  try {
+    Invoke-RestMethod -Uri $ResultUrl -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 20 -UseBasicParsing | Out-Null
+  } catch {
+  }
+}
+
+function Invoke-LocalScan {
+  $os = Get-CimInstance -ClassName Win32_OperatingSystem
+  $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+  $bios = Get-CimInstance -ClassName Win32_BIOS
+  $cpu = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
+  $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3"
+  $nic = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
+  return [pscustomobject]@{
+    hostname = $cs.Name
+    manufacturer = $cs.Manufacturer
+    model = $cs.Model
+    serial = $bios.SerialNumber
+    os = $os.Caption
+    osVersion = $os.Version
+    loggedOnUser = $cs.UserName
+    lastBoot = $os.LastBootUpTime
+    cpu = $cpu.Name
+    cores = $cs.NumberOfLogicalProcessors
+    memoryBytes = $cs.TotalPhysicalMemory
+    diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
+    mac = $nic.MACAddress
+    ipAddresses = @($nic.IPAddress)
+  }
+}
+
+$exitCode = 0
+try {
+  $scanData = Invoke-LocalScan
+  Send-ScannerResult -Ok $true -Data $scanData -ErrorMessage ''
+} catch {
+  $exitCode = 1
+  Send-ScannerResult -Ok $false -Data $null -ErrorMessage $_.Exception.Message
+} finally {
+  try {
+    & sc.exe delete $ServiceName 2>$null | Out-Null
+  } catch {
+  }
+  try {
+    $safeWorkDir = $WorkDir.Replace("'", "''")
+    $cleanupScript = @(
+      'Start-Sleep -Seconds 2',
+      'for ($i = 0; $i -lt 30; $i++) {',
+      "  if (-not (Test-Path -LiteralPath '$safeWorkDir')) { break }",
+      "  Remove-Item -LiteralPath '$safeWorkDir' -Recurse -Force -ErrorAction SilentlyContinue",
+      '  Start-Sleep -Milliseconds 500',
+      '}'
+    ) -join "`n"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path $psExe)) { $psExe = 'powershell.exe' }
+    Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -WindowStyle Hidden | Out-Null
+  } catch {
+  }
+}
+
+exit $exitCode

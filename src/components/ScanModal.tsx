@@ -37,7 +37,6 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   const [protocols, setProtocols] = useState<CollectorProtocol[]>(SCAN_PROFILES.find((p) => p.key === (prefill?.profile ?? 'quick'))?.protocols ?? ['snmp']);
   const [credentials, setCredentials] = useState<CredentialsResponse['items']>([]);
   const [selected, setSelected] = useState<Record<string, string>>({});
-  const [authorized, setAuthorized] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -66,7 +65,6 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
     if (!target.trim()) { setError('Enter a target IP address, hostname, range or CIDR block.'); return; }
     if (hint.error) { setError(hint.error); return; }
     if (!protocols.length) { setError('Select at least one collection protocol.'); return; }
-    if (mode === 'live' && !authorized) { setError('Confirm you are authorized to scan this network.'); return; }
     if (mode === 'live' && !hint.hostname && !isPrivateTarget(target)) {
       setError('Live scans only target private networks (10/8, 172.16/12, 192.168/16, loopback or link-local). Switch to Demo lab to simulate another address.');
       return;
@@ -203,19 +201,11 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
           </div>
         )}
 
-        {mode === 'live' && (
-          <label className="check-row">
-            <input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} />
-            <span className="check-row__box" aria-hidden="true" />
-            <span>I own this network or have written authorization to run read-only inventory probes on it.</span>
-          </label>
-        )}
-
         {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
 
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={submitting}>Cancel</button>
-          <button type="submit" className="btn btn--primary" disabled={submitting || (mode === 'live' && !authorized)}>
+          <button type="submit" className="btn btn--primary" disabled={submitting}>
             {submitting ? <><Spinner size={15} /> Starting…</> : mode === 'demo' ? <><FlaskConical size={15} /> Run demo scan</> : <><Radar size={15} /> Start live scan</>}
           </button>
         </div>

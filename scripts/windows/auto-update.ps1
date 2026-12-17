@@ -29,6 +29,51 @@ function Limit-Log {
   }
 }
 
+function Test-PackageJsonOnlyAllowScripts {
+  $packagePath = Join-Path $Root 'package.json'
+  $headRaw = (& git -C $Root show HEAD:package.json | Out-String)
+  if ($LASTEXITCODE -ne 0) { return $false }
+  $script = @'
+const fs = require('fs');
+const a = JSON.parse(process.env.SIGHTLINE_HEAD_PACKAGE);
+const b = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+delete a.allowScripts;
+delete b.allowScripts;
+const norm = (v) => Array.isArray(v) ? v.map(norm) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, norm(v[k])])) : v;
+process.stdout.write(JSON.stringify(norm(a)) === JSON.stringify(norm(b)) ? 'same' : 'different');
+'@
+  $previous = $env:SIGHTLINE_HEAD_PACKAGE
+  try {
+    $env:SIGHTLINE_HEAD_PACKAGE = $headRaw
+    $result = (& node -e $script $packagePath 2>$null | Out-String).Trim()
+    return ($LASTEXITCODE -eq 0 -and $result -eq 'same')
+  } catch {
+    return $false
+  } finally {
+    if ($null -eq $previous) {
+      Remove-Item Env:SIGHTLINE_HEAD_PACKAGE -ErrorAction SilentlyContinue
+    } else {
+      $env:SIGHTLINE_HEAD_PACKAGE = $previous
+    }
+  }
+}
+
+function Repair-PackageJsonForPull {
+  $packagePath = Join-Path $Root 'package.json'
+  if (-not (Test-Path $packagePath)) { return $false }
+  $status = @(& git -C $Root status --porcelain --untracked-files=no)
+  if ($LASTEXITCODE -ne 0) { return $false }
+  $dirty = @($status | Where-Object { $_.Trim() })
+  if ($dirty.Count -eq 0) { return $false }
+  $paths = @($dirty | ForEach-Object { ($_ -replace '^.. ', '').Trim().Trim('"') })
+  if ($paths.Count -ne 1 -or $paths[0] -ne 'package.json') { return $false }
+  if (-not (Test-PackageJsonOnlyAllowScripts)) { return $false }
+  & git -C $Root checkout --quiet HEAD -- package.json
+  if ($LASTEXITCODE -ne 0) { throw 'Could not restore package.json before update.' }
+  Write-Log 'Restored package.json before update. Local edits only changed allowScripts.'
+  return $true
+}
+
 # Supervisor mode. Start the worker in a new scope so a reload reads auto-update.ps1
 # from disk. The old worker returns before a reload, so its health-check loop stops.
 if (-not $Worker) {
@@ -43,6 +88,7 @@ if (-not $Worker) {
       if (Test-Path (Join-Path $Root '.git')) {
         try {
           $before = (& git -C $Root rev-parse HEAD | Out-String).Trim()
+          $null = Repair-PackageJsonForPull
           $null = & git -C $Root pull --ff-only --quiet
           $after = (& git -C $Root rev-parse HEAD | Out-String).Trim()
           if ($after -and $after -ne $before) {
@@ -127,6 +173,7 @@ function Sync-Source {
   $head = (& git -C $Root rev-parse HEAD | Out-String).Trim()
   $remote = (& git -C $Root rev-parse 'origin/main' | Out-String).Trim()
   if ($head -ne $remote) {
+    $null = Repair-PackageJsonForPull
     $null = & git -C $Root pull --ff-only --quiet
     if ($LASTEXITCODE -ne 0) { throw 'git pull failed. Check for local file changes on the laptop.' }
     Write-Log "Pulled commit $remote."

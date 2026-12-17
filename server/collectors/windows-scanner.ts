@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchWmiPowerShell, wmiFactFromData, type WmiConfig, type WmiFact } from './wmi';
+import { launchWmiPowerShell, wmiCollect, wmiFactFromData, type WmiConfig, type WmiFact } from './wmi';
 
 export interface WindowsScannerConfig {
   token: string;
@@ -157,11 +157,19 @@ Remove-Item -LiteralPath '${workDir}' -Recurse -Force -ErrorAction SilentlyConti
 `.trim();
 }
 
+export interface WindowsScannerCollectOptions {
+  timeoutMs?: number;
+  callbackBaseUrl?: string;
+  port?: number;
+  launch?: typeof launchWmiPowerShell;
+}
+
 export async function windowsScannerCollect(
   host: string,
   cfg: WmiConfig,
-  options: { timeoutMs?: number; callbackBaseUrl?: string; port?: number } = {},
+  options: WindowsScannerCollectOptions = {},
 ): Promise<WmiFact> {
+  const launch = options.launch ?? launchWmiPowerShell;
   const token = crypto.randomBytes(18).toString('hex');
   const serviceName = `SightlineScanner_${token.slice(0, 12)}`;
   const workDir = `C:\\ProgramData\\Sightline\\Scanner\\${token}`;
@@ -183,7 +191,7 @@ export async function windowsScannerCollect(
   let timer: NodeJS.Timeout | undefined;
   try {
     const bootstrap = renderWindowsScannerBootstrap(config);
-    await launchWmiPowerShell(host, cfg, bootstrap, Math.max(cfg.timeoutMs ?? 30000, 60000));
+    await launch(host, cfg, bootstrap, Math.max(cfg.timeoutMs ?? 30000, 60000));
     const report = await Promise.race<ScannerReport>([
       reportPromise,
       new Promise<ScannerReport>((resolve) => {
@@ -196,10 +204,28 @@ export async function windowsScannerCollect(
     return windowsScannerFactFromData(report.data, host);
   } catch (err) {
     if (timer) clearTimeout(timer);
-    await launchWmiPowerShell(host, cfg, scannerCleanupScript(config), 15000).catch(() => {});
+    await launch(host, cfg, scannerCleanupScript(config), 15000).catch(() => {});
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
     activeDeployments.delete(token);
+  }
+}
+
+export async function collectWindowsWithFallback(
+  host: string,
+  cfg: WmiConfig,
+  options: WindowsScannerCollectOptions & {
+    directCollector?: (host: string, cfg: WmiConfig) => Promise<WmiFact>;
+    onScannerError?: (message: string) => void | Promise<void>;
+  } = {},
+): Promise<{ fact: WmiFact; used: 'scanner' | 'direct' }> {
+  try {
+    return { fact: await windowsScannerCollect(host, cfg, options), used: 'scanner' };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await options.onScannerError?.(message);
+    const directCollector = options.directCollector ?? wmiCollect;
+    return { fact: await directCollector(host, cfg), used: 'direct' };
   }
 }

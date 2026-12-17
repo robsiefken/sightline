@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
-import { renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
+import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -1333,6 +1333,71 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(missingPayload.status, 404);
   const missingResult = await request('POST', '/api/windows-scanner/not-a-token/result', { ok: true, data: {} }, '');
   assert.equal(missingResult.status, 404);
+});
+
+test('Windows scanner deployment handles callbacks, cleans up on failure and falls back to direct WMI', async () => {
+  const scannerData = {
+    hostname: 'WIN-SCANNER-02', manufacturer: 'Dell Inc.', model: 'OptiPlex 7010', serial: 'SCAN5678',
+    os: 'Microsoft Windows 11 Pro', osVersion: '10.0.22631', loggedOnUser: 'CORP\\alice',
+    lastBoot: '2026-12-16T10:00:00Z', cpu: 'Intel Core i7', cores: 8,
+    memoryBytes: 16 * 1024 ** 3, diskBytes: 512 * 1024 ** 3, mac: 'AA:BB:CC:DD:EE:FF',
+  };
+  const successLaunches: string[] = [];
+  const successLaunch: typeof import('../server/collectors/wmi').launchWmiPowerShell = async (_host, _cfg, script) => {
+    successLaunches.push(script);
+    const token = /\$Token = '([^']+)'/.exec(script)?.[1];
+    assert.ok(token);
+    assert.ok(getWindowsScannerPayload(token, 'scanner.ps1'));
+    assert.ok(getWindowsScannerPayload(token, 'service.cs'));
+    const outcome = handleWindowsScannerResult(token, { ok: true, data: scannerData });
+    assert.equal(outcome.status, 200);
+    assert.equal(getWindowsScannerPayload(token, 'scanner.ps1'), null);
+    return { backend: 'impacket', stdout: '', stderr: '' };
+  };
+  const fact = await windowsScannerCollect('10.0.0.42', { username: 'administrator', password: 'secret' }, {
+    callbackBaseUrl: 'http://127.0.0.1:3000', timeoutMs: 1000, launch: successLaunch,
+  });
+  assert.equal(successLaunches.length, 1);
+  assert.match(successLaunches[0], /\$ServiceName = 'SightlineScanner_[0-9a-f]+'/);
+  assert.match(successLaunches[0], /New-Service -Name \$ServiceName/);
+  assert.equal(fact.hostname, 'WIN-SCANNER-02');
+  assert.equal(fact.manufacturer, 'Dell');
+  assert.equal(fact.loggedOnUser, 'CORP\\alice');
+  assert.equal(fact.memoryGb, 16);
+  assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
+
+  const fallbackLaunches: string[] = [];
+  const scannerErrors: string[] = [];
+  const directHosts: string[] = [];
+  const fallbackLaunch: typeof import('../server/collectors/wmi').launchWmiPowerShell = async (_host, _cfg, script) => {
+    fallbackLaunches.push(script);
+    const token = /\$Token = '([^']+)'/.exec(script)?.[1];
+    assert.ok(token);
+    assert.equal(handleWindowsScannerResult(token, { ok: false, error: 'scanner service failed' }).status, 200);
+    return { backend: 'impacket', stdout: '', stderr: '' };
+  };
+  const fallback = await collectWindowsWithFallback('10.0.0.43', { username: 'administrator', password: 'secret' }, {
+    callbackBaseUrl: 'http://127.0.0.1:3000',
+    timeoutMs: 1000,
+    launch: fallbackLaunch,
+    onScannerError: (message) => { scannerErrors.push(message); },
+    directCollector: async (host) => {
+      directHosts.push(host);
+      return { hostname: 'WIN-DIRECT-01', ip: host, type: 'workstation', serial: 'DIRECT-SERIAL', tags: ['wmi-verified'] };
+    },
+  });
+  assert.equal(fallback.used, 'direct');
+  assert.equal(fallback.fact.hostname, 'WIN-DIRECT-01');
+  assert.deepEqual(directHosts, ['10.0.0.43']);
+  assert.deepEqual(scannerErrors, ['scanner service failed']);
+  assert.equal(fallbackLaunches.length, 2);
+  const serviceName = /\$ServiceName = '([^']+)'/.exec(fallbackLaunches[0])?.[1];
+  const workDir = /\$WorkDir = '([^']+)'/.exec(fallbackLaunches[0])?.[1];
+  assert.ok(serviceName);
+  assert.ok(workDir);
+  assert.match(fallbackLaunches[1], new RegExp(`sc\\.exe stop '${serviceName}'`));
+  assert.match(fallbackLaunches[1], new RegExp(`sc\\.exe delete '${serviceName}'`));
+  assert.ok(fallbackLaunches[1].includes(`Remove-Item -LiteralPath '${workDir}'`));
 });
 
 test('later scans keep manual device edits and wait for approval before replacing them', async () => {

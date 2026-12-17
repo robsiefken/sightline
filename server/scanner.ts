@@ -25,8 +25,8 @@ import { collectCloud } from './collectors/cloud';
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { wmiCollect, wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
-import { windowsScannerCollect } from './collectors/windows-scanner';
+import { wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
+import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -253,19 +253,18 @@ async function runLiveScan(scan: Scan): Promise<void> {
         await log(scanId, `Deploying a temporary local scanner service to ${winCandidates.length} Windows host${winCandidates.length === 1 ? '' : 's'} using ${wmiEntry.credential.name}`);
         const wmiResults = await runPool(winCandidates, 3, async (cand) => {
           try {
-            try {
-              const fact = await windowsScannerCollect(cand.ip!, wmiCfg);
-              scannerOk += 1;
-              wmiOk += 1;
-              return { cand, fact, error: null as string | null };
-            } catch (scannerErr) {
-              const msg = scannerErr instanceof Error ? scannerErr.message : String(scannerErr);
-              if (wmiErrShown < 3) { wmiErrShown += 1; await log(scanId, `Local scanner ${cand.ip} failed: ${msg}. Trying direct WMI.`, 'warn'); }
-            }
-            const fact = await wmiCollect(cand.ip!, wmiCfg);
-            directOk += 1;
+            const result = await collectWindowsWithFallback(cand.ip!, wmiCfg, {
+              onScannerError: async (message) => {
+                if (wmiErrShown < 3) {
+                  wmiErrShown += 1;
+                  await log(scanId, `Local scanner ${cand.ip} failed: ${message}. Trying direct WMI.`, 'warn');
+                }
+              },
+            });
+            if (result.used === 'scanner') scannerOk += 1;
+            else directOk += 1;
             wmiOk += 1;
-            return { cand, fact, error: null as string | null };
+            return { cand, fact: result.fact, error: null as string | null };
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             if (wmiErrShown < 3) { wmiErrShown += 1; await log(scanId, `WMI ${cand.ip}: ${msg}`, 'warn'); }

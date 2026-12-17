@@ -313,7 +313,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
   const seenIds: string[] = [];
   for (const fact of candidates.values()) {
     if (!fact.ip) continue;
-    const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId, { isDemo: false });
+    const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId);
     seenIds.push(asset.id);
     if (created) {
       discovered += 1;
@@ -581,7 +581,7 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
     let updated = 0;
     const seenIds: string[] = [];
     for (const fact of result.facts) {
-      const { asset, created } = upsertDiscoveredAsset({ ...fact, tags: Array.from(new Set([...(fact.tags ?? []), account.provider])) }, 'cloud', null, { isDemo: false });
+      const { asset, created } = upsertDiscoveredAsset({ ...fact, tags: Array.from(new Set([...(fact.tags ?? []), account.provider])) }, 'cloud', null);
       seenIds.push(asset.id);
       if (created) {
         discovered += 1;

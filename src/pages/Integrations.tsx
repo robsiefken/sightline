@@ -149,7 +149,7 @@ export function Integrations() {
         <div className="integration-summary__item"><KeyRound size={16} /><span><b>{credentials.length}</b> credential profiles</span></div>
         <div className="integration-summary__item"><Cloud size={16} /><span><b>{clouds.filter((c) => !c.isDemo).length}</b> live cloud account{clouds.filter((c) => !c.isDemo).length === 1 ? '' : 's'}</span></div>
         <div className="integration-summary__item"><Lock size={16} /><span>All secrets encrypted with AES-256-GCM at rest</span></div>
-        {realCount === 0 && <span className="pill pill--amber"><FlaskConical size={12} /> Sample profiles only — add a real profile for live devices</span>}
+        {realCount === 0 && credentials.some((c) => c.isDemo) && <span className="pill pill--amber"><FlaskConical size={12} /> Sample profiles only — add a real profile for live devices</span>}
       </div>
 
       <section>
@@ -268,8 +268,8 @@ export function Integrations() {
                       <h3>{account.name}</h3>
                       <span>{meta.name} <span className="cloud-card__id mono">· {account.accountId.length > 28 ? `${account.accountId.slice(0, 26)}…` : account.accountId}</span></span>
                     </div>
-                    <span className={cx('pill', account.isDemo || account.status === 'sample' ? 'pill--amber' : account.status === 'error' ? 'pill--danger' : account.status === 'syncing' ? 'pill--info' : 'pill--ok')}>
-                      {syncing ? <><Spinner size={11} /> Syncing</> : account.status === 'error' ? <><XCircle size={12} /> Sync error</> : account.isDemo || account.status === 'sample' ? <><FlaskConical size={12} /> Sample</> : <><span className="pulse-dot" /> Connected</>}
+                    <span className={cx('pill', account.isDemo ? 'pill--amber' : account.status === 'error' ? 'pill--danger' : account.status === 'syncing' ? 'pill--info' : 'pill--ok')}>
+                      {syncing ? <><Spinner size={11} /> Syncing</> : account.status === 'error' ? <><XCircle size={12} /> Sync error</> : account.isDemo ? <><FlaskConical size={12} /> Sample</> : <><span className="pulse-dot" /> Connected</>}
                     </span>
                   </div>
 
@@ -285,7 +285,7 @@ export function Integrations() {
                     <div className="cloud-card__error"><TriangleAlert size={14} /><span>{account.lastError}</span></div>
                   )}
                   {account.isDemo && (
-                    <div className="cloud-card__sample"><FlaskConical size={14} /><span>Sample account for the demo workspace. Add a real account to sync live inventory.</span></div>
+                    <div className="cloud-card__sample"><FlaskConical size={14} /><span>Sample account. Add a real account to sync live inventory.</span></div>
                   )}
 
                   <div className="cloud-card__stats">

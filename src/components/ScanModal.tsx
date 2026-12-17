@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FlaskConical, Info, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal, X } from 'lucide-react';
+import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal, X } from 'lucide-react';
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
@@ -44,7 +44,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   useEffect(() => {
     if (!open) return;
     setError(null);
-    apiGet<CredentialsResponse>('/api/credentials').then((res) => setCredentials(res.items)).catch(() => setCredentials([]));
+    apiGet<CredentialsResponse>('/api/credentials').then((res) => setCredentials(res.items.filter((item) => !item.isDemo))).catch(() => setCredentials([]));
   }, [open]);
 
   const hint = useMemo(() => hostCountHint(target), [target]);
@@ -192,18 +192,13 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
                   <Field key={p} label={PROTOCOL_HELP[p].label}>
                     <select className="select" value={selected[p] ?? ''} onChange={(e) => setSelected((prev) => ({ ...prev, [p]: e.target.value }))}>
                       <option value="">{PROTOCOL_HELP[p].none}</option>
-                      {options.map((c) => <option key={c.id} value={c.id}>{c.name}{c.isDemo ? ' (sample)' : ''}</option>)}
+                      {options.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                     </select>
                     {options.length === 0 && <span className="field__hint"><Link to="/integrations" onClick={onClose}>Add a profile in Integrations →</Link></span>}
                   </Field>
                 );
               })}
             </div>
-            {protocols.some((p) => credentials.find((c) => c.id === selected[p])?.isDemo) && (
-              <InlineNotice tone="warn" icon={<Info size={15} />}>
-                Sample profiles use placeholder secrets. They work in demo examples only; add a real credential profile in Integrations for live devices.
-              </InlineNotice>
-            )}
           </div>
         )}
 

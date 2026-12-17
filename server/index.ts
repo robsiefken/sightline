@@ -438,7 +438,7 @@ app.post('/api/credentials', requirePermission('integrations.manage'), (req, res
     summary = domain ? `Domain ${domain} · least privilege` : 'Local account · least privilege';
   }
 
-  const credential = createCredential({ name, protocol, kind: kind as any, hostHint, username, summary, meta, secret, isDemo: false });
+  const credential = createCredential({ name, protocol, kind: kind as any, hostHint, username, summary, meta, secret });
   addActivity('system', 'Credential profile added', `${name} · ${protocol.toUpperCase()} · secrets encrypted at rest`);
   res.status(201).json({ credential });
 });
@@ -491,7 +491,6 @@ app.post('/api/cloud', requirePermission('integrations.manage'), (req, res) => {
       summary: `Read-only IAM key · ${maskSecret(accessKeyId)}`,
       meta: { accessKeyHint: maskSecret(accessKeyId) },
       secret: { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) },
-      status: 'connected', isDemo: false,
     });
     addActivity('cloud', 'Cloud account connected', `${name} · AWS · regions: ${regions.join(', ')}`);
     res.status(201).json({ account });
@@ -508,7 +507,6 @@ app.post('/api/cloud', requirePermission('integrations.manage'), (req, res) => {
       summary: 'Reader role · App registration',
       meta: { tenantId, clientId, subscriptionId },
       secret: { tenantId, clientId, clientSecret, subscriptionId },
-      status: 'connected', isDemo: false,
     });
     addActivity('cloud', 'Cloud account connected', `${name} · Azure subscription ${subscriptionId.slice(0, 8)}…`);
     res.status(201).json({ account });
@@ -530,7 +528,6 @@ app.post('/api/cloud', requirePermission('integrations.manage'), (req, res) => {
     summary: 'Read-only service account · Compute Viewer',
     meta: { projectId, clientEmail: parsed.client_email },
     secret: { serviceAccountJson: JSON.stringify(parsed), projectId },
-    status: 'connected', isDemo: false,
   });
   addActivity('cloud', 'Cloud account connected', `${name} · Google Cloud project ${projectId}`);
   res.status(201).json({ account });
@@ -579,7 +576,7 @@ app.post('/api/schedules', requirePermission('discovery.run'), (req, res) => {
   const cadenceMs = cadence === 'hourly' ? 3600000 : cadence === 'weekly' ? 7 * 86400000 : 86400000;
   const schedule = createSchedule({
     name: str(body.name, 80) || `${target} ${cadence} sweep`, target, profile, mode, protocols, cadence,
-    nextRun: new Date(Date.now() + cadenceMs).toISOString(), isDemo: false,
+    nextRun: new Date(Date.now() + cadenceMs).toISOString(),
   });
   addActivity('system', 'Schedule created', `${schedule.name} · ${cadence} · next run ${new Date(schedule.nextRun!).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}`);
   res.status(201).json({ schedule });

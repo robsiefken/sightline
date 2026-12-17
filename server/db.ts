@@ -819,15 +819,14 @@ export function createCredential(input: {
   summary?: string;
   meta?: Record<string, string>;
   secret: Record<string, string>;
-  isDemo?: boolean;
 }): Credential {
   const id = newId('crd');
   db.prepare(`
-    INSERT INTO credentials (id, name, protocol, kind, host_hint, username, summary, meta, secret_encrypted, is_demo, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO credentials (id, name, protocol, kind, host_hint, username, summary, meta, secret_encrypted, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, input.name, input.protocol, input.kind, input.hostHint ?? null, input.username ?? null, input.summary ?? '',
-    JSON.stringify(input.meta ?? {}), encryptJson(input.secret), input.isDemo ? 1 : 0, nowIso(),
+    JSON.stringify(input.meta ?? {}), encryptJson(input.secret), nowIso(),
   );
   return getCredential(id)!;
 }
@@ -891,18 +890,14 @@ export function createCloudAccount(input: {
   summary?: string;
   meta?: Record<string, string>;
   secret: Record<string, string>;
-  status?: CloudAccount['status'];
-  assetCount?: number;
-  lastSync?: string | null;
-  isDemo?: boolean;
 }): CloudAccount {
   const id = newId('cld');
   db.prepare(`
-    INSERT INTO cloud_accounts (id, provider, name, account_id, regions, summary, meta, credential_encrypted, status, asset_count, last_sync, is_demo, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO cloud_accounts (id, provider, name, account_id, regions, summary, meta, credential_encrypted, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, input.provider, input.name, input.accountId, JSON.stringify(input.regions), input.summary ?? '', JSON.stringify(input.meta ?? {}),
-    encryptJson(input.secret), input.status ?? 'connected', input.assetCount ?? 0, input.lastSync ?? null, input.isDemo ? 1 : 0, nowIso(),
+    encryptJson(input.secret), nowIso(),
   );
   return getCloudAccount(id)!;
 }
@@ -961,13 +956,12 @@ export function createSchedule(input: {
   protocols: Protocol[];
   cadence: Schedule['cadence'];
   nextRun: string;
-  isDemo?: boolean;
 }): Schedule {
   const id = newId('sch');
   db.prepare(`
-    INSERT INTO schedules (id, name, target, profile, mode, protocols, cadence, next_run, enabled, is_demo, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-  `).run(id, input.name, input.target, input.profile, input.mode, JSON.stringify(input.protocols), input.cadence, input.nextRun, input.isDemo ? 1 : 0, nowIso());
+    INSERT INTO schedules (id, name, target, profile, mode, protocols, cadence, next_run, enabled, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+  `).run(id, input.name, input.target, input.profile, input.mode, JSON.stringify(input.protocols), input.cadence, input.nextRun, nowIso());
   const row = db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Row;
   return rowToSchedule(row);
 }
@@ -1040,7 +1034,6 @@ export function getOverviewData(): OverviewData {
   const creds = listCredentials();
   const clouds = listCloudAccounts();
   const cloudReady = clouds.some((c) => !c.isDemo);
-  const cloudSample = clouds.some((c) => c.isDemo);
   const wmiTransport = wmiDependency();
   const wmiProfiles = creds.some((c) => c.protocol === 'wmi' && !c.isDemo);
   const protocolHealth: OverviewData['protocolHealth'] = [
@@ -1076,7 +1069,7 @@ export function getOverviewData(): OverviewData {
       label: 'Cloud APIs',
       assets: assets.filter((a) => a.sources.includes('cloud')).length,
       status: cloudReady ? 'operational' : 'needs_setup',
-      detail: cloudReady ? 'Read-only accounts connected' : cloudSample ? 'Sample accounts shown — connect a real account' : 'Connect AWS, Azure or GCP',
+      detail: cloudReady ? 'Read-only accounts connected' : 'Connect AWS, Azure or GCP',
     },
   ];
 

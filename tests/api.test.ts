@@ -1088,6 +1088,44 @@ test('administrators can view and end active sessions for any user', async () =>
   assert.equal((await api('GET', '/api/auth/status')).json.authenticated, true);
 });
 
+test('active sessions show the correct OS and device type for phones and tablets', async () => {
+  const created = await api('POST', '/api/users', {
+    username: 'mobile-sessions@example.com', displayName: 'Mobile Sessions', roleId: 'role_viewer', password: 'Mobile-Sessions-Password-1!',
+  });
+  assert.equal(created.status, 201);
+  const userId = created.json.user.id;
+  const agents = [
+    {
+      ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+      expected: 'Safari 17|iOS|Mobile',
+    },
+    {
+      ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+      expected: 'Chrome 131|Android|Mobile',
+    },
+    {
+      ua: 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+      expected: 'Safari 17|iOS|Tablet',
+    },
+    {
+      ua: 'Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      expected: 'Chrome 131|Android|Tablet',
+    },
+  ];
+  for (const agent of agents) {
+    await loginCookie('mobile-sessions@example.com', 'Mobile-Sessions-Password-1!', { 'User-Agent': agent.ua });
+  }
+
+  const list = await api('GET', `/api/users/${userId}/sessions`);
+  assert.equal(list.status, 200);
+  assert.equal(list.json.items.length, agents.length);
+  assert.deepEqual(
+    new Set(list.json.items.map((session: any) => `${session.browser}|${session.os}|${session.deviceType}`)),
+    new Set(agents.map((agent) => agent.expected)),
+  );
+  assert.equal((await api('DELETE', `/api/users/${userId}`)).status, 200);
+});
+
 test('signed-in users can change their own password without users.manage', async () => {
   const created = await api('POST', '/api/users', {
     username: 'selfpass1@example.com', displayName: 'Self Password', roleId: 'role_viewer', password: 'Self-Start-Password-1!',

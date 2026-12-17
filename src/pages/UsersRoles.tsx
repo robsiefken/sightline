@@ -1,0 +1,412 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Pencil, Plus, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import type { Permission, Role, User } from '../../shared/auth';
+import { PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../../shared/auth';
+import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
+import { useAppActions } from '../lib/app-context';
+import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
+
+const PERMISSION_LABEL: Record<string, string> = Object.fromEntries(PERMISSIONS.map((permission) => [permission.key, permission.label]));
+
+function initials(name: string, fallback: string): string {
+  return (name.trim().charAt(0) || fallback.charAt(0) || 'U').toUpperCase();
+}
+
+export function UsersRoles() {
+  const { toast, user: currentUser } = useAppActions();
+  const [users, setUsers] = useState<User[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [userModal, setUserModal] = useState<{ open: boolean; existing?: User; key: number }>({ open: false, key: 0 });
+  const [roleModal, setRoleModal] = useState<{ open: boolean; existing?: Role; key: number }>({ open: false, key: 0 });
+  const [deletingUser, setDeletingUser] = useState<string | null>(null);
+  const [deletingRole, setDeletingRole] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    Promise.all([apiGet<{ items: User[] }>('/api/users'), apiGet<{ items: Role[] }>('/api/roles')])
+      .then(([userRes, roleRes]) => {
+        setUsers(userRes.items);
+        setRoles(roleRes.items);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : 'Could not load users and roles.'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function removeUser(target: User) {
+    if (!window.confirm(`Delete user "${target.displayName}"? Their sessions end immediately.`)) return;
+    setDeletingUser(target.id);
+    try {
+      await apiDelete(`/api/users/${target.id}`);
+      toast('User deleted.', 'success');
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not delete the user.', 'error');
+    } finally {
+      setDeletingUser(null);
+    }
+  }
+
+  async function removeRole(role: Role) {
+    if (!window.confirm(`Delete role "${role.name}"? This cannot be undone.`)) return;
+    setDeletingRole(role.id);
+    try {
+      await apiDelete(`/api/roles/${role.id}`);
+      toast('Role deleted.', 'success');
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not delete the role.', 'error');
+    } finally {
+      setDeletingRole(null);
+    }
+  }
+
+  if (loading && !users.length && !roles.length) return <PageSkeleton rows={4} />;
+
+  const activeUsers = users.filter((user) => user.enabled).length;
+
+  return (
+    <div className="page-stack users-page">
+      <div className="page-head">
+        <div>
+          <div className="eyebrow">Access <span className="eyebrow__sep">/</span> Users, roles &amp; permissions</div>
+          <h1>Users &amp; roles</h1>
+          <p className="page-sub">Create sign-in accounts for your team. Assign a role to each user. Each role grants a set of permissions that the server checks on every request.</p>
+        </div>
+        <div className="page-head__actions">
+          <button type="button" className="btn btn--secondary" onClick={() => setRoleModal((prev) => ({ open: true, key: prev.key + 1 }))}><Shield size={15} /> New role</button>
+          <button type="button" className="btn btn--primary" onClick={() => setUserModal((prev) => ({ open: true, key: prev.key + 1 }))}><UserPlus size={16} /> New user</button>
+        </div>
+      </div>
+
+      {error && <InlineNotice tone="error">{error} <button className="link-btn" onClick={load}>Try again</button></InlineNotice>}
+
+      <div className="access-summary">
+        <div className="integration-summary__item"><Users size={16} /><span><b>{pluralize(users.length, 'user')}</b> · {activeUsers} active</span></div>
+        <div className="integration-summary__item"><Shield size={16} /><span><b>{pluralize(roles.length, 'role')}</b> · {roles.filter((role) => !role.isBuiltIn).length} custom</span></div>
+        <div className="integration-summary__item"><ShieldCheck size={16} /><span><b>{PERMISSIONS.length}</b> permissions available</span></div>
+      </div>
+
+      <section>
+        <div className="section-head">
+          <div>
+            <h2 className="section-title">Users</h2>
+            <p className="page-sub">Each user signs in with a username and password and gets the permissions of their role.</p>
+          </div>
+        </div>
+        <div className="card table-card">
+          {users.length === 0 ? (
+            <EmptyState
+              icon={<Users size={28} />}
+              title="No users yet"
+              description="Create a user account and assign a role."
+              action={<button type="button" className="btn btn--primary" onClick={() => setUserModal((prev) => ({ open: true, key: prev.key + 1 }))}><UserPlus size={15} /> New user</button>}
+            />
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table users-table">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Last sign-in</th>
+                    <th>Created</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((account) => {
+                    const isSelf = account.id === currentUser.id;
+                    return (
+                      <tr key={account.id}>
+                        <td>
+                          <div className="user-cell">
+                            <span className="user-avatar">{initials(account.displayName, account.username)}</span>
+                            <span className="user-cell__text">
+                              <strong>{account.displayName} {isSelf && <span className="pill pill--info user-you">You</span>}</strong>
+                              <small className="mono">@{account.username}</small>
+                            </span>
+                          </div>
+                        </td>
+                        <td><span className="role-chip">{account.roleName}</span></td>
+                        <td><span className={cx('pill', account.enabled ? 'pill--ok' : 'pill--neutral')}>{account.enabled ? 'Active' : 'Disabled'}</span></td>
+                        <td><span className="time-cell" title={account.lastLoginAt ? formatDateTime(account.lastLoginAt) : undefined}>{account.lastLoginAt ? timeAgo(account.lastLoginAt) : 'Never'}</span></td>
+                        <td><span className="time-cell">{formatDate(account.createdAt)}</span></td>
+                        <td>
+                          <div className="row-actions">
+                            <button type="button" className="icon-btn icon-btn--sm" onClick={() => setUserModal((prev) => ({ open: true, existing: account, key: prev.key + 1 }))} aria-label={`Edit ${account.displayName}`} title="Edit user"><Pencil size={14} /></button>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn--sm"
+                              onClick={() => removeUser(account)}
+                              disabled={isSelf || deletingUser === account.id}
+                              title={isSelf ? 'You cannot delete your own account.' : 'Delete user'}
+                              aria-label={`Delete ${account.displayName}`}
+                            >
+                              {deletingUser === account.id ? <Spinner size={13} /> : <Trash2 size={14} />}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section>
+        <div className="section-head">
+          <div>
+            <h2 className="section-title">Roles &amp; permissions</h2>
+            <p className="page-sub">Built-in roles cover common duties. Create custom roles to grant only the permissions a user needs.</p>
+          </div>
+          <button type="button" className="btn btn--secondary" onClick={() => setRoleModal((prev) => ({ open: true, key: prev.key + 1 }))}><Plus size={15} /> New role</button>
+        </div>
+        <div className="role-grid">
+          {roles.map((role) => (
+            <article className="card role-card" key={role.id}>
+              <div className="role-card__head">
+                <span className="role-card__icon"><Shield size={18} /></span>
+                <div className="role-card__title">
+                  <h3>{role.name}</h3>
+                  <span>{role.isBuiltIn ? 'Built-in role' : `${pluralize(role.userCount, 'user')} assigned`}</span>
+                </div>
+                <span className={cx('pill', role.isBuiltIn ? 'pill--neutral' : 'pill--info')}>{role.isBuiltIn ? 'Built-in' : 'Custom'}</span>
+              </div>
+              <p className="role-card__desc">{role.description || 'No description.'}</p>
+              <div className="role-card__perms">
+                {role.permissions.map((permission) => (
+                  <span className="perm-chip" key={permission}><Check size={11} /> {PERMISSION_LABEL[permission] ?? permission}</span>
+                ))}
+              </div>
+              <div className="role-card__foot">
+                <span className="role-card__note">{role.isBuiltIn ? 'Permissions are fixed.' : role.userCount > 0 ? 'Assigned to users.' : 'Not assigned yet.'}</span>
+                {!role.isBuiltIn && (
+                  <div className="role-card__actions">
+                    <button type="button" className="btn btn--ghost btn--xs" onClick={() => setRoleModal((prev) => ({ open: true, existing: role, key: prev.key + 1 }))}><Pencil size={12} /> Edit</button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--xs btn--danger-text"
+                      onClick={() => removeRole(role)}
+                      disabled={deletingRole === role.id || role.userCount > 0}
+                      title={role.userCount > 0 ? 'Move users to another role first.' : 'Delete role'}
+                    >
+                      {deletingRole === role.id ? <Spinner size={12} /> : <Trash2 size={12} />} Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      {userModal.open && (
+        <UserModal
+          key={userModal.key}
+          existing={userModal.existing}
+          roles={roles}
+          isSelf={userModal.existing?.id === currentUser.id}
+          onClose={() => setUserModal((prev) => ({ ...prev, open: false }))}
+          onSaved={(saved) => {
+            setUserModal((prev) => ({ ...prev, open: false }));
+            toast(userModal.existing ? 'User updated.' : 'User created.', 'success');
+            if (saved.id === currentUser.id) {
+              // Pick up a new display name or role in the sidebar after a self edit.
+              window.dispatchEvent(new Event('sightline:refresh-auth'));
+            }
+            load();
+          }}
+        />
+      )}
+      {roleModal.open && (
+        <RoleModal
+          key={roleModal.key}
+          existing={roleModal.existing}
+          onClose={() => setRoleModal((prev) => ({ ...prev, open: false }))}
+          onSaved={() => {
+            setRoleModal((prev) => ({ ...prev, open: false }));
+            toast(roleModal.existing ? 'Role updated.' : 'Role created.', 'success');
+            load();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
+  existing?: User;
+  roles: Role[];
+  isSelf: boolean;
+  onClose: () => void;
+  onSaved: (user: User) => void;
+}) {
+  const [displayName, setDisplayName] = useState(existing?.displayName ?? '');
+  const [username, setUsername] = useState(existing?.username ?? '');
+  const defaultRole = existing?.roleId ?? roles.find((role) => role.id === ROLE_IDS.viewer)?.id ?? roles[0]?.id ?? '';
+  const [roleId, setRoleId] = useState(defaultRole);
+  const [password, setPassword] = useState('');
+  const [enabled, setEnabled] = useState(existing?.enabled ?? true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!displayName.trim()) { setError('Display name is required.'); return; }
+    if (!existing && !username.trim()) { setError('Username is required.'); return; }
+    if (!roleId) { setError('Choose a role.'); return; }
+    if (!existing && !isStrongPassword(password)) { setError(passwordError()); return; }
+    if (existing && password && !isStrongPassword(password)) { setError(passwordError('New password')); return; }
+    setSaving(true);
+    try {
+      if (existing) {
+        const res = await apiPatch<{ user: User }>(`/api/users/${existing.id}`, {
+          displayName: displayName.trim(),
+          ...(isSelf ? {} : { roleId, enabled }),
+          ...(password ? { password } : {}),
+        });
+        onSaved(res.user);
+      } else {
+        const res = await apiPost<{ user: User }>('/api/users', {
+          username: username.trim(),
+          displayName: displayName.trim(),
+          roleId,
+          password,
+          enabled,
+        });
+        onSaved(res.user);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the user.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!saving) onClose(); }}
+      title={existing ? 'Edit user' : 'Create user'}
+      subtitle={existing ? 'Update this account, role or password.' : 'The user signs in with this username and password.'}
+      icon={<UserPlus size={20} />}
+      size="md"
+    >
+      <form onSubmit={submit} className="scan-form">
+        <div className="form-grid form-grid--2">
+          <Field label="Display name" required>
+            <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Alex Morgan" maxLength={80} autoFocus />
+          </Field>
+          <Field label="Username" required hint={existing ? 'Username cannot be changed.' : 'Used to sign in. Letters, numbers, dots, dashes or underscores.'}>
+            <input className="input mono" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="alex.morgan" maxLength={40} disabled={!!existing} autoComplete="off" spellCheck={false} />
+          </Field>
+        </div>
+        <div className="form-grid form-grid--2">
+          <Field label="Role" required hint={isSelf ? 'You cannot change your own role.' : 'The role grants permissions to this user.'}>
+            <select className="select" value={roleId} onChange={(e) => setRoleId(e.target.value)} disabled={isSelf}>
+              {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+            </select>
+          </Field>
+          <Field label={existing ? 'New password (optional)' : 'Password'} required={!existing} hint={existing ? `Leave empty to keep the current password. A new password signs the user out everywhere. ${PASSWORD_HINT}` : PASSWORD_HINT}>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={existing ? 'Leave empty to keep it' : 'At least 8 characters'} autoComplete="new-password" />
+          </Field>
+        </div>
+        <label className={cx('check-row', isSelf && 'check-row--muted')} title={isSelf ? 'You cannot disable your own account.' : undefined}>
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} disabled={isSelf} />
+          <span><strong>Account is active</strong><small>{isSelf ? 'You cannot disable your own account.' : 'Disabled users cannot sign in. Their sessions end immediately.'}</small></span>
+        </label>
+        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
+        <div className="scan-form__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Saving…</> : existing ? 'Save user' : 'Create user'}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(existing?.name ?? '');
+  const [description, setDescription] = useState(existing?.description ?? '');
+  const [selected, setSelected] = useState<Permission[]>(existing?.permissions ?? ['inventory.view']);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  function toggle(permission: Permission) {
+    setSelected((prev) => {
+      if (prev.includes(permission)) return prev.filter((item) => item !== permission);
+      const next = new Set([...prev, permission]);
+      return PERMISSIONS.map((item) => item.key).filter((key) => next.has(key));
+    });
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (name.trim().length < 2) { setError('Role name must be at least 2 characters.'); return; }
+    if (!selected.length) { setError('Select at least one permission.'); return; }
+    setSaving(true);
+    try {
+      const body = { name: name.trim(), description: description.trim(), permissions: selected };
+      if (existing) await apiPatch(`/api/roles/${existing.id}`, body);
+      else await apiPost('/api/roles', body);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the role.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!saving) onClose(); }}
+      title={existing ? 'Edit role' : 'Create role'}
+      subtitle="Choose the actions this role can perform in Sightline."
+      icon={<ShieldCheck size={20} />}
+      size="lg"
+    >
+      <form onSubmit={submit} className="scan-form">
+        <div className="form-grid form-grid--2">
+          <Field label="Role name" required>
+            <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. NOC operator" maxLength={60} autoFocus />
+          </Field>
+          <Field label="Description" hint="Shown on the role card.">
+            <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What this role is for" maxLength={240} />
+          </Field>
+        </div>
+        <div className="field">
+          <span className="field__label">Permissions <span className="field__req">*</span></span>
+          <div className="perm-grid">
+            {PERMISSIONS.map((permission) => {
+              const active = selected.includes(permission.key);
+              return (
+                <label className={cx('perm-option', active && 'perm-option--active')} key={permission.key}>
+                  <input type="checkbox" checked={active} onChange={() => toggle(permission.key)} />
+                  <span><strong>{permission.label}</strong><small>{permission.description}</small></span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
+        <div className="scan-form__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Saving…</> : existing ? 'Save role' : 'Create role'}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

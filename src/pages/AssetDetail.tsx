@@ -52,7 +52,7 @@ const SOURCE_DESCRIPTION: Record<Exclude<DiscoverySource, 'manual'>, string> = {
 
 export function AssetDetail() {
   const { id } = useParams<{ id: string }>();
-  const { openScan, toast, bumpRefresh, refreshTick } = useAppActions();
+  const { openScan, toast, bumpRefresh, refreshTick, can } = useAppActions();
   const [data, setData] = useState<AssetDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -195,12 +195,12 @@ export function AssetDetail() {
           </div>
         </div>
         <div className="asset-hero__actions">
-          {!asset.cloudProvider && asset.ip && (
+          {can('discovery.run') && !asset.cloudProvider && asset.ip && (
             <button type="button" className="btn btn--lime" onClick={() => openScan({ target: asset.ip ?? undefined, profile: 'deep', mode: 'live', name: `${asset.hostname} — targeted scan` })}>
               <Radar size={16} /> Scan this asset
             </button>
           )}
-          {asset.cloudProvider && (
+          {asset.cloudProvider && can('integrations.manage') && (
             <Link to="/integrations" className="btn btn--lime"><RefreshCw size={15} /> Sync cloud account</Link>
           )}
           <Link to={`/assets?search=${encodeURIComponent(asset.hostname)}`} className="btn btn--dark-ghost">Find similar</Link>
@@ -290,15 +290,17 @@ export function AssetDetail() {
                       <SeverityBadge severity={finding.severity} />
                       <h3>{finding.title}</h3>
                       <span className="finding-card__age" title={formatDateTime(finding.detectedAt)}>Detected {timeAgo(finding.detectedAt)}</span>
-                      <button
-                        type="button"
-                        className={cx('btn btn--sm', finding.status === 'open' ? 'btn--secondary' : 'btn--ghost')}
-                        disabled={busyFinding === finding.id}
-                        onClick={() => toggleFinding(finding)}
-                      >
-                        {busyFinding === finding.id ? <Spinner size={13} /> : finding.status === 'open' ? <Check size={14} /> : <RefreshCw size={13} />}
-                        {finding.status === 'open' ? 'Mark resolved' : 'Reopen'}
-                      </button>
+                      {can('findings.manage') && (
+                        <button
+                          type="button"
+                          className={cx('btn btn--sm', finding.status === 'open' ? 'btn--secondary' : 'btn--ghost')}
+                          disabled={busyFinding === finding.id}
+                          onClick={() => toggleFinding(finding)}
+                        >
+                          {busyFinding === finding.id ? <Spinner size={13} /> : finding.status === 'open' ? <Check size={14} /> : <RefreshCw size={13} />}
+                          {finding.status === 'open' ? 'Mark resolved' : 'Reopen'}
+                        </button>
+                      )}
                     </div>
                     <p className="finding-card__desc">{finding.description}</p>
                     <div className="finding-card__fix">
@@ -325,7 +327,16 @@ export function AssetDetail() {
               </div>
               {dirty && <span className="unsaved-dot" title="Unsaved changes" />}
             </div>
-            {form && (
+            {!can('inventory.manage') ? (
+              <div className="record-facts ownership-readonly">
+                <div><span>Business criticality</span><strong>{asset.criticality.charAt(0).toUpperCase() + asset.criticality.slice(1)}</strong></div>
+                <div><span>Owner</span><strong>{asset.owner ?? '—'}</strong></div>
+                <div><span>Department</span><strong>{asset.department ?? '—'}</strong></div>
+                <div><span>Location</span><strong>{asset.location ?? '—'}</strong></div>
+                <div><span>Tags</span><strong>{asset.tags.length ? asset.tags.join(', ') : '—'}</strong></div>
+                <div><span>Notes</span><strong>{asset.notes || '—'}</strong></div>
+              </div>
+            ) : form && (
               <form className="edit-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
                 <label className="field">
                   <span className="field__label">Business criticality</span>
@@ -392,7 +403,7 @@ export function AssetDetail() {
               {asset.sources.map((s) => (
                 <div className="source-row" key={s}>
                   <span className={cx('source-row__icon', `source-row__icon--${s}`)}><SourceIcon source={s} size={15} /></span>
-                  <div><strong>{s === 'network' ? 'Network probe' : s.toUpperCase()}</strong><small>{s === 'manual' ? 'Imported or seeded record' : SOURCE_DESCRIPTION[s]}</small></div>
+                  <div><strong>{s === 'network' ? 'Network probe' : s.toUpperCase()}</strong><small>{s === 'manual' ? 'Imported or manual record' : SOURCE_DESCRIPTION[s]}</small></div>
                 </div>
               ))}
             </div>

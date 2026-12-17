@@ -13,7 +13,7 @@ try {
   Set-Location $Root
 
   if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
-    throw 'npm.cmd was not found on PATH. Install Node.js 24 or newer.'
+    throw 'npm.cmd was not found on PATH. Install Node.js 24 or newer from https://nodejs.org/en/download.'
   }
   if (-not (Test-Path (Join-Path $Root 'dist\index.html'))) {
     throw 'The UI build is missing. Run npm install and npm run build first.'
@@ -34,24 +34,35 @@ try {
   $env:SIGHTLINE_DATA_DIR = $OldDataDir
 
   $baseUrl = "http://127.0.0.1:$port"
-  $health = $null
+  $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+  $ready = $null
   for ($attempt = 0; $attempt -lt 60; $attempt++) {
     if ($Proc.HasExited) {
       throw "npm start exited with code $($Proc.ExitCode)."
     }
     try {
-      $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -TimeoutSec 2
+      $ready = Invoke-RestMethod -Uri "$baseUrl/api/auth/status" -TimeoutSec 2
       break
     } catch {
       Start-Sleep -Milliseconds 500
     }
   }
-  if (-not $health) {
-    throw 'npm start did not answer /api/health within 30 seconds.'
+  if (-not $ready) {
+    throw 'npm start did not answer /api/auth/status within 30 seconds.'
   }
-  Write-Host 'OK: npm start is serving /api/health.'
+  if (-not $ready.needsSetup) {
+    throw 'Expected a new database to need first-run setup.'
+  }
+  $setupBody = @{
+    username = 'smoke-admin'
+    displayName = 'Smoke Test Admin'
+    password = 'SmokeTestPass123!'
+  } | ConvertTo-Json
+  $null = Invoke-RestMethod -Uri "$baseUrl/api/auth/setup" -Method Post -ContentType 'application/json' -Body $setupBody -WebSession $session -TimeoutSec 5
+  $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -WebSession $session -TimeoutSec 5
+  Write-Host 'OK: npm start is serving, first-run setup works and /api/health requires sign-in.'
 
-  $creds = Invoke-RestMethod -Uri "$baseUrl/api/credentials" -TimeoutSec 5
+  $creds = Invoke-RestMethod -Uri "$baseUrl/api/credentials" -WebSession $session -TimeoutSec 5
   $wmi = $creds.runtime.wmi
   if ($wmi.backend -ne 'windows') {
     throw "WMI transport check failed: backend is '$($wmi.backend)'. $($wmi.note)"

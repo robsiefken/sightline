@@ -1,0 +1,477 @@
+import crypto from 'node:crypto';
+import type { NextFunction, Request, Response } from 'express';
+import type { AuthStatus, AuthUser, Permission, Role, User } from '../shared/auth';
+import { ALL_PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../shared/auth';
+import { db, nowIso } from './db';
+import { newId } from './crypto';
+
+declare global {
+  namespace Express {
+    interface Request {
+      authUser?: AuthUser;
+      authTokenHash?: string;
+    }
+  }
+}
+
+const SESSION_COOKIE = 'sightline_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,39}$/;
+
+type Row = Record<string, any>;
+
+export class AuthError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// ── Input checks ─────────────────────────────────────────────
+
+export function normalizeUsername(value: unknown): string {
+  const username = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!USERNAME_RE.test(username)) {
+    throw new AuthError(400, 'Username must be 2 to 40 characters and use letters, numbers, dots, dashes or underscores.');
+  }
+  return username;
+}
+
+export function normalizeDisplayName(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim().slice(0, 80) : '';
+  if (!name) throw new AuthError(400, 'Display name is required.');
+  return name;
+}
+
+export function normalizePassword(value: unknown, label = 'Password'): string {
+  if (!isStrongPassword(value)) throw new AuthError(400, passwordError(label));
+  if (value.length > 200) throw new AuthError(400, `${label} must be 200 characters or fewer.`);
+  return value;
+}
+
+function normalizeRoleName(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, 60) : '';
+  if (name.length < 2) throw new AuthError(400, 'Role name must be at least 2 characters.');
+  return name;
+}
+
+function normalizePermissions(value: unknown): Permission[] {
+  if (!Array.isArray(value)) throw new AuthError(400, 'Permissions must be a list.');
+  if (value.some((p) => typeof p !== 'string' || !ALL_PERMISSIONS.includes(p as Permission))) {
+    throw new AuthError(400, 'One or more permissions are not valid.');
+  }
+  const selected = new Set(value as Permission[]);
+  const permissions = ALL_PERMISSIONS.filter((p) => selected.has(p));
+  if (!permissions.length) throw new AuthError(400, 'Select at least one permission.');
+  return permissions;
+}
+
+function parsePermissions(value: unknown): Permission[] {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value); } catch { return []; }
+  }
+  if (!Array.isArray(parsed)) return [];
+  return ALL_PERMISSIONS.filter((p) => parsed.includes(p));
+}
+
+// ── Passwords and sessions ───────────────────────────────────
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, 64);
+  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const [scheme, saltHex, hashHex] = stored.split('$');
+  if (scheme !== 'scrypt' || !saltHex || !hashHex) return false;
+  try {
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+const DUMMY_PASSWORD_HASH = hashPassword('sightline-invalid-password');
+
+function tokenHash(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function readCookie(header: string | undefined, name: string): string | null {
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() !== name) continue;
+    const raw = part.slice(index + 1).trim();
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  }
+  return null;
+}
+
+function authUserFromToken(token: string | null): AuthUser | null {
+  if (!token) return null;
+  const hash = tokenHash(token);
+  const row = db.prepare(`
+    SELECT s.expires_at, u.id, u.username, u.display_name, u.role_id, u.enabled,
+           r.name AS role_name, r.permissions AS role_permissions
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    JOIN roles r ON r.id = u.role_id
+    WHERE s.token_hash = ?
+  `).get(hash) as Row | undefined;
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() <= Date.now() || !row.enabled) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+    return null;
+  }
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    roleId: row.role_id,
+    roleName: row.role_name,
+    permissions: parsePermissions(row.role_permissions),
+  };
+}
+
+function authenticateRequest(req: Request): AuthUser | null {
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  const user = authUserFromToken(token);
+  req.authUser = user ?? undefined;
+  req.authTokenHash = token && user ? tokenHash(token) : undefined;
+  return user;
+}
+
+function issueSession(res: Response, userId: string): void {
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso());
+  const token = crypto.randomBytes(32).toString('base64url');
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(tokenHash(token), userId, expiresAt, now);
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_TTL_MS,
+  });
+}
+
+function clearSession(req: Request, res: Response): void {
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
+  res.clearCookie(SESSION_COOKIE, { path: '/' });
+}
+
+function revokeUserSessions(userId: string): void {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+}
+
+export function getAuthStatus(req: Request): AuthStatus {
+  if (countUsers() === 0) return { needsSetup: true, authenticated: false };
+  const user = authenticateRequest(req);
+  return user ? { needsSetup: false, authenticated: true, user } : { needsSetup: false, authenticated: false };
+}
+
+// ── Roles ────────────────────────────────────────────────────
+
+function rowToRole(row: Row): Role {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? '',
+    permissions: parsePermissions(row.permissions),
+    isBuiltIn: !!row.is_builtin,
+    userCount: Number(row.user_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const ROLE_SELECT = `
+  SELECT r.*, (SELECT COUNT(*) FROM users u WHERE u.role_id = r.id) AS user_count
+  FROM roles r
+`;
+
+export function listRoles(): Role[] {
+  const rows = db.prepare(`${ROLE_SELECT} ORDER BY r.is_builtin DESC, r.created_at ASC, r.name COLLATE NOCASE ASC`).all() as Row[];
+  return rows.map(rowToRole);
+}
+
+export function getRole(id: string): Role | null {
+  const row = db.prepare(`${ROLE_SELECT} WHERE r.id = ?`).get(id) as Row | undefined;
+  return row ? rowToRole(row) : null;
+}
+
+function assertRoleNameAvailable(name: string, excludeId?: string): void {
+  const row = excludeId
+    ? db.prepare('SELECT id FROM roles WHERE name = ? COLLATE NOCASE AND id != ?').get(name, excludeId)
+    : db.prepare('SELECT id FROM roles WHERE name = ? COLLATE NOCASE').get(name);
+  if (row) throw new AuthError(409, 'A role with this name already exists.');
+}
+
+function countActiveManagers(exclude: { userId?: string; roleId?: string } = {}): number {
+  const rows = db.prepare(`
+    SELECT u.id, u.role_id, r.permissions
+    FROM users u JOIN roles r ON r.id = u.role_id
+    WHERE u.enabled = 1
+  `).all() as Row[];
+  return rows.filter((row) => {
+    if (exclude.userId && row.id === exclude.userId) return false;
+    if (exclude.roleId && row.role_id === exclude.roleId) return false;
+    return parsePermissions(row.permissions).includes('users.manage');
+  }).length;
+}
+
+export function createRole(input: { name: unknown; description?: unknown; permissions: unknown }): Role {
+  const name = normalizeRoleName(input.name);
+  const description = typeof input.description === 'string' ? input.description.trim().slice(0, 240) : '';
+  const permissions = normalizePermissions(input.permissions);
+  assertRoleNameAvailable(name);
+  const id = newId('rol');
+  const now = nowIso();
+  db.prepare(`
+    INSERT INTO roles (id, name, description, permissions, is_builtin, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 0, ?, ?)
+  `).run(id, name, description, JSON.stringify(permissions), now, now);
+  return getRole(id)!;
+}
+
+export function updateRole(id: string, input: { name?: unknown; description?: unknown; permissions?: unknown }): Role {
+  const existing = getRole(id);
+  if (!existing) throw new AuthError(404, 'Role not found.');
+  if (existing.isBuiltIn) throw new AuthError(400, 'Built-in roles cannot be changed.');
+  const name = input.name !== undefined ? normalizeRoleName(input.name) : existing.name;
+  const description = input.description !== undefined
+    ? (typeof input.description === 'string' ? input.description.trim().slice(0, 240) : '')
+    : existing.description;
+  const permissions = input.permissions !== undefined ? normalizePermissions(input.permissions) : existing.permissions;
+  if (name.toLowerCase() !== existing.name.toLowerCase()) assertRoleNameAvailable(name, id);
+
+  const activeUsers = Number((db.prepare('SELECT COUNT(*) AS c FROM users WHERE role_id = ? AND enabled = 1').get(id) as Row).c);
+  if (existing.permissions.includes('users.manage') && !permissions.includes('users.manage') && activeUsers > 0 && countActiveManagers({ roleId: id }) < 1) {
+    throw new AuthError(400, 'Sightline must keep at least one active user who can manage users and roles.');
+  }
+
+  db.prepare('UPDATE roles SET name = ?, description = ?, permissions = ?, updated_at = ? WHERE id = ?').run(
+    name, description, JSON.stringify(permissions), nowIso(), id,
+  );
+  return getRole(id)!;
+}
+
+export function deleteRole(id: string): void {
+  const existing = getRole(id);
+  if (!existing) throw new AuthError(404, 'Role not found.');
+  if (existing.isBuiltIn) throw new AuthError(400, 'Built-in roles cannot be deleted.');
+  if (existing.userCount > 0) throw new AuthError(400, 'Move users to another role before deleting this role.');
+  db.prepare('DELETE FROM roles WHERE id = ?').run(id);
+}
+
+// ── Users ────────────────────────────────────────────────────
+
+function rowToUser(row: Row): User {
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    roleId: row.role_id,
+    roleName: row.role_name,
+    enabled: !!row.enabled,
+    lastLoginAt: row.last_login_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const USER_SELECT = `
+  SELECT u.id, u.username, u.display_name, u.role_id, u.enabled, u.last_login_at, u.created_at, u.updated_at,
+         r.name AS role_name
+  FROM users u JOIN roles r ON r.id = u.role_id
+`;
+
+export function countUsers(): number {
+  return Number((db.prepare('SELECT COUNT(*) AS c FROM users').get() as Row).c);
+}
+
+export function listUsers(): User[] {
+  const rows = db.prepare(`${USER_SELECT} ORDER BY u.created_at ASC, u.username COLLATE NOCASE ASC`).all() as Row[];
+  return rows.map(rowToUser);
+}
+
+export function getUser(id: string): User | null {
+  const row = db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id) as Row | undefined;
+  return row ? rowToUser(row) : null;
+}
+
+export function toAuthUser(user: User): AuthUser {
+  const role = getRole(user.roleId);
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    roleId: user.roleId,
+    roleName: user.roleName,
+    permissions: role?.permissions ?? [],
+  };
+}
+
+export function createUser(input: { username: unknown; displayName: unknown; roleId: unknown; password: unknown; enabled?: unknown }): User {
+  const username = normalizeUsername(input.username);
+  const displayName = normalizeDisplayName(input.displayName);
+  const password = normalizePassword(input.password);
+  const roleId = typeof input.roleId === 'string' ? input.roleId.trim() : '';
+  if (!roleId || !getRole(roleId)) throw new AuthError(400, 'Choose a valid role.');
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new AuthError(400, 'enabled must be true or false.');
+  const enabled = input.enabled === undefined ? true : input.enabled;
+  if (db.prepare('SELECT id FROM users WHERE username = ?').get(username)) {
+    throw new AuthError(409, 'A user with this username already exists.');
+  }
+  const id = newId('usr');
+  const now = nowIso();
+  db.prepare(`
+    INSERT INTO users (id, username, display_name, role_id, password_hash, enabled, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, username, displayName, roleId, hashPassword(password), enabled ? 1 : 0, now, now);
+  return getUser(id)!;
+}
+
+export function setupAdministrator(input: { username: unknown; displayName: unknown; password: unknown }): User {
+  if (countUsers() > 0) throw new AuthError(400, 'Setup is already complete. Sign in instead.');
+  normalizePassword(input.password);
+  return createUser({ username: input.username, displayName: input.displayName, roleId: ROLE_IDS.admin, password: input.password, enabled: true });
+}
+
+export function authenticateUser(usernameRaw: unknown, passwordRaw: unknown): User {
+  const username = typeof usernameRaw === 'string' ? usernameRaw.trim().toLowerCase() : '';
+  const password = typeof passwordRaw === 'string' ? passwordRaw : '';
+  const row = db.prepare(`
+    SELECT u.id, u.password_hash, u.enabled
+    FROM users u WHERE u.username = ?
+  `).get(username) as Row | undefined;
+  const valid = verifyPassword(password, row?.password_hash ?? DUMMY_PASSWORD_HASH);
+  if (!row || !valid) throw new AuthError(401, 'Invalid username or password.');
+  if (!row.enabled) throw new AuthError(403, 'This account is disabled.');
+  const now = nowIso();
+  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, row.id);
+  return getUser(row.id)!;
+}
+
+export function updateUserAccount(
+  actorId: string,
+  targetId: string,
+  input: { displayName?: unknown; roleId?: unknown; password?: unknown; enabled?: unknown },
+): { user: User; passwordChanged: boolean } {
+  const existing = getUser(targetId);
+  if (!existing) throw new AuthError(404, 'User not found.');
+
+  const displayName = input.displayName !== undefined ? normalizeDisplayName(input.displayName) : existing.displayName;
+  const roleId = input.roleId !== undefined ? (typeof input.roleId === 'string' ? input.roleId.trim() : '') : existing.roleId;
+  const nextRole = getRole(roleId);
+  if (!nextRole) throw new AuthError(400, 'Choose a valid role.');
+  if (targetId === actorId && roleId !== existing.roleId) throw new AuthError(400, 'You cannot change your own role.');
+
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new AuthError(400, 'enabled must be true or false.');
+  const enabled = input.enabled !== undefined ? input.enabled : existing.enabled;
+  if (!enabled && targetId === actorId) throw new AuthError(400, 'You cannot disable your own account.');
+
+  let newPasswordHash: string | null = null;
+  if (input.password !== undefined && input.password !== null && input.password !== '') {
+    const password = normalizePassword(input.password, 'New password');
+    newPasswordHash = hashPassword(password);
+  }
+
+  const existingRole = getRole(existing.roleId);
+  const targetWasActiveManager = existing.enabled && !!existingRole?.permissions.includes('users.manage');
+  const targetStaysActiveManager = enabled && nextRole.permissions.includes('users.manage');
+  if (targetWasActiveManager && !targetStaysActiveManager && countActiveManagers({ userId: targetId }) < 1) {
+    throw new AuthError(400, 'Sightline must keep at least one active user who can manage users and roles.');
+  }
+
+  const now = nowIso();
+  db.prepare(`
+    UPDATE users SET display_name = ?, role_id = ?, enabled = ?, password_hash = ?, updated_at = ? WHERE id = ?
+  `).run(displayName, roleId, enabled ? 1 : 0, newPasswordHash ?? (db.prepare('SELECT password_hash FROM users WHERE id = ?').get(targetId) as Row).password_hash, now, targetId);
+
+  if (!enabled || newPasswordHash) revokeUserSessions(targetId);
+  return { user: getUser(targetId)!, passwordChanged: !!newPasswordHash };
+}
+
+export function deleteUserAccount(actorId: string, targetId: string): void {
+  if (actorId === targetId) throw new AuthError(400, 'You cannot delete your own account.');
+  const existing = getUser(targetId);
+  if (!existing) throw new AuthError(404, 'User not found.');
+  const role = getRole(existing.roleId);
+  if (existing.enabled && role?.permissions.includes('users.manage') && countActiveManagers({ userId: targetId }) < 1) {
+    throw new AuthError(400, 'Sightline must keep at least one active user who can manage users and roles.');
+  }
+  revokeUserSessions(targetId);
+  db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+}
+
+// ── HTTP middleware and session actions ──────────────────────
+
+export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const user = req.authUser ?? authenticateRequest(req);
+  if (!user) {
+    res.status(401).json({ error: 'Sign in to continue.' });
+    return;
+  }
+  next();
+}
+
+export function requirePermission(permission: Permission) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const user = req.authUser ?? authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in to continue.' });
+      return;
+    }
+    if (!user.permissions.includes(permission)) {
+      res.status(403).json({ error: 'You do not have permission to do this.' });
+      return;
+    }
+    next();
+  };
+}
+
+export function requireAnyPermission(permissions: Permission[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const user = req.authUser ?? authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in to continue.' });
+      return;
+    }
+    if (!permissions.some((permission) => user.permissions.includes(permission))) {
+      res.status(403).json({ error: 'You do not have permission to do this.' });
+      return;
+    }
+    next();
+  };
+}
+
+export function setupSession(req: Request, res: Response): { user: AuthUser } {
+  const body = req.body ?? {};
+  const user = setupAdministrator({ username: body.username, displayName: body.displayName, password: body.password });
+  issueSession(res, user.id);
+  return { user: toAuthUser(user) };
+}
+
+export function loginSession(req: Request, res: Response): { user: AuthUser } {
+  const body = req.body ?? {};
+  const user = authenticateUser(body.username, body.password);
+  issueSession(res, user.id);
+  return { user: toAuthUser(user) };
+}
+
+export function logoutSession(req: Request, res: Response): void {
+  clearSession(req, res);
+}
+
+export function refreshUserSession(res: Response, userId: string): void {
+  issueSession(res, userId);
+}

@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { AuthUser, Permission } from '../../shared/auth';
 
 export type ToastKind = 'success' | 'error' | 'info';
 
@@ -14,6 +15,9 @@ interface AppActions {
   toast: (message: string, kind?: ToastKind) => void;
   refreshTick: number;
   bumpRefresh: () => void;
+  user: AuthUser;
+  can: (permission: Permission) => boolean;
+  logout: () => Promise<void>;
 }
 
 export const AppActionsContext = createContext<AppActions | null>(null);

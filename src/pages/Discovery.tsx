@@ -35,7 +35,9 @@ function protocolChip(p: string) {
 }
 
 export function Discovery() {
-  const { openScan, toast, bumpRefresh, refreshTick } = useAppActions();
+  const { openScan, toast, bumpRefresh, refreshTick, can } = useAppActions();
+  const canRun = can('discovery.run');
+  const canSeeCredentials = canRun || can('integrations.view') || can('integrations.manage');
   const [searchParams, setSearchParams] = useSearchParams();
   const scanParam = searchParams.get('scan');
 
@@ -56,10 +58,13 @@ export function Discovery() {
   const load = useCallback(async (quiet = false) => {
     try {
       if (!quiet) setError(null);
+      const credPromise: Promise<CredentialsResponse> = canSeeCredentials
+        ? apiGet<CredentialsResponse>('/api/credentials')
+        : Promise.resolve({ items: [], runtime: { wmi: { backend: null, command: null, note: '', setupCommand: null } } });
       const [scanRes, schedRes, credRes] = await Promise.all([
         apiGet<ScansResponse>('/api/scans'),
         apiGet<SchedulesResponse>('/api/schedules'),
-        apiGet<CredentialsResponse>('/api/credentials'),
+        credPromise,
       ]);
       setScans(scanRes.items);
       setSchedules(schedRes.items);
@@ -90,7 +95,7 @@ export function Discovery() {
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [bumpRefresh, toast]);
+  }, [bumpRefresh, toast, canSeeCredentials]);
 
   useEffect(() => {
     firstLoad.current = true;
@@ -181,9 +186,11 @@ export function Discovery() {
           <h1>Discovery</h1>
           <p className="page-sub">Sweep your network, pull facts over SNMP, WMI and SSH, and keep the inventory fresh on a schedule.</p>
         </div>
-        <div className="page-head__actions">
-          <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'deep' })}><Plus size={16} /> New scan</button>
-        </div>
+        {canRun && (
+          <div className="page-head__actions">
+            <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'deep' })}><Plus size={16} /> New scan</button>
+          </div>
+        )}
       </div>
 
       {error && <InlineNotice tone="error">{error} <button className="link-btn" onClick={() => load()}>Try again</button></InlineNotice>}
@@ -214,7 +221,7 @@ export function Discovery() {
                       {statusMeta.label}
                     </span>
                   )}
-                  {!isDisplayActive && hostCountHint(displayScan.target).count > 0 && (
+                  {canRun && !isDisplayActive && hostCountHint(displayScan.target).count > 0 && (
                     <button type="button" className="btn btn--dark-ghost btn--sm" onClick={() => rescan(displayScan)}><RefreshCw size={13} /> Rescan</button>
                   )}
                 </div>
@@ -254,7 +261,7 @@ export function Discovery() {
             </>
           ) : (
             <div className="scan-console__empty">
-              <EmptyState icon={<ScanSearch size={28} />} title="No discovery scans yet" description="Start with a quick sweep of your network. Sightline probes common ports, queries SNMP and adds what it finds to your inventory." action={<button type="button" className="btn btn--lime" onClick={() => openScan({ profile: 'quick' })}><Play size={15} /> Run your first scan</button>} />
+              <EmptyState icon={<ScanSearch size={28} />} title="No discovery scans yet" description="Start with a quick sweep of your network. Sightline probes common ports, queries SNMP and adds what it finds to your inventory." action={canRun ? <button type="button" className="btn btn--lime" onClick={() => openScan({ profile: 'quick' })}><Play size={15} /> Run your first scan</button> : undefined} />
             </div>
           )}
         </section>
@@ -263,28 +270,34 @@ export function Discovery() {
           <div className="card__head">
             <div>
               <h2 className="card__title">Start from a playbook</h2>
-              <p className="card__sub">Prefilled for the Meridian sample network — edit before running</p>
+              <p className="card__sub">Prefilled examples — edit the target before running</p>
             </div>
           </div>
-          <div className="playbook-list">
-            {QUICK_PLAYBOOKS.map((p) => (
-              <button type="button" key={p.profile} className="playbook" onClick={() => openScan({ profile: p.profile, target: p.target, mode: 'live' })}>
-                <span className={cx('playbook__icon', `playbook__icon--${p.icon}`)}>
-                  {p.icon === 'win' ? <ScanSearch size={18} /> : p.icon === 'deep' ? <Radar size={18} /> : <FlaskConical size={18} />}
-                </span>
-                <span className="playbook__text">
-                  <strong>{p.title}</strong>
-                  <span className="mono">{p.target}</span>
-                  <small>{p.desc}</small>
-                </span>
-                <ChevronRight size={16} className="playbook__arrow" />
-              </button>
-            ))}
-          </div>
-          <div className="quick-card__foot">
-            <div className="quick-card__note"><Info size={14} /> Live playbooks send read-only probes. No agents are installed.</div>
-            <button type="button" className="btn btn--secondary btn--block" onClick={() => openScan({ profile: 'custom' })}><Plus size={15} /> Custom scan</button>
-          </div>
+          {canRun ? (
+            <>
+              <div className="playbook-list">
+                {QUICK_PLAYBOOKS.map((p) => (
+                  <button type="button" key={p.profile} className="playbook" onClick={() => openScan({ profile: p.profile, target: p.target, mode: 'live' })}>
+                    <span className={cx('playbook__icon', `playbook__icon--${p.icon}`)}>
+                      {p.icon === 'win' ? <ScanSearch size={18} /> : p.icon === 'deep' ? <Radar size={18} /> : <FlaskConical size={18} />}
+                    </span>
+                    <span className="playbook__text">
+                      <strong>{p.title}</strong>
+                      <span className="mono">{p.target}</span>
+                      <small>{p.desc}</small>
+                    </span>
+                    <ChevronRight size={16} className="playbook__arrow" />
+                  </button>
+                ))}
+              </div>
+              <div className="quick-card__foot">
+                <div className="quick-card__note"><Info size={14} /> Live playbooks send read-only probes. No agents are installed.</div>
+                <button type="button" className="btn btn--secondary btn--block" onClick={() => openScan({ profile: 'custom' })}><Plus size={15} /> Custom scan</button>
+              </div>
+            </>
+          ) : (
+            <div className="empty-inline"><Info size={15} /> Your role can view scans and schedules, but cannot start scans.</div>
+          )}
         </aside>
       </div>
 
@@ -351,10 +364,10 @@ export function Discovery() {
             <h2 className="section-title">Scheduled discovery</h2>
             <p className="page-sub">Recurring sweeps run automatically while the Sightline server is online. Real schedules use the first saved credential for each protocol.</p>
           </div>
-          <button type="button" className="btn btn--secondary" onClick={() => setScheduleOpen(true)}><Plus size={15} /> Add schedule</button>
+          {canRun && <button type="button" className="btn btn--secondary" onClick={() => setScheduleOpen(true)}><Plus size={15} /> Add schedule</button>}
         </div>
         {schedules.length === 0 ? (
-          <div className="card"><EmptyState icon={<CalendarClock size={26} />} title="No schedules yet" description="Add a schedule so new devices don't wait for someone to press a button." action={<button type="button" className="btn btn--primary" onClick={() => setScheduleOpen(true)}><Plus size={15} /> Add schedule</button>} /></div>
+          <div className="card"><EmptyState icon={<CalendarClock size={26} />} title="No schedules yet" description={canRun ? "Add a schedule so new devices don't wait for someone to press a button." : 'Your role can view schedules, but cannot create them.'} action={canRun ? <button type="button" className="btn btn--primary" onClick={() => setScheduleOpen(true)}><Plus size={15} /> Add schedule</button> : undefined} /></div>
         ) : (
           <div className="schedule-grid">
             {schedules.map((s) => (
@@ -367,8 +380,12 @@ export function Discovery() {
                   </div>
                   <div className="schedule-card__controls">
                     {s.isDemo && <span className="pill pill--neutral" title="Sample schedule. Create a new schedule to automate real scans.">Sample</span>}
-                    <Toggle checked={s.enabled} onChange={() => toggleSchedule(s)} disabled={s.isDemo || togglingSchedule === s.id} label={`Toggle schedule ${s.name}`} />
-                    <button type="button" className="icon-btn icon-btn--sm" onClick={() => removeSchedule(s)} disabled={deletingSchedule === s.id} aria-label={`Delete schedule ${s.name}`}>{deletingSchedule === s.id ? <Spinner size={14} /> : <Trash2 size={15} />}</button>
+                    {canRun && (
+                      <>
+                        <Toggle checked={s.enabled} onChange={() => toggleSchedule(s)} disabled={s.isDemo || togglingSchedule === s.id} label={`Toggle schedule ${s.name}`} />
+                        <button type="button" className="icon-btn icon-btn--sm" onClick={() => removeSchedule(s)} disabled={deletingSchedule === s.id} aria-label={`Delete schedule ${s.name}`}>{deletingSchedule === s.id ? <Spinner size={14} /> : <Trash2 size={15} />}</button>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="schedule-card__meta">
@@ -386,7 +403,7 @@ export function Discovery() {
         )}
       </section>
 
-      {scheduleOpen && (
+      {canRun && scheduleOpen && (
         <ScheduleModal
           credentials={credentials}
           onClose={() => setScheduleOpen(false)}

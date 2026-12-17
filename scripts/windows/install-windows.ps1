@@ -20,17 +20,17 @@ if (-not $isAdmin) {
   Fail 'Open PowerShell as Administrator, then run this script again.'
 }
 
-foreach ($name in @('git', 'node', 'npm')) {
+foreach ($name in @('git', 'node', 'npm.cmd')) {
   if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
     if ($name -eq 'git') { Fail 'Git is not installed. Install Git for Windows, then run this script again.' }
-    Fail 'Node.js is not installed. Install Node.js 24 or newer, then run this script again.'
+    Fail 'Node.js is not installed. Install Node.js 24 or newer from https://nodejs.org/en/download, then run this script again.'
   }
 }
 
 $nodeVersion = (& node -v).Trim()
 $nodeMajor = [int]($nodeVersion.TrimStart('v').Split('.')[0])
 if ($nodeMajor -lt 24) {
-  Fail "Node.js 24 or newer is required. Found $nodeVersion."
+  Fail "Node.js 24 or newer is required. Found $nodeVersion. Download it from https://nodejs.org/en/download."
 }
 
 if (Test-Path $InstallDir) {
@@ -58,7 +58,8 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 
-if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+$existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if ($existingTask -and $existingTask.State -eq 'Running') {
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
 }
@@ -67,12 +68,12 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Pr
 Start-ScheduledTask -TaskName $TaskName
 
 Write-Host 'Installed. Building and starting Sightline. This can take a minute...'
-$healthUrl = "http://127.0.0.1:$Port/api/health"
+$statusUrl = "http://127.0.0.1:$Port/api/auth/status"
 $ready = $false
 for ($attempt = 0; $attempt -lt 120; $attempt++) {
   Start-Sleep -Seconds 1
   try {
-    $response = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2
+    $response = Invoke-WebRequest -Uri $statusUrl -UseBasicParsing -TimeoutSec 2
     if ($response.StatusCode -eq 200) {
       $ready = $true
       break

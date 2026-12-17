@@ -4,14 +4,14 @@ Sightline is an agentless IT asset inventory. It finds servers, switches, printe
 
 ## Setup
 
-You need Node.js 24 or newer and npm.
+You need Node.js 24 or newer and npm. Download and install Node.js from https://nodejs.org/en/download. The Node.js installer includes npm.
 
 ```bash
 npm install
 npm run build
 ```
 
-The first start creates `data/sightline.db` and fills it with a sample workspace. Delete the database files in `data/` to start again from the sample data.
+The first start creates `data/sightline.db` with an empty inventory and no users. The first page is a setup screen where you create the administrator account. Delete the database files in `data/` to start again with an empty inventory and the first-run setup screen.
 
 ## Run
 
@@ -21,7 +21,7 @@ Production (one server for the API and the built UI):
 npm start
 ```
 
-Open http://localhost:3000.
+Open http://localhost:3000. Create the first administrator account on the setup screen, then sign in.
 
 Development (API with auto-reload and Vite with hot reload):
 
@@ -33,9 +33,21 @@ Open http://localhost:5173. The API runs on port 3000 and Vite sends `/api` requ
 
 `npm run typecheck` checks the TypeScript code. `npm run build` does this and builds the UI.
 
+## Users, roles and permissions
+
+Sightline uses local user accounts. Passwords are hashed with scrypt. Each password must have at least 8 characters, 1 uppercase letter, 1 lowercase letter, 1 number and 1 symbol. Sign-in sessions use an HTTP-only cookie and last 7 days.
+
+- **First user:** The first page after install is a setup screen. Create the administrator account there.
+- **Administrator:** Open **Users & roles** to create users, set roles, reset passwords, disable accounts, and create or edit custom roles.
+- **Built-in roles:** **Administrator** has all permissions. **Technician** can view and edit inventory, resolve findings, run scans and view integrations. **Viewer** can only view the overview, assets, findings and reports.
+- **Permissions:** View inventory, edit assets, manage findings, view discovery, run discovery, view integrations, manage integrations, and manage users and roles.
+- **Checks:** The server checks your permissions on every API request. Hidden buttons and pages in the UI are a convenience; they do not replace the server checks.
+
+Safeguards: you cannot delete or disable your own account or change your own role. Sightline always keeps at least one active user who can manage users and roles. Built-in roles cannot be changed or deleted, and a role cannot be deleted while users still use it.
+
 ## Run on Windows
 
-Install Node.js 24 or newer. In PowerShell or cmd, run these commands in the Sightline folder:
+Download and install Node.js 24 or newer from https://nodejs.org/en/download. The Node.js installer includes npm. Open a new PowerShell or cmd window, then run these commands in the Sightline folder:
 
 ```powershell
 npm install
@@ -61,7 +73,7 @@ After `npm install` and `npm run build`, run this in PowerShell from the Sightli
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test.ps1
 ```
 
-The script starts `npm start` on a free port with a temporary database. It checks `/api/health`, checks that `/api/credentials` detects the Windows WMI transport, and runs one local `Get-CimInstance Win32_OperatingSystem` query. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
+The script starts `npm start` on a free port with a temporary database. It checks the first-run setup screen, creates a temporary administrator, checks `/api/health`, checks that `/api/credentials` detects the Windows WMI transport, and runs one local `Get-CimInstance Win32_OperatingSystem` query. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
 
 The local query checks the WMI service on the laptop. To test a remote host, add a real WMI profile in Integrations and use the profile test. To check the normal start command, run `npm start` in PowerShell and again in cmd, then open http://localhost:3000.
 
@@ -69,7 +81,7 @@ The local query checks the WMI service on the laptop. To test a remote host, add
 
 Sightline can update itself from the public GitHub repo `robsiefken/sightline`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.
 
-Install Git for Windows and Node.js 24 or newer first.
+Install Git for Windows and Node.js 24 or newer first. Download Node.js from https://nodejs.org/en/download.
 
 1. In a normal PowerShell window, clone the repo once:
 
@@ -129,7 +141,7 @@ npm test
 
 The tests start a separate Sightline server on a free port with a temporary database and test key. They do not touch `data/` or send traffic to real devices.
 
-They cover scan target validation and a demo scan, secret encryption and redaction, sample credential and cloud errors, schedules, findings, and CSV and JSON exports.
+They cover first-run setup, sign-in and logout, users, roles, permission checks, scan target validation and a demo scan, secret encryption and redaction, sample credential and cloud errors, schedules, findings, and CSV and JSON exports.
 
 ## Environment variables
 

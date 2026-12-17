@@ -16,7 +16,7 @@ const SEVERITIES: { key: Severity; label: string; blurb: string }[] = [
 ];
 
 export function Findings() {
-  const { toast, refreshTick, bumpRefresh } = useAppActions();
+  const { toast, refreshTick, bumpRefresh, can } = useAppActions();
   const [searchParams, setSearchParams] = useSearchParams();
   const [status, setStatus] = useState(searchParams.get('status') ?? 'open');
   const [severity, setSeverity] = useState(searchParams.get('severity') ?? 'all');
@@ -204,15 +204,17 @@ export function Findings() {
                       </span>
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className={cx('btn btn--sm', f.status === 'open' ? 'btn--secondary' : 'btn--ghost')}
-                        disabled={busyId === f.id}
-                        onClick={() => toggleFinding(f)}
-                      >
-                        {busyId === f.id ? <Spinner size={13} /> : f.status === 'open' ? <Check size={14} /> : <RefreshCw size={13} />}
-                        {f.status === 'open' ? 'Resolve' : 'Reopen'}
-                      </button>
+                      {can('findings.manage') ? (
+                        <button
+                          type="button"
+                          className={cx('btn btn--sm', f.status === 'open' ? 'btn--secondary' : 'btn--ghost')}
+                          disabled={busyId === f.id}
+                          onClick={() => toggleFinding(f)}
+                        >
+                          {busyId === f.id ? <Spinner size={13} /> : f.status === 'open' ? <Check size={14} /> : <RefreshCw size={13} />}
+                          {f.status === 'open' ? 'Resolve' : 'Reopen'}
+                        </button>
+                      ) : <span className="muted">Read only</span>}
                     </td>
                   </tr>
                 ))}

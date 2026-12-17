@@ -5,6 +5,25 @@ import { fileURLToPath } from 'node:url';
 import type { AssetStatus, CloudProvider, Criticality, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
 import { maskSecret } from './crypto';
 import {
+  AuthError,
+  createRole,
+  createUser,
+  deleteRole,
+  deleteUserAccount,
+  getAuthStatus,
+  listRoles,
+  listUsers,
+  loginSession,
+  logoutSession,
+  refreshUserSession,
+  requireAnyPermission,
+  requireAuth,
+  requirePermission,
+  setupSession,
+  updateRole,
+  updateUserAccount,
+} from './auth';
+import {
   CRITICALITIES,
   STATUSES,
   addActivity,
@@ -41,14 +60,12 @@ import {
 } from './db';
 import { expandTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
-import { seedIfEmpty } from './seed';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
 
 initSchema();
-const seeded = seedIfEmpty();
 failStaleScans();
 startScheduleRunner();
 
@@ -114,6 +131,27 @@ function normalizeProtocols(raw: unknown, profile: string): Protocol[] {
   return protocols;
 }
 
+// ── Authentication ───────────────────────────────────────────
+
+app.get('/api/auth/status', (req, res) => {
+  res.json(getAuthStatus(req));
+});
+
+app.post('/api/auth/setup', (req, res) => {
+  res.status(201).json(setupSession(req, res));
+});
+
+app.post('/api/auth/login', (req, res) => {
+  res.json(loginSession(req, res));
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  logoutSession(req, res);
+  res.json({ ok: true });
+});
+
+app.use('/api', requireAuth);
+
 // ── Health & overview ────────────────────────────────────────
 
 app.get('/api/health', (_req, res) => {
@@ -130,13 +168,13 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/overview', (_req, res) => {
+app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
   res.json(getOverviewData());
 });
 
 // ── Assets ───────────────────────────────────────────────────
 
-app.get('/api/assets/meta', (_req, res) => {
+app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => {
   const locations = (db.prepare("SELECT DISTINCT location FROM assets WHERE location IS NOT NULL AND location != '' ORDER BY location").all() as { location: string }[]).map((r) => r.location);
   const types = (db.prepare('SELECT type, COUNT(*) AS count FROM assets GROUP BY type').all() as { type: string; count: number }[]);
   res.json({ locations, types });
@@ -162,7 +200,7 @@ function csvCell(value: unknown): string {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-app.get('/api/export/assets.csv', (req, res) => {
+app.get('/api/export/assets.csv', requirePermission('inventory.view'), (req, res) => {
   const { items, total } = listAssets(exportQuery(req));
   const headers = [
     'Asset ID', 'Hostname', 'IP address', 'MAC address', 'Type', 'Manufacturer', 'Model', 'Serial', 'OS', 'OS version',
@@ -183,14 +221,14 @@ app.get('/api/export/assets.csv', (req, res) => {
   res.send(`\uFEFF${csv}\r\n`);
 });
 
-app.get('/api/export/assets.json', (req, res) => {
+app.get('/api/export/assets.json', requirePermission('inventory.view'), (req, res) => {
   const { items, total } = listAssets(exportQuery(req));
   const date = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Disposition', `attachment; filename="sightline-inventory-${date}.json"`);
   res.json({ exportedAt: new Date().toISOString(), generator: 'Sightline agentless inventory', count: total, assets: items });
 });
 
-app.get('/api/assets', (req, res) => {
+app.get('/api/assets', requirePermission('inventory.view'), (req, res) => {
   const query: AssetQuery = {
     search: str(req.query.search, 120) || undefined,
     type: str(req.query.type, 60) || undefined,
@@ -206,8 +244,8 @@ app.get('/api/assets', (req, res) => {
   res.json(listAssets(query));
 });
 
-app.get('/api/assets/:id', (req, res) => {
-  const asset = getAsset(req.params.id);
+app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
+  const asset = getAsset(String(req.params.id));
   if (!asset) throw new HttpError(404, 'Asset not found.');
   const findings = listFindings({ assetId: asset.id });
   const activity = listActivity(200).filter((a) => a.assetId === asset.id).slice(0, 10);
@@ -215,8 +253,8 @@ app.get('/api/assets/:id', (req, res) => {
   res.json({ asset, findings, activity, lastScan });
 });
 
-app.patch('/api/assets/:id', (req, res) => {
-  const existing = getAsset(req.params.id);
+app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {
+  const existing = getAsset(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Asset not found.');
   const body = req.body ?? {};
   const patch: Parameters<typeof updateAssetDetails>[1] = {};
@@ -248,8 +286,8 @@ app.patch('/api/assets/:id', (req, res) => {
   res.json({ asset: updated });
 });
 
-app.delete('/api/assets/:id', (req, res) => {
-  const existing = getAsset(req.params.id);
+app.delete('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {
+  const existing = getAsset(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Asset not found.');
   deleteAsset(existing.id);
   addActivity('asset', `${existing.hostname} removed`, `Asset record deleted from inventory${existing.ip ? ` (${existing.ip})` : ''}`);
@@ -258,7 +296,7 @@ app.delete('/api/assets/:id', (req, res) => {
 
 // ── Findings ─────────────────────────────────────────────────
 
-app.get('/api/findings', (req, res) => {
+app.get('/api/findings', requireAnyPermission(['inventory.view', 'findings.manage']), (req, res) => {
   const status = str(req.query.status, 20) || 'all';
   const severity = str(req.query.severity, 20) || 'all';
   const category = str(req.query.category, 80) || 'all';
@@ -278,10 +316,10 @@ app.get('/api/findings', (req, res) => {
   });
 });
 
-app.patch('/api/findings/:id', (req, res) => {
+app.patch('/api/findings/:id', requirePermission('findings.manage'), (req, res) => {
   const status = str(req.body?.status, 20);
   if (status !== 'open' && status !== 'resolved') throw new HttpError(400, 'Status must be "open" or "resolved".');
-  const existing = getFinding(req.params.id);
+  const existing = getFinding(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Finding not found.');
   const updated = setFindingStatus(existing.id, status);
   addActivity('finding', status === 'resolved' ? `Resolved: ${existing.title}` : `Reopened: ${existing.title}`, existing.assetHostname ? `${existing.assetHostname} · ${existing.category}` : existing.category, existing.assetId);
@@ -290,18 +328,18 @@ app.patch('/api/findings/:id', (req, res) => {
 
 // ── Scans ────────────────────────────────────────────────────
 
-app.get('/api/scans', (_req, res) => {
+app.get('/api/scans', requireAnyPermission(['discovery.view', 'discovery.run']), (_req, res) => {
   const items = listScans(100);
   res.json({ items, active: items.filter((s) => s.status === 'running' || s.status === 'queued') });
 });
 
-app.get('/api/scans/:id', (req, res) => {
-  const scan = getScan(req.params.id);
+app.get('/api/scans/:id', requireAnyPermission(['discovery.view', 'discovery.run']), (req, res) => {
+  const scan = getScan(String(req.params.id));
   if (!scan) throw new HttpError(404, 'Scan not found.');
   res.json(scan);
 });
 
-app.post('/api/scans', (req, res) => {
+app.post('/api/scans', requirePermission('discovery.run'), (req, res) => {
   const body = req.body ?? {};
   const target = required(body.target, 'Target', 80);
   const mode: ScanMode = body.mode === 'demo' ? 'demo' : 'live';
@@ -333,7 +371,7 @@ app.post('/api/scans', (req, res) => {
 
 // ── Credentials ──────────────────────────────────────────────
 
-app.get('/api/credentials', (_req, res) => {
+app.get('/api/credentials', requireAnyPermission(['integrations.view', 'integrations.manage', 'discovery.run']), (_req, res) => {
   res.json({ items: listCredentials(), runtime: listConnectorRuntime() });
 });
 
@@ -341,7 +379,7 @@ const KIND_PROTOCOL: Record<string, 'snmp' | 'ssh' | 'wmi'> = {
   snmp_v2c: 'snmp', snmp_v3: 'snmp', ssh_password: 'ssh', ssh_key: 'ssh', wmi: 'wmi',
 };
 
-app.post('/api/credentials', (req, res) => {
+app.post('/api/credentials', requirePermission('integrations.manage'), (req, res) => {
   const body = req.body ?? {};
   const name = required(body.name, 'Profile name', 80);
   const kind = str(body.kind, 20);
@@ -405,18 +443,18 @@ app.post('/api/credentials', (req, res) => {
   res.status(201).json({ credential });
 });
 
-app.delete('/api/credentials/:id', (req, res) => {
-  const existing = getCredential(req.params.id);
+app.delete('/api/credentials/:id', requirePermission('integrations.manage'), (req, res) => {
+  const existing = getCredential(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Credential profile not found.');
   deleteCredential(existing.id);
   addActivity('system', 'Credential profile removed', existing.name);
   res.json({ ok: true });
 });
 
-app.post('/api/credentials/:id/test', async (req, res) => {
+app.post('/api/credentials/:id/test', requirePermission('integrations.manage'), async (req, res) => {
   try {
-    const result = await runCredentialTest(req.params.id, str(req.body?.host, 80) || undefined);
-    res.json({ ...result, credential: getCredential(req.params.id) });
+    const result = await runCredentialTest(String(req.params.id), str(req.body?.host, 80) || undefined);
+    res.json({ ...result, credential: getCredential(String(req.params.id)) });
   } catch (err) {
     const status = err instanceof HttpError ? err.status : 400;
     res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
@@ -425,7 +463,7 @@ app.post('/api/credentials/:id/test', async (req, res) => {
 
 // ── Cloud accounts ───────────────────────────────────────────
 
-app.get('/api/cloud', (_req, res) => {
+app.get('/api/cloud', requireAnyPermission(['integrations.view', 'integrations.manage']), (_req, res) => {
   res.json({ items: listCloudAccounts(), runtime: listConnectorRuntime() });
 });
 
@@ -434,7 +472,7 @@ function parseRegions(value: unknown): string[] {
   return Array.from(new Set(raw.map((r) => String(r).trim().toLowerCase()).filter((r) => /^[a-z0-9-]{2,32}$/.test(r)))).slice(0, 12);
 }
 
-app.post('/api/cloud', (req, res) => {
+app.post('/api/cloud', requirePermission('integrations.manage'), (req, res) => {
   const body = req.body ?? {};
   const provider = str(body.provider, 10) as CloudProvider;
   if (!['aws', 'azure', 'gcp'].includes(provider)) throw new HttpError(400, 'Choose AWS, Azure or Google Cloud.');
@@ -498,18 +536,18 @@ app.post('/api/cloud', (req, res) => {
   res.status(201).json({ account });
 });
 
-app.delete('/api/cloud/:id', (req, res) => {
-  const existing = getCloudAccount(req.params.id);
+app.delete('/api/cloud/:id', requirePermission('integrations.manage'), (req, res) => {
+  const existing = getCloudAccount(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Cloud account not found.');
   deleteCloudAccount(existing.id);
   addActivity('cloud', 'Cloud account removed', existing.name);
   res.json({ ok: true });
 });
 
-app.post('/api/cloud/:id/sync', async (req, res) => {
+app.post('/api/cloud/:id/sync', requirePermission('integrations.manage'), async (req, res) => {
   try {
-    const result = await syncCloudAccount(req.params.id);
-    res.json({ ok: true, ...result, account: getCloudAccount(req.params.id) });
+    const result = await syncCloudAccount(String(req.params.id));
+    res.json({ ok: true, ...result, account: getCloudAccount(String(req.params.id)) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const status = /not found|sample cloud account/i.test(message) ? 400 : 502;
@@ -519,11 +557,11 @@ app.post('/api/cloud/:id/sync', async (req, res) => {
 
 // ── Schedules ────────────────────────────────────────────────
 
-app.get('/api/schedules', (_req, res) => {
+app.get('/api/schedules', requireAnyPermission(['discovery.view', 'discovery.run']), (_req, res) => {
   res.json({ items: listSchedules() });
 });
 
-app.post('/api/schedules', (req, res) => {
+app.post('/api/schedules', requirePermission('discovery.run'), (req, res) => {
   const body = req.body ?? {};
   const target = required(body.target, 'Target', 80);
   const mode: ScanMode = body.mode === 'demo' ? 'demo' : 'live';
@@ -547,11 +585,11 @@ app.post('/api/schedules', (req, res) => {
   res.status(201).json({ schedule });
 });
 
-app.patch('/api/schedules/:id', (req, res) => {
+app.patch('/api/schedules/:id', requirePermission('discovery.run'), (req, res) => {
   const body = req.body ?? {};
   if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
   const schedules = listSchedules();
-  const existing = schedules.find((s) => s.id === req.params.id);
+  const existing = schedules.find((s) => s.id === String(req.params.id));
   if (!existing) throw new HttpError(404, 'Schedule not found.');
   if (existing.isDemo) throw new HttpError(400, 'This is a sample schedule. Create a new schedule to automate real scans.');
   let nextRun = existing.nextRun;
@@ -561,8 +599,64 @@ app.patch('/api/schedules/:id', (req, res) => {
   res.json({ schedule });
 });
 
-app.delete('/api/schedules/:id', (req, res) => {
-  if (!deleteSchedule(req.params.id)) throw new HttpError(404, 'Schedule not found.');
+app.delete('/api/schedules/:id', requirePermission('discovery.run'), (req, res) => {
+  if (!deleteSchedule(String(req.params.id))) throw new HttpError(404, 'Schedule not found.');
+  res.json({ ok: true });
+});
+
+// ── Users & roles ────────────────────────────────────────────
+
+app.get('/api/users', requirePermission('users.manage'), (_req, res) => {
+  res.json({ items: listUsers() });
+});
+
+app.post('/api/users', requirePermission('users.manage'), (req, res) => {
+  const body = req.body ?? {};
+  const user = createUser({
+    username: body.username,
+    displayName: body.displayName,
+    roleId: body.roleId,
+    password: body.password,
+    enabled: body.enabled,
+  });
+  res.status(201).json({ user });
+});
+
+app.patch('/api/users/:id', requirePermission('users.manage'), (req, res) => {
+  const body = req.body ?? {};
+  const result = updateUserAccount(req.authUser!.id, String(req.params.id), {
+    displayName: body.displayName,
+    roleId: body.roleId,
+    password: body.password,
+    enabled: body.enabled,
+  });
+  if (result.passwordChanged && String(req.params.id) === req.authUser!.id) refreshUserSession(res, String(req.params.id));
+  res.json({ user: result.user });
+});
+
+app.delete('/api/users/:id', requirePermission('users.manage'), (req, res) => {
+  deleteUserAccount(req.authUser!.id, String(req.params.id));
+  res.json({ ok: true });
+});
+
+app.get('/api/roles', requirePermission('users.manage'), (_req, res) => {
+  res.json({ items: listRoles() });
+});
+
+app.post('/api/roles', requirePermission('users.manage'), (req, res) => {
+  const body = req.body ?? {};
+  const role = createRole({ name: body.name, description: body.description, permissions: body.permissions });
+  res.status(201).json({ role });
+});
+
+app.patch('/api/roles/:id', requirePermission('users.manage'), (req, res) => {
+  const body = req.body ?? {};
+  const role = updateRole(String(req.params.id), { name: body.name, description: body.description, permissions: body.permissions });
+  res.json({ role });
+});
+
+app.delete('/api/roles/:id', requirePermission('users.manage'), (req, res) => {
+  deleteRole(String(req.params.id));
   res.json({ ok: true });
 });
 
@@ -570,7 +664,6 @@ app.get('/api/meta', (_req, res) => {
   res.json({
     typeLabels: TYPE_LABELS,
     profiles: Object.entries(PROFILE_LABELS).map(([key, label]) => ({ key, label, protocols: DEFAULT_PROTOCOLS[key] ?? [] })),
-    seeded,
   });
 });
 
@@ -594,7 +687,7 @@ app.use('/api', (_req, res) => {
 });
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  if (err instanceof HttpError) {
+  if (err instanceof HttpError || err instanceof AuthError) {
     res.status(err.status).json({ error: err.message });
     return;
   }
@@ -608,7 +701,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Sightline API + UI listening on http://localhost:${PORT}`);
-  console.log(`  Database: ${db ? 'data/sightline.db' : 'unavailable'} · ${seeded ? 'sample workspace seeded' : 'existing data loaded'}\n`);
+  console.log(`  Database: ${db ? 'data/sightline.db' : 'unavailable'}\n`);
 });
 
 function shutdown() {

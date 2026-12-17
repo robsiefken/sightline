@@ -447,7 +447,7 @@ async function runDemoScan(scan: Scan): Promise<void> {
       return base;
     }).filter((v) => v >= firstInt && v <= lastInt);
     const count = Math.min(candidates.length, 4 + (firstInt % 3));
-    // Prefer some IPs that already exist in the demo workspace when scanning a seeded subnet, then add new ones.
+    // Prefer IPs that already exist in the workspace when scanning the same subnet, then add new ones.
     const existing = db.prepare('SELECT ip FROM assets WHERE ip IS NOT NULL').all() as { ip: string }[];
     const existingInts = existing.map((e) => ipToInt(e.ip)).filter((v) => v >= firstInt && v <= lastInt).sort((a, b) => a - b);
     const chosen = new Set<number>();

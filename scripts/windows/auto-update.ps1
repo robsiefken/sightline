@@ -29,7 +29,8 @@ function Limit-Log {
 
 function Test-Sightline {
   try {
-    $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/health" -UseBasicParsing -TimeoutSec 3
+    # This public endpoint answers before first-run setup and after sign-in.
+    $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/auth/status" -UseBasicParsing -TimeoutSec 3
     return $response.StatusCode -eq 200
   } catch {
     return $false
@@ -38,7 +39,7 @@ function Test-Sightline {
 
 function Get-Npm {
   $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
-  if (-not $npm) { throw 'npm.cmd was not found on PATH. Install Node.js 24 or newer.' }
+  if (-not $npm) { throw 'npm.cmd was not found on PATH. Install Node.js 24 or newer from https://nodejs.org/en/download.' }
   return $npm.Source
 }
 
@@ -57,13 +58,18 @@ function Stop-Sightline {
 }
 
 function Start-Sightline {
-  Get-Npm | Out-Null
   $stdout = Join-Path $LogDir 'app.log'
   $stderr = Join-Path $LogDir 'app-error.log'
   $env:PORT = [string]$Port
   $process = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'npm start') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
   Set-Content -Path $PidFile -Value $process.Id -Encoding ascii
   Write-Log "Started Sightline (PID $($process.Id)) on port $Port."
+}
+
+function Restart-Sightline {
+  Stop-Sightline
+  Start-Sleep -Seconds 2
+  Start-Sightline
 }
 
 function Sync-Source {
@@ -123,17 +129,12 @@ while ($true) {
 
   try {
     $healthy = Test-Sightline
-    if (-not $healthy) {
-      if ($buildFailed) {
+    if ($buildFailed) {
+      if (-not $healthy) {
         Write-Log 'Sightline is not running, and the build failed. Skipping start until the build succeeds.'
-      } else {
-        Stop-Sightline
-        Start-Sightline
       }
-    } elseif ($rebuilt) {
-      Stop-Sightline
-      Start-Sleep -Seconds 2
-      Start-Sightline
+    } elseif ($rebuilt -or -not $healthy) {
+      Restart-Sightline
     }
   } catch {
     Write-Log "Start failed: $($_.Exception.Message)"

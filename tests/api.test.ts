@@ -13,6 +13,7 @@ let server: ChildProcess | null = null;
 let serverLog = '';
 let dataDir = '';
 let baseUrl = '';
+let sessionCookie = '';
 
 type ApiResponse = {
   status: number;
@@ -21,10 +22,24 @@ type ApiResponse = {
   json: any;
 };
 
-async function api(method: string, route: string, body?: unknown): Promise<ApiResponse> {
+function sessionCookieFrom(headers: Headers): string | null {
+  const setCookies = typeof headers.getSetCookie === 'function'
+    ? headers.getSetCookie()
+    : [headers.get('set-cookie')].filter((value): value is string => !!value);
+  for (const raw of setCookies) {
+    const match = /^sightline_session=([^;]*)/.exec(raw);
+    if (match) return match[1] ? `sightline_session=${match[1]}` : '';
+  }
+  return null;
+}
+
+async function request(method: string, route: string, body?: unknown, cookie = sessionCookie): Promise<ApiResponse & { nextCookie: string | null }> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (cookie) headers.Cookie = cookie;
   const res = await fetch(`${baseUrl}${route}`, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   // Use the raw buffer so the CSV byte-order mark is preserved for checks.
@@ -35,7 +50,20 @@ async function api(method: string, route: string, body?: unknown): Promise<ApiRe
   } catch {
     // Some routes return CSV.
   }
-  return { status: res.status, headers: res.headers, text, json };
+  return { status: res.status, headers: res.headers, text, json, nextCookie: sessionCookieFrom(res.headers) };
+}
+
+async function api(method: string, route: string, body?: unknown): Promise<ApiResponse> {
+  const res = await request(method, route, body);
+  if (res.nextCookie !== null) sessionCookie = res.nextCookie;
+  return res;
+}
+
+async function loginCookie(username: string, password: string): Promise<string> {
+  const res = await request('POST', '/api/auth/login', { username, password }, '');
+  assert.equal(res.status, 200);
+  assert.ok(res.nextCookie);
+  return res.nextCookie!;
 }
 
 function freePort(): Promise<number> {
@@ -57,7 +85,7 @@ async function waitForHealth(timeoutMs = 20000): Promise<void> {
       throw new Error(`Test server exited early with code ${server.exitCode}.\n${serverLog}`);
     }
     try {
-      const res = await fetch(`${baseUrl}/api/health`);
+      const res = await fetch(`${baseUrl}/api/auth/status`);
       if (res.ok) return;
     } catch {
       // Server is still starting.
@@ -74,6 +102,27 @@ function readStoredSecret(table: 'credentials' | 'cloud_accounts', id: string): 
     const row = db.prepare(`SELECT ${column} AS value FROM ${table} WHERE id = ?`).get(id) as { value: string } | undefined;
     assert.ok(row);
     return row.value;
+  } finally {
+    db.close();
+  }
+}
+
+function markDemo(table: 'credentials' | 'cloud_accounts' | 'schedules', id: string): void {
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    db.prepare(`UPDATE ${table} SET is_demo = 1 WHERE id = ?`).run(id);
+  } finally {
+    db.close();
+  }
+}
+
+function createTestFinding(assetId: string): void {
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    db.prepare(`
+      INSERT INTO findings (id, asset_id, title, description, severity, category, remediation, status, detected_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('fnd_api_test_open', assetId, 'API test finding', 'Finding created for API tests.', 'high', 'Configuration', 'Review the device.', 'open', new Date().toISOString());
   } finally {
     db.close();
   }
@@ -135,6 +184,14 @@ before(async () => {
   server.stdout?.on('data', (chunk) => { serverLog += chunk.toString(); });
   server.stderr?.on('data', (chunk) => { serverLog += chunk.toString(); });
   await waitForHealth();
+  const setup = await fetch(`${baseUrl}/api/auth/setup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', displayName: 'API Admin', password: 'Api-Test-Password-1!' }),
+  });
+  assert.equal(setup.status, 201);
+  sessionCookie = sessionCookieFrom(setup.headers) ?? '';
+  assert.ok(sessionCookie);
 });
 
 after(async () => {
@@ -154,16 +211,19 @@ after(async () => {
   if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-// Tests share one seeded server. Keep the scan test last because it adds assets.
+// Tests share one server. The scan test creates demo assets and a finding for later tests.
 
-test('health returns the seeded workspace and protocol status', async () => {
+test('health returns an empty workspace and protocol status', async () => {
   const res = await api('GET', '/api/health');
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);
-  assert.ok(res.json.counts.assets >= 50);
+  for (const key of ['assets', 'scans', 'credentials', 'cloudAccounts', 'schedules', 'findings', 'activity']) {
+    assert.equal(res.json.counts[key], 0, `Expected ${key} to be empty`);
+  }
+  assert.deepEqual(res.json.protocolHealth.map((item: any) => item.key), ['snmp', 'wmi', 'ssh', 'cloud']);
   const wmi = res.json.protocolHealth.find((item: any) => item.key === 'wmi');
-  assert.ok(wmi);
-  assert.ok(['operational', 'needs_setup'].includes(wmi.status));
+  assert.equal(wmi.status, 'needs_setup');
+  assert.match(wmi.detail, /WMI transport/);
 });
 
 test('credential secrets are encrypted at rest and never returned', async () => {
@@ -253,19 +313,33 @@ test('cloud secrets are encrypted at rest and cloud input is validated', async (
 });
 
 test('sample credential tests and sample cloud syncs return clear 400 errors', async () => {
-  const credentials = await api('GET', '/api/credentials');
-  const sampleCredential = credentials.json.items.find((item: any) => item.isDemo);
-  assert.ok(sampleCredential);
+  const createdCredential = await api('POST', '/api/credentials', {
+    name: 'API test sample profile',
+    kind: 'snmp_v2c',
+    hostHint: '10.10.10.0/24',
+    fields: { port: '161' },
+    secret: { community: 'api-test-sample-community' },
+  });
+  assert.equal(createdCredential.status, 201);
+  const sampleCredential = createdCredential.json.credential;
+  markDemo('credentials', sampleCredential.id);
   const testRes = await api('POST', `/api/credentials/${sampleCredential.id}/test`, { host: '10.10.10.10' });
   assert.equal(testRes.status, 400);
   assert.match(testRes.json.error, /sample profile/i);
+  assert.equal((await api('DELETE', `/api/credentials/${sampleCredential.id}`)).status, 200);
 
-  const clouds = await api('GET', '/api/cloud');
-  const sampleCloud = clouds.json.items.find((item: any) => item.isDemo);
-  assert.ok(sampleCloud);
+  const createdCloud = await api('POST', '/api/cloud', {
+    provider: 'aws',
+    name: 'API test sample cloud',
+    fields: { accessKeyId: 'AKIAAPITEST123456789', secretAccessKey: 'api-test-sample-secret' },
+  });
+  assert.equal(createdCloud.status, 201);
+  const sampleCloud = createdCloud.json.account;
+  markDemo('cloud_accounts', sampleCloud.id);
   const syncRes = await api('POST', `/api/cloud/${sampleCloud.id}/sync`, {});
   assert.equal(syncRes.status, 400);
   assert.match(syncRes.json.error, /sample cloud account/i);
+  assert.equal((await api('DELETE', `/api/cloud/${sampleCloud.id}`)).status, 200);
 
   const health = await api('GET', '/api/health');
   assert.equal(health.status, 200);
@@ -275,12 +349,24 @@ test('sample credential tests and sample cloud syncs return clear 400 errors', a
 test('schedules validate targets, block sample changes and support pause, resume and delete', async () => {
   const listed = await api('GET', '/api/schedules');
   assert.equal(listed.status, 200);
-  const sample = listed.json.items.find((item: any) => item.isDemo);
-  assert.ok(sample);
+  assert.equal(listed.json.items.length, 0);
+
+  const sampleCreated = await api('POST', '/api/schedules', {
+    name: 'API test sample schedule',
+    target: '10.250.20.0/24',
+    mode: 'live',
+    profile: 'quick',
+    protocols: ['snmp'],
+    cadence: 'daily',
+  });
+  assert.equal(sampleCreated.status, 201);
+  const sample = sampleCreated.json.schedule;
+  markDemo('schedules', sample.id);
 
   const sampleToggle = await api('PATCH', `/api/schedules/${sample.id}`, { enabled: true });
   assert.equal(sampleToggle.status, 400);
   assert.match(sampleToggle.json.error, /sample schedule/i);
+  assert.equal((await api('DELETE', `/api/schedules/${sample.id}`)).status, 200);
 
   const publicTarget = await api('POST', '/api/schedules', {
     name: 'API test public target',
@@ -327,83 +413,7 @@ test('schedules validate targets, block sample changes and support pause, resume
   assert.equal(removedAgain.status, 404);
 
   const finalList = await api('GET', '/api/schedules');
-  assert.equal(finalList.json.items.some((item: any) => item.id === schedule.id), false);
-});
-
-test('findings resolve and reopen, update summary counts and validate input', async () => {
-  const initial = await api('GET', '/api/findings');
-  assert.equal(initial.status, 200);
-  const openFinding = initial.json.items.find((item: any) => item.status === 'open');
-  assert.ok(openFinding);
-  const baseline = initial.json.summary;
-  assert.ok(baseline.open >= 1);
-
-  const resolved = await api('PATCH', `/api/findings/${openFinding.id}`, { status: 'resolved' });
-  assert.equal(resolved.status, 200);
-  assert.equal(resolved.json.finding.status, 'resolved');
-
-  const afterResolve = await api('GET', '/api/findings');
-  assert.equal(afterResolve.json.summary.open, baseline.open - 1);
-  assert.equal(afterResolve.json.summary.resolved, baseline.resolved + 1);
-
-  const reopened = await api('PATCH', `/api/findings/${openFinding.id}`, { status: 'open' });
-  assert.equal(reopened.status, 200);
-  assert.equal(reopened.json.finding.status, 'open');
-
-  const afterReopen = await api('GET', '/api/findings');
-  assert.equal(afterReopen.json.summary.open, baseline.open);
-  assert.equal(afterReopen.json.summary.resolved, baseline.resolved);
-
-  const invalidStatus = await api('PATCH', `/api/findings/${openFinding.id}`, { status: 'closed' });
-  assert.equal(invalidStatus.status, 400);
-  assert.match(invalidStatus.json.error, /Status must be "open" or "resolved"/);
-
-  const missingFinding = await api('PATCH', '/api/findings/fnd_does_not_exist', { status: 'resolved' });
-  assert.equal(missingFinding.status, 404);
-});
-
-test('CSV and JSON exports match inventory totals and do not include secrets', async () => {
-  const inventory = await api('GET', '/api/assets?pageSize=500');
-  assert.equal(inventory.status, 200);
-  const total = inventory.json.total;
-  assert.ok(total >= 50);
-
-  const exportedJson = await api('GET', '/api/export/assets.json');
-  assert.equal(exportedJson.status, 200);
-  assert.match(exportedJson.headers.get('content-disposition') ?? '', /attachment; filename="sightline-inventory-\d{4}-\d{2}-\d{2}\.json"/);
-  assert.equal(exportedJson.json.count, total);
-  assert.equal(exportedJson.json.assets.length, total);
-  assert.equal(typeof exportedJson.json.exportedAt, 'string');
-  assert.match(exportedJson.json.generator, /Sightline/i);
-  assert.equal(exportedJson.text.includes('sightline-ro-demo'), false);
-
-  const exportedCsv = await api('GET', '/api/export/assets.csv');
-  assert.equal(exportedCsv.status, 200);
-  assert.match(exportedCsv.headers.get('content-type') ?? '', /text\/csv/);
-  assert.equal(Number(exportedCsv.headers.get('x-total-count')), total);
-  assert.ok(exportedCsv.text.startsWith('\uFEFF'));
-  const csvRows = parseCsv(exportedCsv.text.replace(/^\uFEFF/, ''));
-  assert.equal(csvRows[0][0], 'Asset ID');
-  assert.ok(csvRows[0].includes('Hostname'));
-  assert.equal(csvRows.length - 1, total);
-  assert.equal(exportedCsv.text.includes('sightline-ro-demo'), false);
-
-  const printerInventory = await api('GET', '/api/assets?type=printer&pageSize=500');
-  assert.equal(printerInventory.status, 200);
-  const printers = printerInventory.json.total;
-  assert.ok(printers >= 1);
-
-  const filteredJson = await api('GET', '/api/export/assets.json?type=printer');
-  assert.equal(filteredJson.status, 200);
-  assert.equal(filteredJson.json.count, printers);
-  assert.equal(filteredJson.json.assets.length, printers);
-  assert.ok(filteredJson.json.assets.every((asset: any) => asset.type === 'printer'));
-
-  const filteredCsv = await api('GET', '/api/export/assets.csv?type=printer');
-  assert.equal(filteredCsv.status, 200);
-  assert.equal(Number(filteredCsv.headers.get('x-total-count')), printers);
-  const filteredRows = parseCsv(filteredCsv.text.replace(/^\uFEFF/, ''));
-  assert.equal(filteredRows.length - 1, printers);
+  assert.equal(finalList.json.items.length, 0);
 });
 
 test('scan endpoint rejects unsafe or invalid requests and completes a demo scan', async () => {
@@ -446,4 +456,271 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.equal(finished.status, 'completed');
   assert.ok(finished.discovered > 0);
   assert.ok(finished.logs.some((entry: any) => JSON.stringify(entry).includes('Demo lab mode')));
+});
+
+test('findings resolve and reopen, update summary counts and validate input', async () => {
+  const inventory = await api('GET', '/api/assets?pageSize=1');
+  assert.equal(inventory.status, 200);
+  assert.ok(inventory.json.items.length > 0);
+  createTestFinding(inventory.json.items[0].id);
+
+  const initial = await api('GET', '/api/findings');
+  assert.equal(initial.status, 200);
+  const openFinding = initial.json.items.find((item: any) => item.status === 'open');
+  assert.ok(openFinding);
+  const baseline = initial.json.summary;
+  assert.ok(baseline.open >= 1);
+
+  const resolved = await api('PATCH', `/api/findings/${openFinding.id}`, { status: 'resolved' });
+  assert.equal(resolved.status, 200);
+  assert.equal(resolved.json.finding.status, 'resolved');
+
+  const afterResolve = await api('GET', '/api/findings');
+  assert.equal(afterResolve.json.summary.open, baseline.open - 1);
+  assert.equal(afterResolve.json.summary.resolved, baseline.resolved + 1);
+
+  const reopened = await api('PATCH', `/api/findings/${openFinding.id}`, { status: 'open' });
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.json.finding.status, 'open');
+
+  const afterReopen = await api('GET', '/api/findings');
+  assert.equal(afterReopen.json.summary.open, baseline.open);
+  assert.equal(afterReopen.json.summary.resolved, baseline.resolved);
+
+  const invalidStatus = await api('PATCH', `/api/findings/${openFinding.id}`, { status: 'closed' });
+  assert.equal(invalidStatus.status, 400);
+  assert.match(invalidStatus.json.error, /Status must be "open" or "resolved"/);
+
+  const missingFinding = await api('PATCH', '/api/findings/fnd_does_not_exist', { status: 'resolved' });
+  assert.equal(missingFinding.status, 404);
+});
+
+test('CSV and JSON exports match inventory totals and do not include secrets', async () => {
+  const community = 'export-test-community-7c1d';
+  const secretProfile = await api('POST', '/api/credentials', {
+    name: 'Export check SNMP profile',
+    kind: 'snmp_v2c',
+    hostHint: '10.250.40.0/24',
+    fields: { port: '161' },
+    secret: { community },
+  });
+  assert.equal(secretProfile.status, 201);
+  const secretProfileId = secretProfile.json.credential.id;
+
+  const inventory = await api('GET', '/api/assets?pageSize=500');
+  assert.equal(inventory.status, 200);
+  const total = inventory.json.total;
+  assert.ok(total >= 4);
+
+  const exportedJson = await api('GET', '/api/export/assets.json');
+  assert.equal(exportedJson.status, 200);
+  assert.match(exportedJson.headers.get('content-disposition') ?? '', /attachment; filename="sightline-inventory-\d{4}-\d{2}-\d{2}\.json"/);
+  assert.equal(exportedJson.json.count, total);
+  assert.equal(exportedJson.json.assets.length, total);
+  assert.equal(typeof exportedJson.json.exportedAt, 'string');
+  assert.match(exportedJson.json.generator, /Sightline/i);
+  assert.equal(exportedJson.text.includes(community), false);
+
+  const exportedCsv = await api('GET', '/api/export/assets.csv');
+  assert.equal(exportedCsv.status, 200);
+  assert.match(exportedCsv.headers.get('content-type') ?? '', /text\/csv/);
+  assert.equal(Number(exportedCsv.headers.get('x-total-count')), total);
+  assert.ok(exportedCsv.text.startsWith('\uFEFF'));
+  const csvRows = parseCsv(exportedCsv.text.replace(/^\uFEFF/, ''));
+  assert.equal(csvRows[0][0], 'Asset ID');
+  assert.ok(csvRows[0].includes('Hostname'));
+  assert.equal(csvRows.length - 1, total);
+  assert.equal(exportedCsv.text.includes(community), false);
+
+  const printerInventory = await api('GET', '/api/assets?type=printer&pageSize=500');
+  assert.equal(printerInventory.status, 200);
+  const printers = printerInventory.json.total;
+  assert.ok(printers >= 1);
+
+  const filteredJson = await api('GET', '/api/export/assets.json?type=printer');
+  assert.equal(filteredJson.status, 200);
+  assert.equal(filteredJson.json.count, printers);
+  assert.equal(filteredJson.json.assets.length, printers);
+  assert.ok(filteredJson.json.assets.every((asset: any) => asset.type === 'printer'));
+
+  const filteredCsv = await api('GET', '/api/export/assets.csv?type=printer');
+  assert.equal(filteredCsv.status, 200);
+  assert.equal(Number(filteredCsv.headers.get('x-total-count')), printers);
+  const filteredRows = parseCsv(filteredCsv.text.replace(/^\uFEFF/, ''));
+  assert.equal(filteredRows.length - 1, printers);
+
+  const removed = await api('DELETE', `/api/credentials/${secretProfileId}`);
+  assert.equal(removed.status, 200);
+});
+
+test('auth setup is guarded, APIs require sign-in and sessions can end', async () => {
+  const statusAnon = await request('GET', '/api/auth/status', undefined, '');
+  assert.equal(statusAnon.status, 200);
+  assert.equal(statusAnon.json.needsSetup, false);
+  assert.equal(statusAnon.json.authenticated, false);
+
+  const statusAdmin = await api('GET', '/api/auth/status');
+  assert.equal(statusAdmin.status, 200);
+  assert.equal(statusAdmin.json.authenticated, true);
+  assert.equal(statusAdmin.json.user.username, 'admin');
+  assert.ok(statusAdmin.json.user.permissions.includes('users.manage'));
+
+  const unauthAssets = await request('GET', '/api/assets', undefined, '');
+  assert.equal(unauthAssets.status, 401);
+  const unauthHealth = await request('GET', '/api/health', undefined, '');
+  assert.equal(unauthHealth.status, 401);
+
+  const secondSetup = await request('POST', '/api/auth/setup', { username: 'other', displayName: 'Other Admin', password: 'Another-Password-1!' }, '');
+  assert.equal(secondSetup.status, 400);
+  assert.match(secondSetup.json.error, /Setup is already complete/);
+
+  const badLogin = await request('POST', '/api/auth/login', { username: 'admin', password: 'wrong-password' }, '');
+  assert.equal(badLogin.status, 401);
+  assert.match(badLogin.json.error, /Invalid username or password/);
+
+  const login = await request('POST', '/api/auth/login', { username: 'admin', password: 'Api-Test-Password-1!' }, '');
+  assert.equal(login.status, 200);
+  assert.ok(login.nextCookie);
+  const loggedInStatus = await request('GET', '/api/auth/status', undefined, login.nextCookie ?? '');
+  assert.equal(loggedInStatus.json.authenticated, true);
+  const logout = await request('POST', '/api/auth/logout', undefined, login.nextCookie ?? '');
+  assert.equal(logout.status, 200);
+  const afterLogout = await request('GET', '/api/assets', undefined, login.nextCookie ?? '');
+  assert.equal(afterLogout.status, 401);
+});
+
+test('users, custom roles and permissions are enforced across the API', async () => {
+  const roles = await api('GET', '/api/roles');
+  assert.equal(roles.status, 200);
+  const adminRole = roles.json.items.find((role: any) => role.id === 'role_admin');
+  const viewerRole = roles.json.items.find((role: any) => role.id === 'role_viewer');
+  assert.ok(adminRole?.isBuiltIn);
+  assert.ok(viewerRole?.isBuiltIn);
+  assert.equal(adminRole.permissions.length, 8);
+
+  const builtinPatch = await api('PATCH', '/api/roles/role_viewer', { permissions: ['inventory.view', 'users.manage'] });
+  assert.equal(builtinPatch.status, 400);
+  assert.match(builtinPatch.json.error, /Built-in roles cannot be changed/);
+  const builtinDelete = await api('DELETE', '/api/roles/role_viewer');
+  assert.equal(builtinDelete.status, 400);
+
+  const invalidPerms = await api('POST', '/api/roles', { name: 'Bad role', permissions: ['root.everything'] });
+  assert.equal(invalidPerms.status, 400);
+  const emptyPerms = await api('POST', '/api/roles', { name: 'Empty role', permissions: [] });
+  assert.equal(emptyPerms.status, 400);
+
+  const roleCreated = await api('POST', '/api/roles', {
+    name: 'Service Desk',
+    description: 'Can view inventory and manage findings.',
+    permissions: ['inventory.view', 'findings.manage'],
+  });
+  assert.equal(roleCreated.status, 201);
+  const customRole = roleCreated.json.role;
+  assert.equal(customRole.isBuiltIn, false);
+  assert.deepEqual(customRole.permissions, ['inventory.view', 'findings.manage']);
+
+  const dupRole = await api('POST', '/api/roles', { name: 'service desk', permissions: ['inventory.view'] });
+  assert.equal(dupRole.status, 409);
+
+  const tempRole = await api('POST', '/api/roles', { name: 'Temp Role', permissions: ['discovery.view'] });
+  assert.equal(tempRole.status, 201);
+  assert.equal((await api('DELETE', `/api/roles/${tempRole.json.role.id}`)).status, 200);
+
+  const viewerCreated = await api('POST', '/api/users', {
+    username: 'viewer1',
+    displayName: 'Viewer One',
+    roleId: 'role_viewer',
+    password: 'Viewer-Password-1!',
+  });
+  assert.equal(viewerCreated.status, 201);
+  const viewer = viewerCreated.json.user;
+  assert.equal(viewer.roleName, 'Viewer');
+  assert.equal('password_hash' in viewer, false);
+
+  const dupUser = await api('POST', '/api/users', {
+    username: 'viewer1', displayName: 'Other Viewer', roleId: 'role_viewer', password: 'Viewer-Password-2!',
+  });
+  assert.equal(dupUser.status, 409);
+  const badUser = await api('POST', '/api/users', { username: 'x', displayName: '', roleId: 'missing', password: 'short' });
+  assert.equal(badUser.status, 400);
+  const weakPasswords = ['Ab1!xyz', 'lowercase-pass-1!', 'UPPERCASE-PASS-1!', 'NoNumber-Pass!', 'NoSymbolPass1'];
+  for (const [index, password] of weakPasswords.entries()) {
+    const weak = await api('POST', '/api/users', {
+      username: `weakpass${index}`, displayName: 'Weak Password', roleId: 'role_viewer', password,
+    });
+    assert.equal(weak.status, 400);
+    assert.match(weak.json.error, /must be at least 8 characters and include 1 uppercase letter, 1 lowercase letter, 1 number and 1 symbol/);
+  }
+
+  const deskCreated = await api('POST', '/api/users', {
+    username: 'desk1', displayName: 'Desk One', roleId: customRole.id, password: 'Desk-Password-1!',
+  });
+  assert.equal(deskCreated.status, 201);
+
+  const roleInUse = await api('DELETE', `/api/roles/${customRole.id}`);
+  assert.equal(roleInUse.status, 400);
+  assert.match(roleInUse.json.error, /Move users to another role/);
+
+  const weakUpdate = await api('PATCH', `/api/users/${viewer.id}`, { password: 'weak-password-1!' });
+  assert.equal(weakUpdate.status, 400);
+  assert.match(weakUpdate.json.error, /New password must be at least 8 characters/);
+
+  const viewerCookie = await loginCookie('viewer1', 'Viewer-Password-1!');
+  assert.equal((await request('GET', '/api/overview', undefined, viewerCookie)).status, 200);
+  assert.equal((await request('GET', '/api/assets', undefined, viewerCookie)).status, 200);
+  assert.equal((await request('GET', '/api/findings', undefined, viewerCookie)).status, 200);
+  assert.equal((await request('GET', '/api/users', undefined, viewerCookie)).status, 403);
+  assert.equal((await request('GET', '/api/scans', undefined, viewerCookie)).status, 403);
+  assert.equal((await request('GET', '/api/credentials', undefined, viewerCookie)).status, 403);
+  assert.equal((await request('POST', '/api/credentials', { name: 'Denied', kind: 'snmp_v2c', secret: { community: 'x' } }, viewerCookie)).status, 403);
+  assert.equal((await request('POST', '/api/scans', { target: '10.250.50.0/24', mode: 'demo' }, viewerCookie)).status, 403);
+  assert.equal((await request('PATCH', '/api/findings/fnd_api_test_open', { status: 'resolved' }, viewerCookie)).status, 403);
+  assert.equal((await request('PATCH', `/api/users/${viewer.id}`, { displayName: 'Hacked' }, viewerCookie)).status, 403);
+
+  const deskCookie = await loginCookie('desk1', 'Desk-Password-1!');
+  assert.equal((await request('GET', '/api/findings', undefined, deskCookie)).status, 200);
+  assert.equal((await request('GET', '/api/scans', undefined, deskCookie)).status, 403);
+  assert.equal((await request('PATCH', `/api/users/${viewer.id}`, { displayName: 'Denied' }, deskCookie)).status, 403);
+  assert.equal((await request('PATCH', '/api/assets/ast_denied', { owner: 'Hacked' }, deskCookie)).status, 403);
+  const resolveByDesk = await request('PATCH', '/api/findings/fnd_api_test_open', { status: 'resolved' }, deskCookie);
+  assert.equal(resolveByDesk.status, 200);
+  assert.equal((await api('PATCH', '/api/findings/fnd_api_test_open', { status: 'open' })).status, 200);
+
+  // Role changes apply to existing sessions on their next request.
+  const roleUpdated = await api('PATCH', `/api/roles/${customRole.id}`, {
+    name: 'Service Desk',
+    description: 'Views inventory and discovery.',
+    permissions: ['inventory.view', 'discovery.view'],
+  });
+  assert.equal(roleUpdated.status, 200);
+  assert.deepEqual(roleUpdated.json.role.permissions, ['inventory.view', 'discovery.view']);
+  assert.equal((await request('GET', '/api/scans', undefined, deskCookie)).status, 200);
+  assert.equal((await request('PATCH', '/api/findings/fnd_api_test_open', { status: 'resolved' }, deskCookie)).status, 403);
+
+  // Disabling a user ends their sessions and blocks new sign-ins.
+  const disableViewer = await api('PATCH', `/api/users/${viewer.id}`, { enabled: false });
+  assert.equal(disableViewer.status, 200);
+  assert.equal(disableViewer.json.user.enabled, false);
+  assert.equal((await request('GET', '/api/assets', undefined, viewerCookie)).status, 401);
+  const disabledLogin = await request('POST', '/api/auth/login', { username: 'viewer1', password: 'Viewer-Password-1!' }, '');
+  assert.equal(disabledLogin.status, 403);
+
+  const adminUser = (await api('GET', '/api/users')).json.items.find((item: any) => item.username === 'admin');
+  assert.ok(adminUser);
+  assert.equal((await api('DELETE', `/api/users/${adminUser.id}`)).status, 400);
+  assert.equal((await api('PATCH', `/api/users/${adminUser.id}`, { enabled: false })).status, 400);
+  assert.equal((await api('PATCH', `/api/users/${adminUser.id}`, { roleId: 'role_viewer' })).status, 400);
+
+  const admin2 = await api('POST', '/api/users', {
+    username: 'admin2', displayName: 'Second Admin', roleId: 'role_admin', password: 'Second-Admin-Password-1!',
+  });
+  assert.equal(admin2.status, 201);
+  const admin2Cookie = await loginCookie('admin2', 'Second-Admin-Password-1!');
+  assert.equal((await request('GET', '/api/users', undefined, admin2Cookie)).status, 200);
+  const demoteAdmin2 = await api('PATCH', `/api/users/${admin2.json.user.id}`, { roleId: 'role_viewer' });
+  assert.equal(demoteAdmin2.status, 200);
+  assert.equal(demoteAdmin2.json.user.roleName, 'Viewer');
+  // The demoted account keeps its session, but sees the new role permissions at once.
+  assert.equal((await request('GET', '/api/users', undefined, admin2Cookie)).status, 403);
+  assert.equal((await request('GET', '/api/assets', undefined, admin2Cookie)).status, 200);
 });

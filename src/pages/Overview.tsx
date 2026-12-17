@@ -23,7 +23,7 @@ const SEV_COLORS: Record<string, string> = { critical: '#d63a2f', high: '#e8792e
 
 export function Overview() {
   const navigate = useNavigate();
-  const { openScan, refreshTick } = useAppActions();
+  const { openScan, refreshTick, can } = useAppActions();
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +76,7 @@ export function Overview() {
         </div>
         <div className="page-head__actions">
           <button type="button" className="btn btn--secondary" onClick={load} title="Refresh overview"><RefreshCw size={15} /> Refresh</button>
-          <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={16} /> Run discovery</button>
+          {can('discovery.run') && <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={16} /> Run discovery</button>}
         </div>
       </div>
 

@@ -1,10 +1,14 @@
-import { useCallback, useMemo, useState } from 'react';
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import type { AuthStatus, AuthUser, Permission } from '../shared/auth';
 import type { Scan } from '../shared/types';
 import { Layout } from './components/Layout';
 import { ScanModal } from './components/ScanModal';
-import { Check, CircleAlert, Info, X } from 'lucide-react';
+import { Check, CircleAlert, Info, Lock, X } from 'lucide-react';
 import { AppActionsContext, type ScanPrefill, type ToastKind } from './lib/app-context';
+import { apiGet, apiPost } from './lib/api';
+import { EmptyState, Spinner } from './components/ui';
+import { AuthPage } from './pages/AuthPage';
 import { Overview } from './pages/Overview';
 import { Assets } from './pages/Assets';
 import { AssetDetail } from './pages/AssetDetail';
@@ -12,16 +16,57 @@ import { Discovery } from './pages/Discovery';
 import { Integrations } from './pages/Integrations';
 import { Findings } from './pages/Findings';
 import { Reports } from './pages/Reports';
+import { UsersRoles } from './pages/UsersRoles';
 
 interface ToastItem { id: number; message: string; kind: ToastKind }
 
 export default function App() {
+  const [auth, setAuth] = useState<{ loading: boolean; needsSetup: boolean; user: AuthUser | null }>({ loading: true, needsSetup: false, user: null });
+
+  const refreshAuth = useCallback(() => {
+    apiGet<AuthStatus>('/api/auth/status')
+      .then((status) => setAuth({ loading: false, needsSetup: status.needsSetup, user: status.user ?? null }))
+      .catch(() => setAuth({ loading: false, needsSetup: false, user: null }));
+  }, []);
+
+  useEffect(() => {
+    refreshAuth();
+  }, [refreshAuth]);
+
+  useEffect(() => {
+    const onUnauthorized = () => setAuth((prev) => ({ ...prev, user: null }));
+    const onRefresh = () => refreshAuth();
+    window.addEventListener('sightline:unauthorized', onUnauthorized);
+    window.addEventListener('sightline:refresh-auth', onRefresh);
+    return () => {
+      window.removeEventListener('sightline:unauthorized', onUnauthorized);
+      window.removeEventListener('sightline:refresh-auth', onRefresh);
+    };
+  }, [refreshAuth]);
+
+  if (auth.loading) {
+    return (
+      <div className="auth-shell auth-shell--loading">
+        <div className="auth-loading"><Spinner size={22} /><span>Loading Sightline…</span></div>
+      </div>
+    );
+  }
+
+  if (!auth.user) {
+    return <AuthPage mode={auth.needsSetup ? 'setup' : 'login'} onAuthenticated={(user) => setAuth({ loading: false, needsSetup: false, user })} />;
+  }
+
+  return <AuthenticatedApp user={auth.user} onLogout={() => setAuth((prev) => ({ ...prev, user: null }))} />;
+}
+
+function AuthenticatedApp({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
   const navigate = useNavigate();
   const [scanModal, setScanModal] = useState<{ open: boolean; prefill?: ScanPrefill; key: number }>({ open: false, key: 0 });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const bumpRefresh = useCallback(() => setRefreshTick((t) => t + 1), []);
+  const can = useCallback((permission: Permission) => user.permissions.includes(permission), [user]);
 
   const toast = useCallback((message: string, kind: ToastKind = 'success') => {
     const id = Date.now() + Math.random();
@@ -30,8 +75,12 @@ export default function App() {
   }, []);
 
   const openScan = useCallback((prefill?: ScanPrefill) => {
+    if (!can('discovery.run')) {
+      toast('Your role cannot start scans.', 'error');
+      return;
+    }
     setScanModal((prev) => ({ open: true, prefill, key: prev.key + 1 }));
-  }, []);
+  }, [can, toast]);
 
   const closeScan = useCallback(() => setScanModal((prev) => ({ ...prev, open: false })), []);
 
@@ -42,23 +91,62 @@ export default function App() {
     navigate(`/discovery?scan=${scan.id}`);
   }, [bumpRefresh, navigate, toast]);
 
-  const actions = useMemo(() => ({ openScan, toast, refreshTick, bumpRefresh }), [openScan, toast, refreshTick, bumpRefresh]);
+  const logout = useCallback(async () => {
+    try {
+      await apiPost('/api/auth/logout', {});
+    } catch {
+      // End the local session even if the server request fails.
+    }
+    navigate('/');
+    onLogout();
+  }, [navigate, onLogout]);
+
+  const actions = useMemo(() => ({ openScan, toast, refreshTick, bumpRefresh, user, can, logout }), [openScan, toast, refreshTick, bumpRefresh, user, can, logout]);
+
+  const canInventory = can('inventory.view');
+  const homePath = canInventory
+    ? '/'
+    : can('users.manage')
+      ? '/users'
+      : (can('discovery.view') || can('discovery.run'))
+        ? '/discovery'
+        : (can('integrations.view') || can('integrations.manage'))
+          ? '/integrations'
+          : can('findings.manage')
+            ? '/findings'
+            : null;
+
+  const denied = (
+    <div className="page-stack">
+      <div className="card">
+        <EmptyState
+          icon={<Lock size={28} />}
+          title="You do not have permission to view this page"
+          description="Ask an administrator to update your role if you need access."
+          action={homePath ? <Link to={homePath} className="btn btn--primary">Go to my home page</Link> : undefined}
+        />
+      </div>
+    </div>
+  );
 
   return (
     <AppActionsContext.Provider value={actions}>
       <Routes>
         <Route element={<Layout />}>
-          <Route index element={<Overview />} />
-          <Route path="assets" element={<Assets />} />
-          <Route path="assets/:id" element={<AssetDetail />} />
-          <Route path="discovery" element={<Discovery />} />
-          <Route path="integrations" element={<Integrations />} />
-          <Route path="findings" element={<Findings />} />
-          <Route path="reports" element={<Reports />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route index element={canInventory ? <Overview /> : homePath ? <Navigate to={homePath} replace /> : denied} />
+          <Route path="assets" element={canInventory ? <Assets /> : denied} />
+          <Route path="assets/:id" element={canInventory ? <AssetDetail /> : denied} />
+          <Route path="discovery" element={can('discovery.view') || can('discovery.run') ? <Discovery /> : denied} />
+          <Route path="integrations" element={can('integrations.view') || can('integrations.manage') ? <Integrations /> : denied} />
+          <Route path="findings" element={canInventory || can('findings.manage') ? <Findings /> : denied} />
+          <Route path="reports" element={canInventory ? <Reports /> : denied} />
+          <Route path="users" element={can('users.manage') ? <UsersRoles /> : denied} />
+          <Route path="*" element={homePath ? <Navigate to={homePath} replace /> : denied} />
         </Route>
       </Routes>
-      <ScanModal key={scanModal.key} open={scanModal.open} prefill={scanModal.prefill} onClose={closeScan} onCreated={handleScanCreated} />
+      {can('discovery.run') && (
+        <ScanModal key={scanModal.key} open={scanModal.open} prefill={scanModal.prefill} onClose={closeScan} onCreated={handleScanCreated} />
+      )}
 
       <div className="toast-viewport" aria-live="polite" aria-atomic="false">
         {toasts.map((t) => (

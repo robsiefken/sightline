@@ -23,6 +23,7 @@ import type {
   Severity,
 } from '../shared/types';
 import { decryptJson, encryptJson, newId } from './crypto';
+import { BUILTIN_ROLES } from '../shared/auth';
 import { wmiDependency } from './collectors/wmi';
 
 const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
@@ -215,7 +216,54 @@ export function initSchema(): void {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_activity_created ON activity(created_at);
+
+    CREATE TABLE IF NOT EXISTS roles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      permissions TEXT NOT NULL DEFAULT '[]',
+      is_builtin INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      display_name TEXT NOT NULL,
+      role_id TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_login_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(role_id) REFERENCES roles(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role_id);
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   `);
+
+  const now = nowIso();
+  const upsertBuiltin = db.prepare(`
+    INSERT INTO roles (id, name, description, permissions, is_builtin, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 1, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      description = excluded.description,
+      permissions = excluded.permissions,
+      is_builtin = 1
+  `);
+  for (const role of BUILTIN_ROLES) {
+    upsertBuiltin.run(role.id, role.name, role.description, JSON.stringify(role.permissions), now, now);
+  }
 }
 
 type Row = Record<string, any>;

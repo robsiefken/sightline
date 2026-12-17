@@ -678,6 +678,41 @@ test('hostname targets resolve safely in live scans and schedules', async () => 
   assert.equal((await api('DELETE', `/api/schedules/${privateSchedule.json.schedule.id}`)).status, 200);
 });
 
+test('a due schedule with a private hostname resolves it and logs the address', async () => {
+  const scheduleName = 'Due private hostname schedule';
+  const created = await api('POST', '/api/schedules', {
+    name: scheduleName, target: 'private-host.test', mode: 'live', profile: 'quick', protocols: ['snmp'], cadence: 'hourly',
+  });
+  assert.equal(created.status, 201);
+  const scheduleId = created.json.schedule.id;
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    db.prepare('UPDATE schedules SET next_run = ? WHERE id = ?').run(new Date(Date.now() - 60000).toISOString(), scheduleId);
+  } finally {
+    db.close();
+  }
+
+  let scheduledScan: any = null;
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    const list = await api('GET', '/api/scans');
+    assert.equal(list.status, 200);
+    const found = list.json.items.find((scan: any) => scan.name === scheduleName);
+    if (found) {
+      const polled = await api('GET', `/api/scans/${found.id}`);
+      assert.equal(polled.status, 200);
+      scheduledScan = polled.json;
+      if (scheduledScan.status === 'completed' || scheduledScan.status === 'failed') break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.ok(scheduledScan, 'The scheduler did not start the due schedule.');
+  assert.equal(scheduledScan.target, 'private-host.test');
+  assert.equal(scheduledScan.status, 'completed');
+  assert.ok(scheduledScan.logs.some((entry: any) => JSON.stringify(entry).includes('private-host.test resolved to 10.0.0.42')));
+  assert.equal((await api('DELETE', `/api/schedules/${scheduleId}`)).status, 200);
+});
+
 test('findings resolve and reopen, update summary counts and validate input', async () => {
   const inventory = await api('GET', '/api/assets?pageSize=1');
   assert.equal(inventory.status, 200);

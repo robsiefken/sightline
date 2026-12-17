@@ -1,6 +1,6 @@
 export const PERMISSIONS = [
   { key: 'inventory.view', label: 'View inventory', description: 'See the overview, assets, findings and reports.' },
-  { key: 'inventory.manage', label: 'Edit assets', description: 'Change asset details and delete assets.' },
+  { key: 'inventory.manage', label: 'Edit assets', description: 'Change asset details and delete assets. Also needs View inventory.' },
   { key: 'findings.manage', label: 'Manage findings', description: 'Resolve and reopen findings.' },
   { key: 'discovery.view', label: 'View discovery', description: 'See scans and schedules.' },
   { key: 'discovery.run', label: 'Run discovery', description: 'Start scans and create, pause or delete schedules.' },

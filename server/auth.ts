@@ -9,14 +9,16 @@ declare global {
   namespace Express {
     interface Request {
       authUser?: AuthUser;
-      authTokenHash?: string;
     }
   }
 }
 
 const SESSION_COOKIE = 'sightline_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,39}$/;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const loginFailures = new Map<string, { count: number; resetAt: number }>();
 
 type Row = Record<string, any>;
 
@@ -30,21 +32,22 @@ export class AuthError extends Error {
 
 // ── Input checks ─────────────────────────────────────────────
 
-export function normalizeUsername(value: unknown): string {
-  const username = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (!USERNAME_RE.test(username)) {
-    throw new AuthError(400, 'Username must be 2 to 40 characters and use letters, numbers, dots, dashes or underscores.');
+function normalizeEmail(value: unknown): string {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (email.length > 254 || !EMAIL_RE.test(email)) {
+    throw new AuthError(400, 'Enter a valid email address.');
   }
-  return username;
+  return email;
 }
 
-export function normalizeDisplayName(value: unknown): string {
-  const name = typeof value === 'string' ? value.trim().slice(0, 80) : '';
+function normalizeDisplayName(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim() : '';
   if (!name) throw new AuthError(400, 'Display name is required.');
+  if (name.length > 80) throw new AuthError(400, 'Display name must be 80 characters or fewer.');
   return name;
 }
 
-export function normalizePassword(value: unknown, label = 'Password'): string {
+function normalizePassword(value: unknown, label = 'Password'): string {
   if (!isStrongPassword(value)) throw new AuthError(400, passwordError(label));
   if (value.length > 200) throw new AuthError(400, `${label} must be 200 characters or fewer.`);
   return value;
@@ -64,6 +67,9 @@ function normalizePermissions(value: unknown): Permission[] {
   const selected = new Set(value as Permission[]);
   const permissions = ALL_PERMISSIONS.filter((p) => selected.has(p));
   if (!permissions.length) throw new AuthError(400, 'Select at least one permission.');
+  if (permissions.includes('inventory.manage') && !permissions.includes('inventory.view')) {
+    throw new AuthError(400, 'Edit assets also needs View inventory.');
+  }
   return permissions;
 }
 
@@ -88,9 +94,11 @@ function verifyPassword(password: string, stored: string): boolean {
   const [scheme, saltHex, hashHex] = stored.split('$');
   if (scheme !== 'scrypt' || !saltHex || !hashHex) return false;
   try {
+    const salt = Buffer.from(saltHex, 'hex');
     const expected = Buffer.from(hashHex, 'hex');
-    const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
-    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    if (salt.length !== 16 || expected.length !== 64) return false;
+    const actual = crypto.scryptSync(password, salt, 64);
+    return crypto.timingSafeEqual(actual, expected);
   } catch {
     return false;
   }
@@ -144,7 +152,6 @@ function authenticateRequest(req: Request): AuthUser | null {
   const token = readCookie(req.headers.cookie, SESSION_COOKIE);
   const user = authUserFromToken(token);
   req.authUser = user ?? undefined;
-  req.authTokenHash = token && user ? tokenHash(token) : undefined;
   return user;
 }
 
@@ -203,7 +210,7 @@ export function listRoles(): Role[] {
   return rows.map(rowToRole);
 }
 
-export function getRole(id: string): Role | null {
+function getRole(id: string): Role | null {
   const row = db.prepare(`${ROLE_SELECT} WHERE r.id = ?`).get(id) as Row | undefined;
   return row ? rowToRole(row) : null;
 }
@@ -251,7 +258,7 @@ export function updateRole(id: string, input: { name?: unknown; description?: un
     ? (typeof input.description === 'string' ? input.description.trim().slice(0, 240) : '')
     : existing.description;
   const permissions = input.permissions !== undefined ? normalizePermissions(input.permissions) : existing.permissions;
-  if (name.toLowerCase() !== existing.name.toLowerCase()) assertRoleNameAvailable(name, id);
+  assertRoleNameAvailable(name, id);
 
   const activeUsers = Number((db.prepare('SELECT COUNT(*) AS c FROM users WHERE role_id = ? AND enabled = 1').get(id) as Row).c);
   if (existing.permissions.includes('users.manage') && !permissions.includes('users.manage') && activeUsers > 0 && countActiveManagers({ roleId: id }) < 1) {
@@ -294,7 +301,7 @@ const USER_SELECT = `
   FROM users u JOIN roles r ON r.id = u.role_id
 `;
 
-export function countUsers(): number {
+function countUsers(): number {
   return Number((db.prepare('SELECT COUNT(*) AS c FROM users').get() as Row).c);
 }
 
@@ -303,12 +310,12 @@ export function listUsers(): User[] {
   return rows.map(rowToUser);
 }
 
-export function getUser(id: string): User | null {
+function getUser(id: string): User | null {
   const row = db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id) as Row | undefined;
   return row ? rowToUser(row) : null;
 }
 
-export function toAuthUser(user: User): AuthUser {
+function toAuthUser(user: User): AuthUser {
   const role = getRole(user.roleId);
   return {
     id: user.id,
@@ -321,7 +328,7 @@ export function toAuthUser(user: User): AuthUser {
 }
 
 export function createUser(input: { username: unknown; displayName: unknown; roleId: unknown; password: unknown; enabled?: unknown }): User {
-  const username = normalizeUsername(input.username);
+  const username = normalizeEmail(input.username);
   const displayName = normalizeDisplayName(input.displayName);
   const password = normalizePassword(input.password);
   const roleId = typeof input.roleId === 'string' ? input.roleId.trim() : '';
@@ -329,7 +336,7 @@ export function createUser(input: { username: unknown; displayName: unknown; rol
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new AuthError(400, 'enabled must be true or false.');
   const enabled = input.enabled === undefined ? true : input.enabled;
   if (db.prepare('SELECT id FROM users WHERE username = ?').get(username)) {
-    throw new AuthError(409, 'A user with this username already exists.');
+    throw new AuthError(409, 'A user with this email already exists.');
   }
   const id = newId('usr');
   const now = nowIso();
@@ -340,13 +347,12 @@ export function createUser(input: { username: unknown; displayName: unknown; rol
   return getUser(id)!;
 }
 
-export function setupAdministrator(input: { username: unknown; displayName: unknown; password: unknown }): User {
+function setupAdministrator(input: { username: unknown; displayName: unknown; password: unknown }): User {
   if (countUsers() > 0) throw new AuthError(400, 'Setup is already complete. Sign in instead.');
-  normalizePassword(input.password);
-  return createUser({ username: input.username, displayName: input.displayName, roleId: ROLE_IDS.admin, password: input.password, enabled: true });
+  return createUser({ username: input.username, displayName: input.displayName, roleId: ROLE_IDS.admin, password: input.password });
 }
 
-export function authenticateUser(usernameRaw: unknown, passwordRaw: unknown): User {
+function authenticateUser(usernameRaw: unknown, passwordRaw: unknown): User {
   const username = typeof usernameRaw === 'string' ? usernameRaw.trim().toLowerCase() : '';
   const password = typeof passwordRaw === 'string' ? passwordRaw : '';
   const row = db.prepare(`
@@ -354,7 +360,7 @@ export function authenticateUser(usernameRaw: unknown, passwordRaw: unknown): Us
     FROM users u WHERE u.username = ?
   `).get(username) as Row | undefined;
   const valid = verifyPassword(password, row?.password_hash ?? DUMMY_PASSWORD_HASH);
-  if (!row || !valid) throw new AuthError(401, 'Invalid username or password.');
+  if (!row || !valid) throw new AuthError(401, 'Invalid email or password.');
   if (!row.enabled) throw new AuthError(403, 'This account is disabled.');
   const now = nowIso();
   db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, row.id);
@@ -371,9 +377,9 @@ export function updateUserAccount(
 
   const displayName = input.displayName !== undefined ? normalizeDisplayName(input.displayName) : existing.displayName;
   const roleId = input.roleId !== undefined ? (typeof input.roleId === 'string' ? input.roleId.trim() : '') : existing.roleId;
+  if (targetId === actorId && roleId !== existing.roleId) throw new AuthError(400, 'You cannot change your own role.');
   const nextRole = getRole(roleId);
   if (!nextRole) throw new AuthError(400, 'Choose a valid role.');
-  if (targetId === actorId && roleId !== existing.roleId) throw new AuthError(400, 'You cannot change your own role.');
 
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new AuthError(400, 'enabled must be true or false.');
   const enabled = input.enabled !== undefined ? input.enabled : existing.enabled;
@@ -392,13 +398,26 @@ export function updateUserAccount(
     throw new AuthError(400, 'Sightline must keep at least one active user who can manage users and roles.');
   }
 
-  const now = nowIso();
   db.prepare(`
-    UPDATE users SET display_name = ?, role_id = ?, enabled = ?, password_hash = ?, updated_at = ? WHERE id = ?
-  `).run(displayName, roleId, enabled ? 1 : 0, newPasswordHash ?? (db.prepare('SELECT password_hash FROM users WHERE id = ?').get(targetId) as Row).password_hash, now, targetId);
+    UPDATE users SET display_name = ?, role_id = ?, enabled = ?, password_hash = COALESCE(?, password_hash), updated_at = ? WHERE id = ?
+  `).run(displayName, roleId, enabled ? 1 : 0, newPasswordHash, nowIso(), targetId);
 
   if (!enabled || newPasswordHash) revokeUserSessions(targetId);
   return { user: getUser(targetId)!, passwordChanged: !!newPasswordHash };
+}
+
+export function changeOwnPassword(userId: string, input: { currentPassword: unknown; password: unknown }): void {
+  if (typeof input.currentPassword !== 'string' || !input.currentPassword) {
+    throw new AuthError(400, 'Enter your current password.');
+  }
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId) as Row | undefined;
+  if (!row || !verifyPassword(input.currentPassword, row.password_hash)) {
+    throw new AuthError(400, 'Current password is not correct.');
+  }
+  if (typeof input.password !== 'string' || !input.password) {
+    throw new AuthError(400, passwordError('New password'));
+  }
+  updateUserAccount(userId, userId, { password: input.password });
 }
 
 export function deleteUserAccount(actorId: string, targetId: string): void {
@@ -424,14 +443,14 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   next();
 }
 
-export function requirePermission(permission: Permission) {
+function authorize(check: (permissions: Permission[]) => boolean) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const user = req.authUser ?? authenticateRequest(req);
     if (!user) {
       res.status(401).json({ error: 'Sign in to continue.' });
       return;
     }
-    if (!user.permissions.includes(permission)) {
+    if (!check(user.permissions)) {
       res.status(403).json({ error: 'You do not have permission to do this.' });
       return;
     }
@@ -439,19 +458,12 @@ export function requirePermission(permission: Permission) {
   };
 }
 
+export function requirePermission(permission: Permission) {
+  return authorize((permissions) => permissions.includes(permission));
+}
+
 export function requireAnyPermission(permissions: Permission[]) {
-  return (req: Request, res: Response, next: NextFunction): void => {
-    const user = req.authUser ?? authenticateRequest(req);
-    if (!user) {
-      res.status(401).json({ error: 'Sign in to continue.' });
-      return;
-    }
-    if (!permissions.some((permission) => user.permissions.includes(permission))) {
-      res.status(403).json({ error: 'You do not have permission to do this.' });
-      return;
-    }
-    next();
-  };
+  return authorize((allowed) => permissions.some((permission) => allowed.includes(permission)));
 }
 
 export function setupSession(req: Request, res: Response): { user: AuthUser } {
@@ -463,7 +475,27 @@ export function setupSession(req: Request, res: Response): { user: AuthUser } {
 
 export function loginSession(req: Request, res: Response): { user: AuthUser } {
   const body = req.body ?? {};
-  const user = authenticateUser(body.username, body.password);
+  const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+  const key = `${req.ip ?? ''}|${username}`;
+  const now = Date.now();
+  const record = loginFailures.get(key);
+  if (record && record.resetAt > now && record.count >= LOGIN_MAX_FAILURES) {
+    throw new AuthError(429, 'Too many sign-in attempts. Wait 15 minutes and try again.');
+  }
+  let user: User;
+  try {
+    user = authenticateUser(body.username, body.password);
+  } catch (err) {
+    if (record && record.resetAt > now) record.count += 1;
+    else loginFailures.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    if (loginFailures.size > 1000) {
+      for (const [entryKey, entry] of loginFailures) {
+        if (entry.resetAt <= now) loginFailures.delete(entryKey);
+      }
+    }
+    throw err;
+  }
+  loginFailures.delete(key);
   issueSession(res, user.id);
   return { user: toAuthUser(user) };
 }

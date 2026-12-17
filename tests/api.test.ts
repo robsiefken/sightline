@@ -184,10 +184,18 @@ before(async () => {
   server.stdout?.on('data', (chunk) => { serverLog += chunk.toString(); });
   server.stderr?.on('data', (chunk) => { serverLog += chunk.toString(); });
   await waitForHealth();
+  const firstStatus = await fetch(`${baseUrl}/api/auth/status`).then((res) => res.json());
+  assert.equal(firstStatus.needsSetup, true);
+  const weakSetup = await fetch(`${baseUrl}/api/auth/setup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin@example.com', displayName: 'API Admin', password: 'weak-password' }),
+  });
+  assert.equal(weakSetup.status, 400);
   const setup = await fetch(`${baseUrl}/api/auth/setup`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'admin', displayName: 'API Admin', password: 'Api-Test-Password-1!' }),
+    body: JSON.stringify({ username: 'admin@example.com', displayName: 'API Admin', password: 'Api-Test-Password-1!' }),
   });
   assert.equal(setup.status, 201);
   sessionCookie = sessionCookieFrom(setup.headers) ?? '';
@@ -379,6 +387,19 @@ test('schedules validate targets, block sample changes and support pause, resume
   assert.equal(publicTarget.status, 400);
   assert.match(publicTarget.json.error, /private networks/i);
 
+  const badHostname = await api('POST', '/api/schedules', {
+    name: 'API test bad hostname', target: 'not a host', mode: 'live', profile: 'quick', protocols: ['snmp'], cadence: 'daily',
+  });
+  assert.equal(badHostname.status, 400);
+  assert.match(badHostname.json.error, /valid hostname/);
+
+  const hostSchedule = await api('POST', '/api/schedules', {
+    name: 'API test hostname schedule', target: 'localhost', mode: 'live', profile: 'quick', protocols: ['snmp'], cadence: 'daily',
+  });
+  assert.equal(hostSchedule.status, 201);
+  assert.equal(hostSchedule.json.schedule.target, 'localhost');
+  assert.equal((await api('DELETE', `/api/schedules/${hostSchedule.json.schedule.id}`)).status, 200);
+
   const created = await api('POST', '/api/schedules', {
     name: 'API test schedule',
     target: '10.250.20.0/24',
@@ -421,7 +442,8 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
     { body: { mode: 'live' }, pattern: /Target is required/ },
     { body: { target: '8.8.8.8', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /private networks/i },
     { body: { target: '10.0.0.0/16', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /limited to 256 addresses/i },
-    { body: { target: 'server.example.local', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /Hostnames are not supported/i },
+    { body: { target: 'bad host!', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /valid hostname/i },
+    { body: { target: 'missing-host.invalid', mode: 'live', profile: 'quick', protocols: ['snmp'] }, pattern: /Could not resolve/ },
     { body: { target: '10.250.1.0/24', mode: 'live', profile: 'custom', protocols: ['ftp'] }, pattern: /at least one collection protocol/i },
   ];
 
@@ -456,6 +478,24 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.equal(finished.status, 'completed');
   assert.ok(finished.discovered > 0);
   assert.ok(finished.logs.some((entry: any) => JSON.stringify(entry).includes('Demo lab mode')));
+
+  // A live scan can target a hostname. The server resolves it to a private IPv4 address.
+  const hostCreated = await api('POST', '/api/scans', {
+    name: 'API test localhost live scan', target: 'localhost', mode: 'live', profile: 'quick', protocols: ['snmp'],
+  });
+  assert.equal(hostCreated.status, 201);
+  const hostScan = hostCreated.json.scan;
+  assert.equal(hostScan.target, 'localhost');
+  let hostFinished = hostScan;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const polled = await api('GET', `/api/scans/${hostScan.id}`);
+    assert.equal(polled.status, 200);
+    hostFinished = polled.json;
+    if (hostFinished.status === 'completed' || hostFinished.status === 'failed') break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  assert.equal(hostFinished.status, 'completed');
+  assert.ok(hostFinished.logs.some((entry: any) => JSON.stringify(entry).includes('resolved to 127.0.0.1')));
 });
 
 test('findings resolve and reopen, update summary counts and validate input', async () => {
@@ -562,7 +602,7 @@ test('auth setup is guarded, APIs require sign-in and sessions can end', async (
   const statusAdmin = await api('GET', '/api/auth/status');
   assert.equal(statusAdmin.status, 200);
   assert.equal(statusAdmin.json.authenticated, true);
-  assert.equal(statusAdmin.json.user.username, 'admin');
+  assert.equal(statusAdmin.json.user.username, 'admin@example.com');
   assert.ok(statusAdmin.json.user.permissions.includes('users.manage'));
 
   const unauthAssets = await request('GET', '/api/assets', undefined, '');
@@ -570,15 +610,25 @@ test('auth setup is guarded, APIs require sign-in and sessions can end', async (
   const unauthHealth = await request('GET', '/api/health', undefined, '');
   assert.equal(unauthHealth.status, 401);
 
-  const secondSetup = await request('POST', '/api/auth/setup', { username: 'other', displayName: 'Other Admin', password: 'Another-Password-1!' }, '');
+  const secondSetup = await request('POST', '/api/auth/setup', { username: 'other@example.com', displayName: 'Other Admin', password: 'Another-Password-1!' }, '');
   assert.equal(secondSetup.status, 400);
   assert.match(secondSetup.json.error, /Setup is already complete/);
 
-  const badLogin = await request('POST', '/api/auth/login', { username: 'admin', password: 'wrong-password' }, '');
+  const badLogin = await request('POST', '/api/auth/login', { username: 'admin@example.com', password: 'wrong-password' }, '');
   assert.equal(badLogin.status, 401);
-  assert.match(badLogin.json.error, /Invalid username or password/);
+  assert.match(badLogin.json.error, /Invalid email or password/);
 
-  const login = await request('POST', '/api/auth/login', { username: 'admin', password: 'Api-Test-Password-1!' }, '');
+  // Repeated sign-in failures are throttled per username and address.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const failed = await request('POST', '/api/auth/login', { username: 'ratelimit1@example.com', password: 'Wrong-Password-1!' }, '');
+    assert.equal(failed.status, 401);
+  }
+  const throttled = await request('POST', '/api/auth/login', { username: 'ratelimit1@example.com', password: 'Wrong-Password-1!' }, '');
+  assert.equal(throttled.status, 429);
+  assert.match(throttled.json.error, /Too many sign-in attempts/);
+  assert.equal((await request('POST', '/api/auth/login', { username: 'admin@example.com', password: 'Api-Test-Password-1!' }, '')).status, 200);
+
+  const login = await request('POST', '/api/auth/login', { username: 'admin@example.com', password: 'Api-Test-Password-1!' }, '');
   assert.equal(login.status, 200);
   assert.ok(login.nextCookie);
   const loggedInStatus = await request('GET', '/api/auth/status', undefined, login.nextCookie ?? '');
@@ -608,6 +658,9 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal(invalidPerms.status, 400);
   const emptyPerms = await api('POST', '/api/roles', { name: 'Empty role', permissions: [] });
   assert.equal(emptyPerms.status, 400);
+  const manageWithoutView = await api('POST', '/api/roles', { name: 'Editors only', permissions: ['inventory.manage'] });
+  assert.equal(manageWithoutView.status, 400);
+  assert.match(manageWithoutView.json.error, /Edit assets also needs View inventory/);
 
   const roleCreated = await api('POST', '/api/roles', {
     name: 'Service Desk',
@@ -627,33 +680,44 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal((await api('DELETE', `/api/roles/${tempRole.json.role.id}`)).status, 200);
 
   const viewerCreated = await api('POST', '/api/users', {
-    username: 'viewer1',
+    username: 'viewer1@example.com',
     displayName: 'Viewer One',
     roleId: 'role_viewer',
     password: 'Viewer-Password-1!',
   });
   assert.equal(viewerCreated.status, 201);
   const viewer = viewerCreated.json.user;
+  assert.equal(viewer.username, 'viewer1@example.com');
   assert.equal(viewer.roleName, 'Viewer');
   assert.equal('password_hash' in viewer, false);
 
   const dupUser = await api('POST', '/api/users', {
-    username: 'viewer1', displayName: 'Other Viewer', roleId: 'role_viewer', password: 'Viewer-Password-2!',
+    username: 'viewer1@example.com', displayName: 'Other Viewer', roleId: 'role_viewer', password: 'Viewer-Password-2!',
   });
   assert.equal(dupUser.status, 409);
+  const nonEmail = await api('POST', '/api/users', {
+    username: 'viewer2', displayName: 'No Email', roleId: 'role_viewer', password: 'Viewer-Password-3!',
+  });
+  assert.equal(nonEmail.status, 400);
+  assert.match(nonEmail.json.error, /valid email address/);
   const badUser = await api('POST', '/api/users', { username: 'x', displayName: '', roleId: 'missing', password: 'short' });
   assert.equal(badUser.status, 400);
   const weakPasswords = ['Ab1!xyz', 'lowercase-pass-1!', 'UPPERCASE-PASS-1!', 'NoNumber-Pass!', 'NoSymbolPass1'];
   for (const [index, password] of weakPasswords.entries()) {
     const weak = await api('POST', '/api/users', {
-      username: `weakpass${index}`, displayName: 'Weak Password', roleId: 'role_viewer', password,
+      username: `weakpass${index}@example.com`, displayName: 'Weak Password', roleId: 'role_viewer', password,
     });
     assert.equal(weak.status, 400);
     assert.match(weak.json.error, /must be at least 8 characters and include 1 uppercase letter, 1 lowercase letter, 1 number and 1 symbol/);
   }
+  const tooLong = await api('POST', '/api/users', {
+    username: 'longpass@example.com', displayName: 'Long Password', roleId: 'role_viewer', password: `Aa1!${'a'.repeat(200)}`,
+  });
+  assert.equal(tooLong.status, 400);
+  assert.match(tooLong.json.error, /200 characters or fewer/);
 
   const deskCreated = await api('POST', '/api/users', {
-    username: 'desk1', displayName: 'Desk One', roleId: customRole.id, password: 'Desk-Password-1!',
+    username: 'desk1@example.com', displayName: 'Desk One', roleId: customRole.id, password: 'Desk-Password-1!',
   });
   assert.equal(deskCreated.status, 201);
 
@@ -665,7 +729,7 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal(weakUpdate.status, 400);
   assert.match(weakUpdate.json.error, /New password must be at least 8 characters/);
 
-  const viewerCookie = await loginCookie('viewer1', 'Viewer-Password-1!');
+  const viewerCookie = await loginCookie('Viewer1@Example.com', 'Viewer-Password-1!');
   assert.equal((await request('GET', '/api/overview', undefined, viewerCookie)).status, 200);
   assert.equal((await request('GET', '/api/assets', undefined, viewerCookie)).status, 200);
   assert.equal((await request('GET', '/api/findings', undefined, viewerCookie)).status, 200);
@@ -677,7 +741,7 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal((await request('PATCH', '/api/findings/fnd_api_test_open', { status: 'resolved' }, viewerCookie)).status, 403);
   assert.equal((await request('PATCH', `/api/users/${viewer.id}`, { displayName: 'Hacked' }, viewerCookie)).status, 403);
 
-  const deskCookie = await loginCookie('desk1', 'Desk-Password-1!');
+  const deskCookie = await loginCookie('desk1@example.com', 'Desk-Password-1!');
   assert.equal((await request('GET', '/api/findings', undefined, deskCookie)).status, 200);
   assert.equal((await request('GET', '/api/scans', undefined, deskCookie)).status, 403);
   assert.equal((await request('PATCH', `/api/users/${viewer.id}`, { displayName: 'Denied' }, deskCookie)).status, 403);
@@ -702,20 +766,20 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal(disableViewer.status, 200);
   assert.equal(disableViewer.json.user.enabled, false);
   assert.equal((await request('GET', '/api/assets', undefined, viewerCookie)).status, 401);
-  const disabledLogin = await request('POST', '/api/auth/login', { username: 'viewer1', password: 'Viewer-Password-1!' }, '');
+  const disabledLogin = await request('POST', '/api/auth/login', { username: 'viewer1@example.com', password: 'Viewer-Password-1!' }, '');
   assert.equal(disabledLogin.status, 403);
 
-  const adminUser = (await api('GET', '/api/users')).json.items.find((item: any) => item.username === 'admin');
+  const adminUser = (await api('GET', '/api/users')).json.items.find((item: any) => item.username === 'admin@example.com');
   assert.ok(adminUser);
   assert.equal((await api('DELETE', `/api/users/${adminUser.id}`)).status, 400);
   assert.equal((await api('PATCH', `/api/users/${adminUser.id}`, { enabled: false })).status, 400);
   assert.equal((await api('PATCH', `/api/users/${adminUser.id}`, { roleId: 'role_viewer' })).status, 400);
 
   const admin2 = await api('POST', '/api/users', {
-    username: 'admin2', displayName: 'Second Admin', roleId: 'role_admin', password: 'Second-Admin-Password-1!',
+    username: 'admin2@example.com', displayName: 'Second Admin', roleId: 'role_admin', password: 'Second-Admin-Password-1!',
   });
   assert.equal(admin2.status, 201);
-  const admin2Cookie = await loginCookie('admin2', 'Second-Admin-Password-1!');
+  const admin2Cookie = await loginCookie('admin2@example.com', 'Second-Admin-Password-1!');
   assert.equal((await request('GET', '/api/users', undefined, admin2Cookie)).status, 200);
   const demoteAdmin2 = await api('PATCH', `/api/users/${admin2.json.user.id}`, { roleId: 'role_viewer' });
   assert.equal(demoteAdmin2.status, 200);
@@ -723,4 +787,80 @@ test('users, custom roles and permissions are enforced across the API', async ()
   // The demoted account keeps its session, but sees the new role permissions at once.
   assert.equal((await request('GET', '/api/users', undefined, admin2Cookie)).status, 403);
   assert.equal((await request('GET', '/api/assets', undefined, admin2Cookie)).status, 200);
+});
+
+test('signed-in users can change their own password without users.manage', async () => {
+  const created = await api('POST', '/api/users', {
+    username: 'selfpass1@example.com', displayName: 'Self Password', roleId: 'role_viewer', password: 'Self-Start-Password-1!',
+  });
+  assert.equal(created.status, 201);
+  const userId = created.json.user.id;
+
+  const anon = await request('PATCH', '/api/account/password', { password: 'Self-New-Password-1!' }, '');
+  assert.equal(anon.status, 401);
+
+  const cookie = await loginCookie('selfpass1@example.com', 'Self-Start-Password-1!');
+  assert.equal((await request('GET', '/api/users', undefined, cookie)).status, 403);
+
+  const missing = await request('PATCH', '/api/account/password', {}, cookie);
+  assert.equal(missing.status, 400);
+  assert.match(missing.json.error, /Enter your current password/);
+  const missingNew = await request('PATCH', '/api/account/password', { currentPassword: 'Self-Start-Password-1!' }, cookie);
+  assert.equal(missingNew.status, 400);
+  assert.match(missingNew.json.error, /New password must be at least 8 characters/);
+  const wrongCurrent = await request('PATCH', '/api/account/password', {
+    currentPassword: 'Wrong-Password-1!', password: 'Self-New-Password-1!',
+  }, cookie);
+  assert.equal(wrongCurrent.status, 400);
+  assert.match(wrongCurrent.json.error, /Current password is not correct/);
+  const weak = await request('PATCH', '/api/account/password', {
+    currentPassword: 'Self-Start-Password-1!', password: 'weak-password-1!',
+  }, cookie);
+  assert.equal(weak.status, 400);
+  assert.match(weak.json.error, /New password must be at least 8 characters/);
+
+  // Extra body fields are ignored: this endpoint only changes the password.
+  const changed = await request('PATCH', '/api/account/password', {
+    currentPassword: 'Self-Start-Password-1!', password: 'Self-New-Password-1!', roleId: 'role_admin', enabled: false,
+  }, cookie);
+  assert.equal(changed.status, 200);
+  assert.ok(changed.nextCookie);
+
+  // The old session ends, the current browser gets a new session, and permissions stay the same.
+  assert.equal((await request('GET', '/api/assets', undefined, cookie)).status, 401);
+  assert.equal((await request('GET', '/api/assets', undefined, changed.nextCookie ?? '')).status, 200);
+  assert.equal((await request('GET', '/api/users', undefined, changed.nextCookie ?? '')).status, 403);
+  assert.equal((await request('POST', '/api/auth/login', { username: 'selfpass1@example.com', password: 'Self-Start-Password-1!' }, '')).status, 401);
+  assert.equal((await request('POST', '/api/auth/login', { username: 'selfpass1@example.com', password: 'Self-New-Password-1!' }, '')).status, 200);
+
+  const users = await api('GET', '/api/users');
+  const row = users.json.items.find((item: any) => item.id === userId);
+  assert.equal(row.roleId, 'role_viewer');
+  assert.equal(row.enabled, true);
+});
+
+// This test runs last because it disables the first administrator.
+test('the last active manager cannot lose the ability to manage users', async () => {
+  const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });
+  assert.equal(roleRes.status, 201);
+  const managerRole = roleRes.json.role;
+  const managerRes = await api('POST', '/api/users', {
+    username: 'manager1@example.com', displayName: 'Manager One', roleId: managerRole.id, password: 'Manager-Password-1!',
+  });
+  assert.equal(managerRes.status, 201);
+  const managerCookie = await loginCookie('manager1@example.com', 'Manager-Password-1!');
+
+  const users = await request('GET', '/api/users', undefined, managerCookie);
+  assert.equal(users.status, 200);
+  const adminUser = users.json.items.find((item: any) => item.username === 'admin@example.com');
+  assert.ok(adminUser);
+  assert.equal((await request('PATCH', `/api/users/${adminUser.id}`, { enabled: false }, managerCookie)).status, 200);
+
+  const strip = await request('PATCH', `/api/roles/${managerRole.id}`, { permissions: ['inventory.view'] }, managerCookie);
+  assert.equal(strip.status, 400);
+  assert.match(strip.json.error, /at least one active user who can manage users and roles/);
+  const deleteRole = await request('DELETE', `/api/roles/${managerRole.id}`, undefined, managerCookie);
+  assert.equal(deleteRole.status, 400);
+  assert.match(deleteRole.json.error, /Move users to another role/);
+  assert.equal((await request('DELETE', `/api/users/${managerRes.json.user.id}`, undefined, managerCookie)).status, 400);
 });

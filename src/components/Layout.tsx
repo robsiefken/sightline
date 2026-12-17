@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, Boxes, ChevronRight, FileBarChart, LayoutDashboard, LogOut, Menu, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X,
+  Bell, Boxes, ChevronDown, ChevronRight, FileBarChart, KeyRound, LayoutDashboard, LogOut, Menu, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X,
   type LucideIcon,
 } from 'lucide-react';
-import type { Permission } from '../../shared/auth';
-import { apiGet, type HealthData } from '../lib/api';
+import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
+import { apiGet, apiPatch, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
-import { Kbd, cx } from './ui';
+import { Field, Kbd, Modal, Spinner, cx } from './ui';
 
 type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean; key: string; any: Permission[] };
 
@@ -43,7 +43,6 @@ function Brand({ compact = false }: { compact?: boolean }) {
       </span>
       <span className="brand__text">
         <strong>Sightline</strong>
-        {!compact && <small>Agentless inventory</small>}
       </span>
     </div>
   );
@@ -52,11 +51,14 @@ function Brand({ compact = false }: { compact?: boolean }) {
 export function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { openScan, refreshTick, user, can, logout } = useAppActions();
+  const { openScan, refreshTick, user, can, logout, toast } = useAppActions();
   const [health, setHealth] = useState<HealthData | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
+  const accountRef = useRef<HTMLDivElement>(null);
 
   const section = location.pathname.split('/')[1] ?? '';
   const pageName = section === 'assets' && location.pathname.split('/')[2] ? 'Asset details' : PAGE_NAMES[section] ?? 'Overview';
@@ -67,7 +69,21 @@ export function Layout() {
     return () => { active = false; };
   }, [location.pathname, refreshTick]);
 
-  useEffect(() => { setMobileOpen(false); }, [location.pathname, location.search]);
+  useEffect(() => { setMobileOpen(false); setAccountOpen(false); }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (accountRef.current && !accountRef.current.contains(e.target as Node)) setAccountOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setAccountOpen(false); };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -110,13 +126,42 @@ export function Layout() {
           <button type="button" className="sidebar__close icon-btn" onClick={() => setMobileOpen(false)} aria-label="Close navigation"><X size={18} /></button>
         </div>
 
-        <div className="workspace-card">
-          <span className="workspace-card__avatar">{initials}</span>
-          <span className="workspace-card__text">
-            <strong>{user.displayName}</strong>
-            <small><span className="workspace-card__dot" /> {user.roleName} · {user.username}</small>
-          </span>
-          <button type="button" className="workspace-card__logout" onClick={() => { void logout(); }} title="Sign out" aria-label="Sign out"><LogOut size={15} /></button>
+        <div className="workspace-card" ref={accountRef}>
+          <button
+            type="button"
+            className="workspace-card__trigger"
+            onClick={() => setAccountOpen((open) => !open)}
+            aria-haspopup="menu"
+            aria-expanded={accountOpen}
+            title="Account menu"
+          >
+            <span className="workspace-card__avatar">{initials}</span>
+            <span className="workspace-card__text">
+              <strong>{user.displayName}</strong>
+              <small><span className="workspace-card__dot" /> {user.roleName} · {user.username}</small>
+            </span>
+            <ChevronDown size={15} className={cx('workspace-card__chevron', accountOpen && 'workspace-card__chevron--open')} />
+          </button>
+          {accountOpen && (
+            <div className="account-menu" role="menu" aria-label="Account menu">
+              <button
+                type="button"
+                role="menuitem"
+                className="account-menu__item"
+                onClick={() => { setAccountOpen(false); setMobileOpen(false); setPasswordModalOpen(true); }}
+              >
+                <KeyRound size={15} /> Change password
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="account-menu__item account-menu__item--danger"
+                onClick={() => { setAccountOpen(false); void logout(); }}
+              >
+                <LogOut size={15} /> Sign out
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="sidebar__label">Workspace</div>
@@ -206,6 +251,96 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
+
+      {passwordModalOpen && (
+        <ChangePasswordModal
+          onClose={() => setPasswordModalOpen(false)}
+          onChanged={() => {
+            setPasswordModalOpen(false);
+            toast('Password changed. Other sessions are signed out.', 'success');
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function ChangePasswordModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!currentPassword) { setError('Enter your current password.'); return; }
+    if (!isStrongPassword(password)) { setError(passwordError('New password')); return; }
+    if (password !== confirm) { setError('Passwords do not match.'); return; }
+    setSaving(true);
+    try {
+      await apiPatch<{ ok: boolean }>('/api/account/password', { currentPassword, password });
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the password.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!saving) onClose(); }}
+      title="Change password"
+      subtitle="Confirm your current password, then choose a new one. Other sessions are signed out."
+      icon={<KeyRound size={20} />}
+      size="sm"
+    >
+      <form onSubmit={submit} className="scan-form">
+        <Field label="Current password" required>
+          <input
+            className="input"
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Your current password"
+            autoComplete="current-password"
+            maxLength={200}
+            autoFocus
+          />
+        </Field>
+        <Field label="New password" required hint={PASSWORD_HINT}>
+          <input
+            className="input"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="At least 8 characters"
+            autoComplete="new-password"
+            maxLength={200}
+          />
+        </Field>
+        <Field label="Confirm new password" required>
+          <input
+            className="input"
+            type="password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            placeholder="Repeat the new password"
+            autoComplete="new-password"
+            maxLength={200}
+          />
+        </Field>
+        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
+        <div className="scan-form__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="submit" className="btn btn--primary" disabled={saving}>
+            {saving ? <><Spinner size={15} /> Saving…</> : 'Change password'}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Pencil, Plus, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Check, Pencil, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
 import type { Permission, Role, User } from '../../shared/auth';
-import { PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../../shared/auth';
+import { ALL_PERMISSIONS, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../../shared/auth';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
@@ -96,7 +96,7 @@ export function UsersRoles() {
         <div className="section-head">
           <div>
             <h2 className="section-title">Users</h2>
-            <p className="page-sub">Each user signs in with a username and password and gets the permissions of their role.</p>
+            <p className="page-sub">Each user signs in with an email address and password and gets the permissions of their role.</p>
           </div>
         </div>
         <div className="card table-card">
@@ -130,7 +130,7 @@ export function UsersRoles() {
                             <span className="user-avatar">{initials(account.displayName, account.username)}</span>
                             <span className="user-cell__text">
                               <strong>{account.displayName} {isSelf && <span className="pill pill--info user-you">You</span>}</strong>
-                              <small className="mono">@{account.username}</small>
+                              <small className="mono">{account.username}</small>
                             </span>
                           </div>
                         </td>
@@ -169,7 +169,6 @@ export function UsersRoles() {
             <h2 className="section-title">Roles &amp; permissions</h2>
             <p className="page-sub">Built-in roles cover common duties. Create custom roles to grant only the permissions a user needs.</p>
           </div>
-          <button type="button" className="btn btn--secondary" onClick={() => setRoleModal((prev) => ({ open: true, key: prev.key + 1 }))}><Plus size={15} /> New role</button>
         </div>
         <div className="role-grid">
           {roles.map((role) => (
@@ -264,7 +263,7 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
     e.preventDefault();
     setError(null);
     if (!displayName.trim()) { setError('Display name is required.'); return; }
-    if (!existing && !username.trim()) { setError('Username is required.'); return; }
+    if (!existing && !username.trim()) { setError('Email is required.'); return; }
     if (!roleId) { setError('Choose a role.'); return; }
     if (!existing && !isStrongPassword(password)) { setError(passwordError()); return; }
     if (existing && password && !isStrongPassword(password)) { setError(passwordError('New password')); return; }
@@ -299,7 +298,7 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
       open
       onClose={() => { if (!saving) onClose(); }}
       title={existing ? 'Edit user' : 'Create user'}
-      subtitle={existing ? 'Update this account, role or password.' : 'The user signs in with this username and password.'}
+      subtitle={existing ? 'Update this account, role or password.' : 'The user signs in with this email address and password.'}
       icon={<UserPlus size={20} />}
       size="md"
     >
@@ -308,8 +307,8 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
           <Field label="Display name" required>
             <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Alex Morgan" maxLength={80} autoFocus />
           </Field>
-          <Field label="Username" required hint={existing ? 'Username cannot be changed.' : 'Used to sign in. Letters, numbers, dots, dashes or underscores.'}>
-            <input className="input mono" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="alex.morgan" maxLength={40} disabled={!!existing} autoComplete="off" spellCheck={false} />
+          <Field label="Email" required hint={existing ? 'Email cannot be changed.' : 'Used to sign in. Example: alex@company.com.'}>
+            <input className="input mono" type="email" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="alex@company.com" maxLength={254} disabled={!!existing} autoComplete="off" spellCheck={false} />
           </Field>
         </div>
         <div className="form-grid form-grid--2">
@@ -318,8 +317,8 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
               {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
             </select>
           </Field>
-          <Field label={existing ? 'New password (optional)' : 'Password'} required={!existing} hint={existing ? `Leave empty to keep the current password. A new password signs the user out everywhere. ${PASSWORD_HINT}` : PASSWORD_HINT}>
-            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={existing ? 'Leave empty to keep it' : 'At least 8 characters'} autoComplete="new-password" />
+          <Field label={existing ? 'New password (optional)' : 'Password'} required={!existing} hint={existing ? `Leave empty to keep the current password. A new password ends existing sessions. ${PASSWORD_HINT}` : PASSWORD_HINT}>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={existing ? 'Leave empty to keep it' : 'At least 8 characters'} autoComplete="new-password" maxLength={200} />
           </Field>
         </div>
         <label className={cx('check-row', isSelf && 'check-row--muted')} title={isSelf ? 'You cannot disable your own account.' : undefined}>
@@ -339,15 +338,23 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
 function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(existing?.name ?? '');
   const [description, setDescription] = useState(existing?.description ?? '');
-  const [selected, setSelected] = useState<Permission[]>(existing?.permissions ?? ['inventory.view']);
+  const [selected, setSelected] = useState<Permission[]>(() => {
+    const initial = existing?.permissions ?? ['inventory.view'];
+    if (initial.includes('inventory.manage') && !initial.includes('inventory.view')) {
+      return ALL_PERMISSIONS.filter((key) => key === 'inventory.view' || initial.includes(key));
+    }
+    return initial;
+  });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   function toggle(permission: Permission) {
     setSelected((prev) => {
-      if (prev.includes(permission)) return prev.filter((item) => item !== permission);
-      const next = new Set([...prev, permission]);
-      return PERMISSIONS.map((item) => item.key).filter((key) => next.has(key));
+      const next = new Set(prev);
+      if (next.has(permission)) next.delete(permission);
+      else next.add(permission);
+      if (permission === 'inventory.manage' && next.has(permission)) next.add('inventory.view');
+      return ALL_PERMISSIONS.filter((key) => next.has(key));
     });
   }
 
@@ -392,9 +399,10 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
           <div className="perm-grid">
             {PERMISSIONS.map((permission) => {
               const active = selected.includes(permission.key);
+              const lockedView = permission.key === 'inventory.view' && selected.includes('inventory.manage');
               return (
                 <label className={cx('perm-option', active && 'perm-option--active')} key={permission.key}>
-                  <input type="checkbox" checked={active} onChange={() => toggle(permission.key)} />
+                  <input type="checkbox" checked={active} disabled={lockedView} onChange={() => toggle(permission.key)} />
                   <span><strong>{permission.label}</strong><small>{permission.description}</small></span>
                 </label>
               );

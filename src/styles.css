@@ -115,6 +115,8 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .brand--compact .brand__text strong { font-size: 19px; color: var(--ink); }
 
 .workspace-card {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -132,7 +134,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
   color: var(--lime-ink);
   font-family: var(--font-display); font-size: 17px; font-weight: 700;
 }
-.workspace-card__text { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.workspace-card__text { flex: 1; display: flex; flex-direction: column; min-width: 0; gap: 2px; }
 .workspace-card__text strong { font-size: 13px; font-weight: 650; color: #fff; letter-spacing: -0.01em; }
 .workspace-card__text small { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: #939eaa; }
 .workspace-card__dot { width: 5px; height: 5px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 0 3px rgba(215, 255, 82, 0.14); }
@@ -1396,23 +1398,56 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 
 /* ── Users & roles ─────────────────────────────────────────── */
 
-.workspace-card__text { flex: 1; min-width: 0; }
 .workspace-card__text strong, .workspace-card__text small { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-card__logout {
-  flex-shrink: 0;
-  display: inline-flex;
+.workspace-card__trigger {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-left: auto;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
   background: transparent;
-  color: #9aa6b2;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
-.workspace-card__logout:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.workspace-card__chevron { flex-shrink: 0; color: #9aa6b2; transition: transform 0.15s ease; }
+.workspace-card__chevron--open { transform: rotate(180deg); }
+.account-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: #11171e;
+  box-shadow: 0 16px 30px -12px rgba(0, 0, 0, 0.6);
+}
+.account-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #d7dee6;
+  font-size: 12.5px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+.account-menu__item:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.account-menu__item--danger { color: #ff9c8f; }
+.account-menu__item--danger:hover { color: #fff; background: rgba(255, 107, 87, 0.16); }
 .access-summary {
   display: flex;
   flex-wrap: wrap;

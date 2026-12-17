@@ -17,7 +17,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!username.trim()) { setError('Enter a username.'); return; }
+    if (!username.trim()) { setError('Enter an email address.'); return; }
     if (setup && !displayName.trim()) { setError('Enter a display name.'); return; }
     if (!password) { setError('Enter a password.'); return; }
     if (setup && !isStrongPassword(password)) { setError(passwordError()); return; }
@@ -50,7 +50,6 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
             </span>
             <span className="auth-brand__text">
               <strong>Sightline</strong>
-              <small>Agentless inventory</small>
             </span>
           </div>
 
@@ -59,17 +58,19 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
           <p className="auth-sub">
             {setup
               ? 'This is the first account for this Sightline workspace. It gets the Administrator role with full access. You can add more users and roles after you sign in.'
-              : 'Sign in with your Sightline username and password to open the inventory workspace.'}
+              : 'Sign in with your Sightline email address and password to open the inventory workspace.'}
           </p>
 
           <form className="scan-form auth-form" onSubmit={submit}>
-            <Field label="Username" required hint={setup ? '2 to 40 characters. Use letters, numbers, dots, dashes or underscores.' : undefined}>
+            <Field label="Email" required hint={setup ? 'Used to sign in. Example: alex@company.com.' : undefined}>
               <input
                 className="input"
+                type={setup ? 'email' : 'text'}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder={setup ? 'admin' : 'Your username'}
-                autoComplete="username"
+                placeholder={setup ? 'admin@example.com' : 'you@example.com'}
+                autoComplete="email"
+                maxLength={254}
                 autoFocus
                 spellCheck={false}
               />
@@ -82,6 +83,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Alex Morgan"
                   autoComplete="name"
+                  maxLength={80}
                 />
               </Field>
             )}
@@ -93,6 +95,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={setup ? 'Create a password' : 'Your password'}
                 autoComplete={setup ? 'new-password' : 'current-password'}
+                maxLength={200}
               />
             </Field>
             {setup && (
@@ -104,6 +107,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
                   onChange={(e) => setConfirm(e.target.value)}
                   placeholder="Repeat the password"
                   autoComplete="new-password"
+                  maxLength={200}
                 />
               </Field>
             )}

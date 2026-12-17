@@ -63,11 +63,11 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!target.trim()) { setError('Enter a target IP address, range or CIDR block.'); return; }
+    if (!target.trim()) { setError('Enter a target IP address, hostname, range or CIDR block.'); return; }
     if (hint.error) { setError(hint.error); return; }
     if (!protocols.length) { setError('Select at least one collection protocol.'); return; }
     if (mode === 'live' && !authorized) { setError('Confirm you are authorized to scan this network.'); return; }
-    if (mode === 'live' && !isPrivateTarget(target)) {
+    if (mode === 'live' && !hint.hostname && !isPrivateTarget(target)) {
       setError('Live scans only target private networks (10/8, 172.16/12, 192.168/16, loopback or link-local). Switch to Demo lab to simulate another address.');
       return;
     }
@@ -141,9 +141,9 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
         </div>
 
         <Field
-          label="Target range"
+          label="Target"
           required
-          hint={hint.error ? undefined : !target ? 'IPv4 address, range (192.168.10.20-60) or CIDR block up to /24.' : hint.count > 0 ? `${hint.count.toLocaleString()} address${hint.count === 1 ? '' : 'es'} will be probed · TCP sweep covers 29 common service ports.` : undefined}
+          hint={hint.error ? undefined : !target ? 'IPv4 address, hostname or FQDN, range (192.168.10.20-60) or CIDR block up to /24.' : hint.hostname ? 'Hostname will be resolved on the server. Live scans must resolve to private IPv4 addresses.' : hint.count > 0 ? `${hint.count.toLocaleString()} address${hint.count === 1 ? '' : 'es'} will be probed · TCP sweep covers 29 common service ports.` : undefined}
           error={hint.error}
         >
           <div className="input-with-icon">
@@ -152,13 +152,14 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
               className="input mono"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              placeholder="192.168.10.0/24"
+              placeholder="192.168.10.0/24 or server.example.local"
+              maxLength={253}
               spellCheck={false}
               autoComplete="off"
             />
           </div>
         </Field>
-        {mode === 'live' && target && !hint.error && !isPrivateTarget(target) && (
+        {mode === 'live' && target && !hint.error && !hint.hostname && !isPrivateTarget(target) && (
           <InlineNotice tone="error">Live scans are limited to private IPv4 networks. Use Demo lab mode to simulate public addresses.</InlineNotice>
         )}
 

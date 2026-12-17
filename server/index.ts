@@ -6,6 +6,7 @@ import type { AssetStatus, CloudProvider, Criticality, Protocol, ScanMode, Sched
 import { maskSecret } from './crypto';
 import {
   AuthError,
+  changeOwnPassword,
   createRole,
   createUser,
   deleteRole,
@@ -58,7 +59,7 @@ import {
   updateSchedule,
   type AssetQuery,
 } from './db';
-import { expandTargets } from './collectors/network';
+import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -97,11 +98,10 @@ function required(value: unknown, label: string, max = 200): string {
   return s;
 }
 
-function isPrivateIp(ip: string): boolean {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = parts;
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    handler(req, res).catch(next);
+  };
 }
 
 const DEFAULT_PROTOCOLS: Record<string, Protocol[]> = {
@@ -151,6 +151,17 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 app.use('/api', requireAuth);
+
+// ── Account ──────────────────────────────────────────────────
+
+app.patch('/api/account/password', (req, res) => {
+  const body = req.body ?? {};
+  const userId = req.authUser!.id;
+  // Only the password changes. Existing self-edit checks stay in place, and the current session gets a new cookie.
+  changeOwnPassword(userId, { currentPassword: body.currentPassword, password: body.password });
+  refreshUserSession(res, userId);
+  res.json({ ok: true });
+});
 
 // ── Health & overview ────────────────────────────────────────
 
@@ -339,24 +350,20 @@ app.get('/api/scans/:id', requireAnyPermission(['discovery.view', 'discovery.run
   res.json(scan);
 });
 
-app.post('/api/scans', requirePermission('discovery.run'), (req, res) => {
+app.post('/api/scans', requirePermission('discovery.run'), asyncRoute(async (req, res) => {
   const body = req.body ?? {};
-  const target = required(body.target, 'Target', 80);
+  const target = required(body.target, 'Target', 253);
   const mode: ScanMode = body.mode === 'demo' ? 'demo' : 'live';
   const profile = Object.prototype.hasOwnProperty.call(PROFILE_LABELS, body.profile) ? body.profile : 'custom';
   const protocols = normalizeProtocols(body.protocols, profile);
 
-  let expanded: ReturnType<typeof expandTargets>;
   try {
-    expanded = expandTargets(target);
+    await resolveTargets(target, {
+      privateOnly: mode === 'live',
+      privateMessage: 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses. Use Demo lab mode to preview with other addresses.',
+    });
   } catch (err) {
     throw new HttpError(400, err instanceof Error ? err.message : 'Invalid target.');
-  }
-  if (mode === 'live') {
-    const nonPrivate = expanded.targets.filter((ip) => !isPrivateIp(ip));
-    if (nonPrivate.length) {
-      throw new HttpError(400, 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Use Demo lab mode to preview with other addresses.');
-    }
   }
 
   const credentialIds: string[] = Array.isArray(body.credentialIds)
@@ -367,7 +374,7 @@ app.post('/api/scans', requirePermission('discovery.run'), (req, res) => {
   addActivity('scan', `${mode === 'demo' ? 'Demo scan' : 'Scan'} started: ${scan.name}`, `${target} · ${protocols.map((p) => p.toUpperCase()).join(', ')} · ${PROFILE_LABELS[profile] ?? profile}`);
   startScan(scan.id);
   res.status(201).json({ scan: getScan(scan.id) });
-});
+}));
 
 // ── Credentials ──────────────────────────────────────────────
 
@@ -558,18 +565,18 @@ app.get('/api/schedules', requireAnyPermission(['discovery.view', 'discovery.run
   res.json({ items: listSchedules() });
 });
 
-app.post('/api/schedules', requirePermission('discovery.run'), (req, res) => {
+app.post('/api/schedules', requirePermission('discovery.run'), asyncRoute(async (req, res) => {
   const body = req.body ?? {};
-  const target = required(body.target, 'Target', 80);
+  const target = required(body.target, 'Target', 253);
   const mode: ScanMode = body.mode === 'demo' ? 'demo' : 'live';
   const profile = Object.prototype.hasOwnProperty.call(PROFILE_LABELS, body.profile) ? body.profile : 'custom';
   const protocols = normalizeProtocols(body.protocols, profile);
   const cadence: Schedule['cadence'] = ['hourly', 'daily', 'weekly'].includes(body.cadence) ? body.cadence : 'daily';
   try {
-    const expanded = expandTargets(target);
-    if (mode === 'live' && expanded.targets.some((ip) => !isPrivateIp(ip))) {
-      throw new Error('Scheduled live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges.');
-    }
+    await resolveTargets(target, {
+      privateOnly: mode === 'live',
+      privateMessage: 'Scheduled live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
+    });
   } catch (err) {
     throw new HttpError(400, err instanceof Error ? err.message : 'Invalid target.');
   }
@@ -580,7 +587,7 @@ app.post('/api/schedules', requirePermission('discovery.run'), (req, res) => {
   });
   addActivity('system', 'Schedule created', `${schedule.name} · ${cadence} · next run ${new Date(schedule.nextRun!).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}`);
   res.status(201).json({ schedule });
-});
+}));
 
 app.patch('/api/schedules/:id', requirePermission('discovery.run'), (req, res) => {
   const body = req.body ?? {};
@@ -620,14 +627,15 @@ app.post('/api/users', requirePermission('users.manage'), (req, res) => {
 });
 
 app.patch('/api/users/:id', requirePermission('users.manage'), (req, res) => {
+  const id = String(req.params.id);
   const body = req.body ?? {};
-  const result = updateUserAccount(req.authUser!.id, String(req.params.id), {
+  const result = updateUserAccount(req.authUser!.id, id, {
     displayName: body.displayName,
     roleId: body.roleId,
     password: body.password,
     enabled: body.enabled,
   });
-  if (result.passwordChanged && String(req.params.id) === req.authUser!.id) refreshUserSession(res, String(req.params.id));
+  if (result.passwordChanged && id === req.authUser!.id) refreshUserSession(res, id);
   res.json({ user: result.user });
 });
 

@@ -20,6 +20,15 @@ import { UsersRoles } from './pages/UsersRoles';
 
 interface ToastItem { id: number; message: string; kind: ToastKind }
 
+function firstAllowedPath(can: (permission: Permission) => boolean): string | null {
+  if (can('inventory.view')) return '/';
+  if (can('users.manage')) return '/users';
+  if (can('discovery.view') || can('discovery.run')) return '/discovery';
+  if (can('integrations.view') || can('integrations.manage')) return '/integrations';
+  if (can('findings.manage')) return '/findings';
+  return null;
+}
+
 export default function App() {
   const [auth, setAuth] = useState<{ loading: boolean; needsSetup: boolean; user: AuthUser | null }>({ loading: true, needsSetup: false, user: null });
 
@@ -104,17 +113,7 @@ function AuthenticatedApp({ user, onLogout }: { user: AuthUser; onLogout: () => 
   const actions = useMemo(() => ({ openScan, toast, refreshTick, bumpRefresh, user, can, logout }), [openScan, toast, refreshTick, bumpRefresh, user, can, logout]);
 
   const canInventory = can('inventory.view');
-  const homePath = canInventory
-    ? '/'
-    : can('users.manage')
-      ? '/users'
-      : (can('discovery.view') || can('discovery.run'))
-        ? '/discovery'
-        : (can('integrations.view') || can('integrations.manage'))
-          ? '/integrations'
-          : can('findings.manage')
-            ? '/findings'
-            : null;
+  const homePath = firstAllowedPath(can);
 
   const denied = (
     <div className="page-stack">

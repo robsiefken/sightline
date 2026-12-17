@@ -69,13 +69,75 @@ function intToIp(value: number): string {
   return [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256).join('.');
 }
 
-/** Parse an IPv4 host, CIDR block (≤ /24, 256 addresses) or a.b.c.d–a.b.c.e range. */
-export function expandTargets(raw: string, maxHosts = 256): { targets: string[]; kind: 'cidr' | 'range' | 'host'; label: string } {
-  const target = raw.trim();
-  if (!target) throw new Error('Enter an IP address, range or CIDR block, for example 192.168.10.0/24.');
-  if (/[a-zA-Z]/.test(target.replace(/^https?:\/\//, ''))) {
-    throw new Error('Enter an IPv4 address, range or CIDR block (for example 192.168.10.0/24). Hostnames are not supported as scan targets.');
+export interface TargetExpansion {
+  targets: string[];
+  kind: 'cidr' | 'range' | 'host' | 'hostname';
+  label: string;
+}
+
+export function isPrivateIp(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+}
+
+const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function isValidHostname(raw: string): boolean {
+  const name = raw.replace(/\.$/, '');
+  if (!name || name.length > 253 || !/[a-z]/i.test(name)) return false;
+  return name.split('.').every((label) => HOST_LABEL_RE.test(label));
+}
+
+async function lookupIPv4(hostname: string, timeoutMs = 5000): Promise<string[]> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const addresses = await Promise.race([
+      dns.lookup(hostname.replace(/\.$/, ''), { all: true, family: 4 }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`DNS lookup for ${hostname} timed out.`)), timeoutMs);
+      }),
+    ]);
+    const ips = Array.from(new Set(addresses.map((address) => address.address)));
+    if (!ips.length) throw new Error(`Could not resolve ${hostname} to an IPv4 address.`);
+    return ips;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('DNS lookup')) throw err;
+    throw new Error(`Could not resolve ${hostname}. Check the spelling and DNS settings.`);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+/** Resolve an IPv4 target, range, CIDR block or hostname/FQDN to IPv4 addresses. */
+export async function resolveTargets(
+  raw: string,
+  options: { maxHosts?: number; privateOnly?: boolean; privateMessage?: string } = {},
+): Promise<TargetExpansion> {
+  const { maxHosts = 256, privateOnly = false, privateMessage } = options;
+  const target = raw.trim();
+  if (!target) throw new Error('Enter an IPv4 address, hostname, range or CIDR block, for example 192.168.10.0/24.');
+  if (/[a-z]/i.test(target)) {
+    if (!isValidHostname(target)) throw new Error('Enter a valid hostname or FQDN, for example server.example.local.');
+    const targets = await lookupIPv4(target);
+    if (targets.length > maxHosts) throw new Error(`${target} resolves to ${targets.length} addresses. Scans are limited to ${maxHosts} addresses.`);
+    if (privateOnly && targets.some((ip) => !isPrivateIp(ip))) {
+      throw new Error(privateMessage ?? 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.');
+    }
+    return { targets, kind: 'hostname', label: target };
+  }
+  const expanded = expandTargets(target, maxHosts);
+  if (privateOnly && expanded.targets.some((ip) => !isPrivateIp(ip))) {
+    throw new Error(privateMessage ?? 'Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges.');
+  }
+  return expanded;
+}
+
+/** Parse an IPv4 host, CIDR block (≤ /24, 256 addresses) or a.b.c.d–a.b.c.e range. */
+function expandTargets(raw: string, maxHosts = 256): TargetExpansion {
+  const target = raw.trim();
+  if (!target) throw new Error('Enter an IPv4 address, range or CIDR block, for example 192.168.10.0/24.');
 
   let first = 0;
   let last = 0;

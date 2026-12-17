@@ -54,7 +54,7 @@ try {
     throw 'Expected a new database to need first-run setup.'
   }
   $setupBody = @{
-    username = 'smoke-admin'
+    username = 'smoke-admin@example.com'
     displayName = 'Smoke Test Admin'
     password = 'SmokeTestPass123!'
   } | ConvertTo-Json

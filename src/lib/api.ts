@@ -160,9 +160,16 @@ export function formatUptime(hours?: number | null): string {
   return `${days}d ${h}h`;
 }
 
-export function hostCountHint(target: string): { count: number; error?: string } {
+export function isHostnameTarget(target: string): boolean {
+  const name = target.trim().replace(/\.$/, '');
+  if (!name || name.length > 253 || !/[a-z]/i.test(name)) return false;
+  return name.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+}
+
+export function hostCountHint(target: string): { count: number; hostname?: boolean; error?: string } {
   const t = target.trim();
   if (!t) return { count: 0 };
+  if (isHostnameTarget(t)) return { count: 1, hostname: true };
   const validIp = (ip: string) => {
     const parts = ip.split('.');
     return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
@@ -187,7 +194,7 @@ export function hostCountHint(target: string): { count: number; error?: string }
     if (n > 256) return { count: 0, error: `That range has ${n.toLocaleString()} addresses. Live scans are limited to 256.` };
     return { count: n };
   }
-  if (!validIp(t)) return { count: 0, error: 'Enter an IPv4 address, range or CIDR block.' };
+  if (!validIp(t)) return { count: 0, error: 'Enter an IPv4 address, hostname, FQDN, range or CIDR block.' };
   return { count: 1 };
 }
 

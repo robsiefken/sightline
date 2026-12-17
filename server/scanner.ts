@@ -22,7 +22,7 @@ import {
   upsertDiscoveredAsset,
 } from './db';
 import { collectCloud } from './collectors/cloud';
-import { expandTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
+import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
 import { wmiCollect, wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
@@ -130,9 +130,12 @@ function failScan(scanId: string, error: unknown): void {
 // ── Live network scan ────────────────────────────────────────
 
 async function runLiveScan(scan: Scan): Promise<void> {
-  const { targets } = expandTargets(scan.target);
-  const total = targets.length;
   const scanId = scan.id;
+  const { targets, kind } = await resolveTargets(scan.target, {
+    privateOnly: true,
+    privateMessage: `Live scans are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. ${scan.target} resolved to an address outside these ranges.`,
+  });
+  const total = targets.length;
   const protocols = new Set<Protocol>(scan.protocols);
 
   // Resolve credential profiles selected for this scan.
@@ -143,6 +146,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
   const sshEntry = credentialEntries.find((e) => e.credential.protocol === 'ssh');
   const wmiEntry = credentialEntries.find((e) => e.credential.protocol === 'wmi');
 
+  if (kind === 'hostname') await log(scanId, `${scan.target} resolved to ${targets.join(', ')}`);
   await log(scanId, `Starting live inventory of ${scan.target} · ${total} address${total === 1 ? '' : 'es'} · TCP probe${protocols.has('snmp') ? ', SNMP' : ''}${protocols.has('wmi') ? ', WMI' : ''}${protocols.has('ssh') ? ', SSH' : ''}`);
   await log(scanId, 'Only read-only queries are sent. No agents are installed on targets.');
 
@@ -428,8 +432,7 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
 
 async function runDemoScan(scan: Scan): Promise<void> {
   const scanId = scan.id;
-  const expanded = expandTargets(scan.target);
-  const { targets } = expanded;
+  const { targets } = await resolveTargets(scan.target);
   const firstInt = ipToInt(targets[0]);
   const lastInt = ipToInt(targets[targets.length - 1]);
   const single = targets.length === 1;

@@ -87,6 +87,65 @@ try {
   }
   Write-Host "OK: WMI query returned $($os.Caption) $($os.Version) on $($os.CSName)."
 
+  $scannerScriptPath = Join-Path $PSScriptRoot 'scanner.ps1'
+  $scannerScriptText = Get-Content -Path $scannerScriptPath -Raw
+  if ($scannerScriptText -notmatch 'loggedOnUser\s*=\s*\$cs\.UserName') {
+    throw 'scanner.ps1 does not collect loggedOnUser from Win32_ComputerSystem.UserName.'
+  }
+  $computerSystem = Get-CimInstance -ClassName Win32_ComputerSystem
+  $loggedOnUser = ([string]$computerSystem.UserName).Trim()
+  if (-not $loggedOnUser) {
+    throw 'Win32_ComputerSystem.UserName is empty. Sign in to Windows with a desktop session and run the smoke test again.'
+  }
+  Write-Host "OK: logged-on user collection returned $loggedOnUser."
+
+  $smokeTarget = '10.250.77.6'
+  $scanBody = @{
+    name = 'Smoke logged-on user scan'
+    target = $smokeTarget
+    mode = 'demo'
+    profile = 'quick'
+    protocols = @('snmp')
+  } | ConvertTo-Json -Depth 4
+  $scanCreated = Invoke-RestMethod -Uri "$baseUrl/api/scans" -Method Post -ContentType 'application/json' -Body $scanBody -WebSession $session -TimeoutSec 10
+  $scanId = $scanCreated.scan.id
+  $scanFinished = $null
+  for ($attempt = 0; $attempt -lt 100; $attempt++) {
+    $scanState = Invoke-RestMethod -Uri "$baseUrl/api/scans/$scanId" -WebSession $session -TimeoutSec 5
+    if ($scanState.status -eq 'completed' -or $scanState.status -eq 'failed') {
+      $scanFinished = $scanState
+      break
+    }
+    Start-Sleep -Milliseconds 150
+  }
+  if (-not $scanFinished) {
+    throw 'Smoke demo scan did not finish within 15 seconds.'
+  }
+  if ($scanFinished.status -ne 'completed') {
+    throw "Smoke demo scan failed: $($scanFinished.error)"
+  }
+  $inventory = Invoke-RestMethod -Uri "$baseUrl/api/assets?search=$smokeTarget&pageSize=50" -WebSession $session -TimeoutSec 10
+  $smokeAsset = @($inventory.items | Where-Object { $_.ip -eq $smokeTarget }) | Select-Object -First 1
+  if (-not $smokeAsset) {
+    throw "Smoke demo scan did not create an asset for $smokeTarget."
+  }
+  $updateBody = @{ loggedOnUser = $loggedOnUser } | ConvertTo-Json
+  $null = Invoke-RestMethod -Uri "$baseUrl/api/assets/$($smokeAsset.id)" -Method Patch -ContentType 'application/json' -Body $updateBody -WebSession $session -TimeoutSec 10
+  $assetProfile = Invoke-RestMethod -Uri "$baseUrl/api/assets/$($smokeAsset.id)" -WebSession $session -TimeoutSec 10
+  if ($assetProfile.asset.loggedOnUser -ne $loggedOnUser) {
+    throw "Asset profile logged-on user is '$($assetProfile.asset.loggedOnUser)', expected '$loggedOnUser'."
+  }
+  $csvPath = Join-Path $TempDir 'assets-smoke.csv'
+  Invoke-WebRequest -Uri "$baseUrl/api/export/assets.csv" -WebSession $session -OutFile $csvPath -UseBasicParsing -TimeoutSec 20
+  $csvRow = @(Import-Csv -Path $csvPath -Encoding UTF8 | Where-Object { $_.'Asset ID' -eq $smokeAsset.id }) | Select-Object -First 1
+  if (-not $csvRow) {
+    throw "CSV export does not include asset $($smokeAsset.id)."
+  }
+  if ($csvRow.'Logged-on user' -ne $loggedOnUser) {
+    throw "CSV export logged-on user is '$($csvRow.'Logged-on user')', expected '$loggedOnUser'."
+  }
+  Write-Host "OK: logged-on user $loggedOnUser appears in the asset profile and CSV export."
+
   $updaterSmoke = Join-Path $PSScriptRoot 'smoke-test-updater.ps1'
   if (-not (Test-Path $updaterSmoke)) {
     throw "Updater smoke test not found at $updaterSmoke."

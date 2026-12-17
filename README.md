@@ -86,7 +86,7 @@ After `npm install` and `npm run build`, run this in PowerShell from the Sightli
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test.ps1
 ```
 
-The script starts `npm start` on a free port with a temporary database. It checks the first-run setup screen, checks that `/api/health` answers without sign-in, creates a temporary administrator, checks `/api/health` and `/api/credentials` as that administrator, and runs one local `Get-CimInstance Win32_OperatingSystem` query. It then runs the updater smoke test described below. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
+The script starts `npm start` on a free port with a temporary database. It checks the first-run setup screen, checks that `/api/health` answers without sign-in, creates a temporary administrator, checks `/api/health` and `/api/credentials` as that administrator, and runs local `Get-CimInstance` queries for `Win32_OperatingSystem` and `Win32_ComputerSystem.UserName`. It then checks that the collected logged-on user appears in an asset profile and the CSV export. It also runs the updater smoke test described below. Then it stops the test server and deletes the temporary database. A successful run prints `Smoke test passed.`
 
 The local query checks the WMI service on the laptop. To test a remote host, add a real WMI profile in Integrations and use the profile test. To check the normal start command, run `npm start` in PowerShell and again in cmd, then open http://localhost:3000.
 

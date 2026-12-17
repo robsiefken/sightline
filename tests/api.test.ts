@@ -1542,6 +1542,11 @@ test('later scans keep manual device edits and wait for approval before replacin
   assert.equal(accepted.json.asset.criticality, 'high');
   assert.equal(accepted.json.manualFields.includes('criticality'), false);
   assert.equal(accepted.json.pendingChanges.some((change: any) => change.field === 'criticality'), false);
+  const acceptedDetail = await api('GET', `/api/assets/${asset.id}`);
+  assert.equal(acceptedDetail.status, 200);
+  const acceptedLog = acceptedDetail.json.activity.find((entry: any) => entry.title === `${asset.hostname} scan change applied`);
+  assert.ok(acceptedLog);
+  assert.equal(acceptedLog.detail, 'Criticality: "critical" → "high"');
 
   const dismissed = await api('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {});
   assert.equal(dismissed.status, 200);

@@ -593,7 +593,7 @@ function TestModal({ credential, onClose, onDone }: { credential: Credential; on
         <InlineNotice tone="neutral">
           Sightline will open one short, read-only {protocolName} session to the target below. Use a host you are authorized to query.
         </InlineNotice>
-        <Field label="Target IP address or hostname" required hint={hostnameTarget ? 'Hostname will be resolved on the server. Tests must resolve to private IPv4 addresses.' : credential.hostHint ? `Host hint on this profile: ${credential.hostHint}` : 'This profile has no host hint. Enter the target IP or hostname.'}>
+        <Field label="Target IP address or hostname" required hint={hostnameTarget ? 'Hostname or FQDN will be resolved on the server. Tests must resolve to private IPv4 addresses.' : credential.hostHint ? `Host hint on this profile: ${credential.hostHint}` : 'This profile has no host hint. Enter the target IP or hostname.'}>
           <input className="input mono" value={host} onChange={(e) => { setHost(e.target.value); setResult(null); }} placeholder="10.20.0.21 or server.example.local" maxLength={253} spellCheck={false} autoFocus />
         </Field>
         {result && (

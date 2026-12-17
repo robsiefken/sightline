@@ -473,7 +473,7 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
             </select>
           </Field>
         </div>
-        <Field label="Target" required hint={hint.error ? undefined : hint.hostname ? 'Hostname will be resolved at the start of each run. Live runs must resolve to private IPv4 addresses.' : hint.count > 0 ? `${pluralize(hint.count, 'address', 'addresses')} per run` : 'IPv4 address, hostname or FQDN, range or CIDR block up to /24.'} error={hint.error}>
+        <Field label="Target" required hint={hint.error ? undefined : hint.hostname ? 'Hostname or FQDN will be resolved at the start of each run. Live runs must resolve to private IPv4 addresses.' : hint.count > 0 ? `${pluralize(hint.count, 'address', 'addresses')} per run` : 'IPv4 address, hostname or FQDN, range or CIDR block up to /24.'} error={hint.error}>
           <input className="input mono" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="10.10.30.0/24 or server.example.local" maxLength={253} spellCheck={false} />
         </Field>
         <div className="form-grid form-grid--2">

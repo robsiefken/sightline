@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
+import { hostCountHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 
@@ -529,6 +530,16 @@ test('hostname validation, DNS lookup and private address edges are handled', as
   assert.deepEqual(local.targets, ['127.0.0.1']);
   await assert.rejects(() => resolveTargets('not a host', { privateOnly: true }), /valid hostname/);
   await assert.rejects(() => resolveTargets('8.8.8.8', { privateOnly: true }), /private networks/);
+
+  assert.deepEqual(hostCountHint('localhost'), { count: 1, hostname: true });
+  assert.deepEqual(hostCountHint(' LOCALHOST. '), { count: 1, hostname: true });
+  for (const bad of ['bad host!', '-bad.example', 'bad-.example', 'localhost..', '10.0.0.0/24abc']) {
+    assert.deepEqual(hostCountHint(bad), { count: 0, error: 'Enter a valid hostname or FQDN, for example server.example.local.' }, bad);
+  }
+  assert.deepEqual(hostCountHint('10.0.0.0/24'), { count: 254 });
+  assert.equal(hostCountHint('10.0.0.0/16').error, 'That block has 65,536 addresses. Live scans are limited to 256 addresses (/24). Split it into smaller ranges.');
+  assert.equal(hostCountHint('10.0.0.20-10.0.0.10').error, 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.');
+  assert.equal(hostCountHint('10.0.0.256').error, 'Invalid IPv4 address. Example: 192.168.10.25.');
 });
 
 test('scan endpoint rejects unsafe or invalid requests and completes a demo scan', async () => {

@@ -143,7 +143,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
         <Field
           label="Target"
           required
-          hint={hint.error ? undefined : !target ? 'IPv4 address, hostname or FQDN, range (192.168.10.20-60) or CIDR block up to /24.' : hint.hostname ? 'Hostname will be resolved on the server. Live scans must resolve to private IPv4 addresses.' : hint.count > 0 ? `${hint.count.toLocaleString()} address${hint.count === 1 ? '' : 'es'} will be probed · TCP sweep covers 29 common service ports.` : undefined}
+          hint={hint.error ? undefined : !target ? 'IPv4 address, hostname or FQDN, range (192.168.10.20-60) or CIDR block up to /24.' : hint.hostname ? 'Hostname or FQDN will be resolved on the server. Live scans must resolve to private IPv4 addresses.' : hint.count > 0 ? `${hint.count.toLocaleString()} address${hint.count === 1 ? '' : 'es'} will be probed · TCP sweep covers 29 common service ports.` : undefined}
           error={hint.error}
         >
           <div className="input-with-icon">

@@ -164,7 +164,10 @@ export function formatUptime(hours?: number | null): string {
 export function hostCountHint(target: string): { count: number; hostname?: boolean; error?: string } {
   const t = target.trim();
   if (!t) return { count: 0 };
-  if (isValidHostname(t)) return { count: 1, hostname: true };
+  if (/[a-z]/i.test(t)) {
+    if (!isValidHostname(t)) return { count: 0, error: 'Enter a valid hostname or FQDN, for example server.example.local.' };
+    return { count: 1, hostname: true };
+  }
   const validIp = (ip: string) => {
     const parts = ip.split('.');
     return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
@@ -172,24 +175,24 @@ export function hostCountHint(target: string): { count: number; hostname?: boole
   if (t.includes('/')) {
     const [ip, prefixRaw] = t.split('/');
     const prefix = Number(prefixRaw);
-    if (!validIp(ip) || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) return { count: 0, error: 'Use an IPv4 CIDR block, for example 192.168.10.0/24.' };
+    if (!validIp(ip) || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) return { count: 0, error: 'Invalid CIDR block. Example: 192.168.10.0/24.' };
     const size = 2 ** (32 - prefix);
-    if (size > 256) return { count: 0, error: `That block has ${size.toLocaleString()} addresses. Live scans are limited to 256 (/24).` };
+    if (size > 256) return { count: 0, error: `That block has ${size.toLocaleString()} addresses. Live scans are limited to 256 addresses (/24). Split it into smaller ranges.` };
     return { count: prefix <= 30 ? size - 2 : size };
   }
   if (t.includes('-')) {
     const [start, endRaw] = t.split('-').map((s) => s.trim());
-    if (!validIp(start)) return { count: 0, error: 'Use a range like 192.168.10.20-60.' };
+    if (!validIp(start)) return { count: 0, error: 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.' };
     const parts = start.split('.');
     const end = endRaw.includes('.') ? endRaw : [...parts.slice(0, 3), endRaw].join('.');
-    if (!validIp(end)) return { count: 0, error: 'Use a range like 192.168.10.20-60.' };
+    if (!validIp(end)) return { count: 0, error: 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.' };
     const toInt = (ip: string) => ip.split('.').reduce((a, p) => a * 256 + Number(p), 0);
     const n = toInt(end) - toInt(start) + 1;
-    if (n < 1) return { count: 0, error: 'The end of the range must be after the start.' };
-    if (n > 256) return { count: 0, error: `That range has ${n.toLocaleString()} addresses. Live scans are limited to 256.` };
+    if (n < 1) return { count: 0, error: 'Invalid IP range. Example: 192.168.10.20-192.168.10.60.' };
+    if (n > 256) return { count: 0, error: `That range has ${n.toLocaleString()} addresses. Live scans are limited to 256 addresses.` };
     return { count: n };
   }
-  if (!validIp(t)) return { count: 0, error: 'Enter an IPv4 address, hostname, FQDN, range or CIDR block.' };
+  if (!validIp(t)) return { count: 0, error: 'Invalid IPv4 address. Example: 192.168.10.25.' };
   return { count: 1 };
 }
 

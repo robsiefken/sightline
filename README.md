@@ -96,7 +96,7 @@ To check only the updater reload behavior, run:
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-updater.ps1
 ```
 
-The updater smoke test creates a temporary Git repository and remote, copies `auto-update.ps1` into it, and pushes a commit that changes only `auto-update.ps1`. It starts the updater supervisor once and checks the logs. The worker must pull the change, log the reload, and start a new worker from disk. The test checks that the supervisor starts only once and that the supervisor process stays alive. A successful run prints `Updater smoke test passed.`
+The updater smoke test creates a temporary Git repository and remote, copies `auto-update.ps1` into it, and pushes a commit that changes only `auto-update.ps1`. It makes a local `package.json` edit in `allowScripts` and checks that the updater restores the file, pulls the change, logs the reload, and starts a new worker from disk. Then it makes a local `package.json` edit outside `allowScripts` and pushes a remote `package.json` change. It checks that the updater does not pull the new commit and logs the failed update check. The test checks that the supervisor starts only once and stays alive. A successful run prints `Updater smoke test passed.`
 
 ## Automatic updates on Windows
 

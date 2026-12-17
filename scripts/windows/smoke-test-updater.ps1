@@ -263,8 +263,108 @@ fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
     throw 'The smoke test unexpectedly started Sightline.'
   }
 
+  # Make a local package.json edit outside allowScripts, then push a remote package.json change.
+  # The updater must not pull the new commit and must log a failed update check.
+  $blockedLocalScript = @'
+const fs = require('fs');
+const packagePath = process.argv[1];
+const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+pkg.description = 'smoke-test-local-blocked-pull';
+fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
+'@
+  $null = & $nodeExe -e $blockedLocalScript $repoPackage
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Could not create the local package.json edit outside allowScripts.'
+  }
+  $blockedDiff = ((Invoke-SmokeGit -ErrorMessage 'Could not check the local package.json edit.' -GitArgs @('-C', $repoDir, 'diff', '--name-only', '--', 'package.json')) | Out-String).Trim()
+  if ($blockedDiff -ne 'package.json') {
+    throw 'The local package.json edit outside allowScripts was not present.'
+  }
+
+  $blockedUpstreamScript = @'
+const fs = require('fs');
+const packagePath = process.argv[1];
+const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+pkg.description = 'smoke-test-upstream-package-change';
+fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
+'@
+  $pushPackage = Join-Path $pushDir 'package.json'
+  $null = & $nodeExe -e $blockedUpstreamScript $pushPackage
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Could not create the remote package.json change for the blocked pull test.'
+  }
+  $null = Invoke-SmokeGit -ErrorMessage 'Could not commit the remote package.json change.' -GitArgs @('-C', $pushDir, 'add', 'package.json')
+  $null = Invoke-SmokeGit -ErrorMessage 'Could not commit the remote package.json change.' -GitArgs @('-C', $pushDir, 'commit', '-m', 'Change package.json for blocked update smoke test')
+  $blockedCommit = ((Invoke-SmokeGit -ErrorMessage 'Could not read the blocked update commit.' -GitArgs @('-C', $pushDir, 'rev-parse', 'HEAD')) | Out-String).Trim()
+  $null = Invoke-SmokeGit -ErrorMessage 'Could not push the remote package.json change.' -GitArgs @('-C', $pushDir, 'push', '--quiet', 'origin', 'main')
+
+  $blockedDeadline = (Get-Date).AddSeconds(20)
+  $blockedLogged = $false
+  while ((Get-Date) -lt $blockedDeadline) {
+    if ($Supervisor.HasExited) {
+      throw "The updater supervisor exited during the blocked pull test with code $($Supervisor.ExitCode)."
+    }
+    if (Test-Path $LogFile) {
+      try {
+        $currentLines = @(Get-Content -Path $LogFile -ErrorAction Stop)
+        $blockedFailures = @($currentLines | Where-Object { $_ -match 'Update check failed: git pull failed\. Check for local file changes on the laptop\.' }).Count
+        if ($blockedFailures -ge 1) {
+          $blockedLogged = $true
+          break
+        }
+      } catch {
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if (-not $blockedLogged) {
+    throw 'Timed out waiting for the updater to log the blocked package.json pull failure.'
+  }
+  Start-Sleep -Milliseconds 500
+  if ($Supervisor.HasExited) {
+    throw "The updater supervisor exited after the blocked pull test with code $($Supervisor.ExitCode)."
+  }
+
+  $finalLines = @(Get-Content -Path $LogFile)
+  $blockedFailures = @($finalLines | Where-Object { $_ -match 'Update check failed: git pull failed\. Check for local file changes on the laptop\.' }).Count
+  $finalPulls = @($finalLines | Where-Object { $_ -match '^\[[^\]]+\] Pulled commit ' }).Count
+  $finalPackageRestores = @($finalLines | Where-Object { $_ -match 'Restored package\.json before update\. Local edits only changed allowScripts\.' }).Count
+  $finalWorkerStarts = @($finalLines | Where-Object { $_ -match '^\[[^\]]+\] Updater started\.' }).Count
+  $finalWorkerErrors = @($finalLines | Where-Object { $_ -match 'Updater worker stopped with an error' }).Count
+  $blockedHead = ((Invoke-SmokeGit -ErrorMessage 'Could not check the repository head after the blocked pull test.' -GitArgs @('-C', $repoDir, 'rev-parse', 'HEAD')) | Out-String).Trim()
+  if ($finalPulls -ne $pulls) {
+    throw 'The updater pulled a commit despite the local package.json edit outside allowScripts.'
+  }
+  if ($finalPackageRestores -ne $packageRestores) {
+    throw 'The updater restored package.json despite local edits outside allowScripts.'
+  }
+  if ($finalWorkerStarts -ne $workerStarts) {
+    throw 'The updater started a new worker despite the blocked pull.'
+  }
+  if ($finalWorkerErrors -ne 0) {
+    throw "The updater worker reported $finalWorkerErrors error(s) during the blocked pull test."
+  }
+  if ($blockedHead -ne $secondCommit) {
+    throw "The updater moved HEAD to $blockedHead instead of keeping $secondCommit."
+  }
+  if ($blockedHead -eq $blockedCommit) {
+    throw 'The updater pulled the blocked commit despite the local package.json edit.'
+  }
+  $blockedPackage = Get-Content -Path $repoPackage -Raw
+  if ($blockedPackage -notmatch 'smoke-test-local-blocked-pull') {
+    throw 'The local package.json edit outside allowScripts disappeared after the blocked pull.'
+  }
+  if ($blockedPackage -match 'smoke-test-upstream-package-change') {
+    throw 'The remote package.json change arrived despite the local edit outside allowScripts.'
+  }
+  $blockedStatus = ((Invoke-SmokeGit -ErrorMessage 'Could not check package.json after the blocked pull.' -GitArgs @('-C', $repoDir, 'status', '--porcelain', '--untracked-files=no', '--', 'package.json')) | Out-String).Trim()
+  if (-not $blockedStatus) {
+    throw 'package.json is clean after the blocked pull test, so the local edit was lost.'
+  }
+
   Write-Host 'OK: auto-update.ps1 restored package.json, pulled a script change and reloaded the worker without a task restart.'
-  Write-Host "    Supervisor starts: $supervisorStarts; worker starts: $workerStarts; package.json restores: $packageRestores; reload requests: $reloadRequests; new script loads: $newScriptStarts"
+  Write-Host 'OK: a local package.json edit outside allowScripts blocked the pull and logged the failure.'
+  Write-Host "    Supervisor starts: $supervisorStarts; worker starts: $workerStarts; package.json restores: $packageRestores; reload requests: $reloadRequests; new script loads: $newScriptStarts; blocked pull failures: $blockedFailures"
   Write-Host 'Updater smoke test passed.'
 } catch {
   $ExitCode = 1

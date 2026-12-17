@@ -7,6 +7,7 @@ import {
   createScan,
   db,
   getAssetByIpOrExternal,
+  getAssetManualState,
   getCloudAccountSecret,
   getCredentialSecret,
   getScan,
@@ -623,17 +624,33 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
     // Any previously synced resource no longer returned by the provider is marked offline.
     const existingCloud = db.prepare('SELECT id, external_id FROM assets WHERE cloud_account_id = ? AND is_demo = 0').all(id) as { id: string; external_id: string | null }[];
     let gone = 0;
+    let pendingOffline = 0;
     const now = nowIso();
     for (const row of existingCloud) {
       if (row.external_id && !seenIds.includes(row.id)) {
-        if (markMissingCloudAssetOffline(row.id, now)) gone += 1;
+        if (markMissingCloudAssetOffline(row.id, now)) {
+          gone += 1;
+          const manualState = getAssetManualState(row.id);
+          if (manualState.pendingChanges.some((change) => change.field === 'status' && change.scannedValue === 'offline')) {
+            pendingOffline += 1;
+          }
+        }
       }
     }
     const count = refreshCloudAssetCount(id);
     updateCloudAccount(id, { status: 'connected', assetCount: count, lastSync: now, lastError: null });
     const notes = [...result.notes];
     if (createdFindings.length) notes.push(`${createdFindings.length} new exposure finding${createdFindings.length === 1 ? '' : 's'} created`);
-    if (gone) notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · marked offline`);
+    if (gone) {
+      if (pendingOffline === 0) {
+        notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · marked offline`);
+      } else if (pendingOffline === gone) {
+        notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · offline change${gone === 1 ? '' : 's'} pending`);
+      } else {
+        const markedOffline = gone - pendingOffline;
+        notes.push(`${gone} resource${gone === 1 ? '' : 's'} no longer returned · ${markedOffline} marked offline · ${pendingOffline} offline change${pendingOffline === 1 ? '' : 's'} pending`);
+      }
+    }
     addActivity('cloud', `${account.name} synced`, `${discovered} new · ${updated} refreshed · ${count} resource${count === 1 ? '' : 's'} in inventory`);
     return { discovered, updated, total: count, notes };
   } catch (err) {

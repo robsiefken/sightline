@@ -414,7 +414,7 @@ export function AssetDetail() {
             {!can('inventory.manage') ? (
               <div className="record-facts ownership-readonly">
                 <div><span>Business criticality</span><strong>{asset.criticality.charAt(0).toUpperCase() + asset.criticality.slice(1)}</strong></div>
-                <div><span>Owner</span><strong>{asset.owner ?? '—'}</strong></div>
+                <div><span>Assigned to</span><strong>{asset.owner ?? '—'}</strong></div>
                 <div><span>Department</span><strong>{asset.department ?? '—'}</strong></div>
                 <div><span>Location</span><strong>{asset.location ?? '—'}</strong></div>
                 <div><span>Tags</span><strong>{asset.tags.length ? asset.tags.join(', ') : '—'}</strong></div>
@@ -433,7 +433,7 @@ export function AssetDetail() {
                 </label>
                 <div className="form-grid form-grid--2">
                   <label className="field">
-                    <span className="field__label">Owner</span>
+                    <span className="field__label">Assigned to</span>
                     <input className="input" value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="Team or person" />
                   </label>
                   <label className="field">
@@ -737,7 +737,7 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
             <p className="form-section__sub">Human facts that no protocol can tell us.</p>
           </div>
           <div className="form-grid form-grid--2">
-            <Field label="Owner"><input className="input" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
+            <Field label="Assigned to"><input className="input" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
             <Field label="Department"><input className="input" value={form.department} onChange={(e) => setField('department', e.target.value)} maxLength={120} /></Field>
           </div>
           <Field label="Location"><input className="input" value={form.location} onChange={(e) => setField('location', e.target.value)} maxLength={120} /></Field>

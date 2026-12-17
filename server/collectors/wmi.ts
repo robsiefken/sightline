@@ -92,6 +92,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   serial = $bios.SerialNumber
   os = $os.Caption
   osVersion = $os.Version
+  loggedOnUser = $cs.UserName
   lastBoot = $os.LastBootUpTime
   cpu = $cpu.Name
   cores = $cs.NumberOfLogicalProcessors
@@ -120,7 +121,7 @@ try {
   $nic = Get-CimInstance -CimSession $s -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
-    os = $os.Caption; osVersion = $os.Version; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
+    os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
     cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
   } | ConvertTo-Json -Compress -Depth 3
@@ -221,6 +222,7 @@ export async function wmiCollect(host: string, cfg: WmiConfig): Promise<WmiFact>
     serial: data.serial && !/to be filled|default string|none/i.test(String(data.serial)) ? String(data.serial) : null,
     os: osCaption,
     osVersion: data.osVersion ? String(data.osVersion) : null,
+    loggedOnUser: data.loggedOnUser ? String(data.loggedOnUser).trim() || null : null,
     cpuModel: data.cpu ? String(data.cpu).replace(/\s+/g, ' ').trim() : null,
     cpuCores: Number.isFinite(cores) && cores > 0 ? cores : null,
     memoryGb: Number.isFinite(memoryBytes) && memoryBytes > 0 ? Math.round(memoryBytes / 1024 ** 3) : null,

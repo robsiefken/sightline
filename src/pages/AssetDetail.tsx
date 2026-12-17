@@ -219,6 +219,9 @@ export function AssetDetail() {
             </div>
             <div className="fact-grid">
               <Fact label="Operating system" value={asset.os ? `${asset.os}${asset.osVersion ? ` ${asset.osVersion}` : ''}` : 'Unknown'} />
+              {(asset.loggedOnUser || /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`)) && (
+                <Fact label="Logged-on user" value={asset.loggedOnUser ?? 'None'} mono={!!asset.loggedOnUser} />
+              )}
               <Fact label="Firmware" value={asset.firmware ?? '—'} mono />
               <Fact label="Manufacturer" value={asset.manufacturer ?? '—'} />
               <Fact label="Model" value={asset.model ?? '—'} />

@@ -45,6 +45,7 @@ export interface Asset {
   serial: string | null;
   os: string | null;
   osVersion: string | null;
+  loggedOnUser: string | null;
   firmware: string | null;
   status: AssetStatus;
   criticality: Criticality;

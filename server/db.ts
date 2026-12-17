@@ -98,6 +98,7 @@ export function initSchema(): void {
       vlan TEXT,
       gateway TEXT,
       uptime_hours INTEGER,
+      logged_on_user TEXT,
       cpu_model TEXT,
       cpu_cores INTEGER,
       memory_gb REAL,
@@ -253,6 +254,11 @@ export function initSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   `);
 
+  const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as Row[];
+  if (!assetColumns.some((column) => column.name === 'logged_on_user')) {
+    db.exec('ALTER TABLE assets ADD COLUMN logged_on_user TEXT');
+  }
+
   const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];
   if (!sessionColumns.some((column) => column.name === 'ip_address')) {
     db.exec("ALTER TABLE sessions ADD COLUMN ip_address TEXT NOT NULL DEFAULT ''");
@@ -312,6 +318,7 @@ function rowToAsset(row: Row): Asset {
     vlan: row.vlan ?? null,
     gateway: row.gateway ?? null,
     uptimeHours: row.uptime_hours ?? null,
+    loggedOnUser: row.logged_on_user ?? null,
     cpuModel: row.cpu_model ?? null,
     cpuCores: row.cpu_cores ?? null,
     memoryGb: row.memory_gb ?? null,
@@ -492,6 +499,7 @@ export function upsertDiscoveredAsset(
       vlan: input.vlan ?? null,
       gateway: input.gateway ?? null,
       uptimeHours: input.uptimeHours ?? null,
+      loggedOnUser: input.loggedOnUser ?? null,
       cpuModel: input.cpuModel ?? null,
       cpuCores: input.cpuCores ?? null,
       memoryGb: input.memoryGb ?? null,
@@ -516,9 +524,10 @@ export function upsertDiscoveredAsset(
         id, external_id, hostname, ip, mac, type, manufacturer, model, serial, os, os_version, firmware,
         status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
         cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
-        cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at
+        cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at,
+        logged_on_user
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
@@ -527,7 +536,7 @@ export function upsertDiscoveredAsset(
       asset.cpuCores, asset.memoryGb, asset.diskGb, JSON.stringify(asset.openPorts), JSON.stringify(asset.sources),
       JSON.stringify(asset.tags), asset.notes, asset.cloudProvider, asset.cloudRegion, asset.cloudAccountId,
       asset.instanceType, asset.firstSeen, asset.lastSeen, asset.lastScanId, asset.isDemo ? 1 : 0, asset.createdAt,
-      asset.updatedAt,
+      asset.updatedAt, asset.loggedOnUser,
     );
     return { asset, created: true };
   }
@@ -545,6 +554,9 @@ export function upsertDiscoveredAsset(
       (merged as any)[key] = incoming;
     }
   }
+  if (Object.prototype.hasOwnProperty.call(input, 'loggedOnUser')) {
+    merged.loggedOnUser = input.loggedOnUser ?? null;
+  }
   if (input.type && ASSET_TYPES.includes(input.type) && !(existing.type !== 'unknown' && input.type === 'unknown')) {
     merged.type = input.type;
   }
@@ -561,14 +573,14 @@ export function upsertDiscoveredAsset(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
-      gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
+      gateway = ?, uptime_hours = ?, logged_on_user = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
   `).run(
     merged.externalId, merged.hostname, merged.ip, merged.mac, merged.type, merged.manufacturer, merged.model,
     merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
-    merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.cpuModel, merged.cpuCores,
+    merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser, merged.cpuModel, merged.cpuCores,
     merged.memoryGb, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,

@@ -326,9 +326,9 @@ function describeAssetChanges(changed: string[], before: any, after: any): strin
   ).join('; ');
 }
 
-function withActivityActor(detail: string, req: Request): string {
+function withActivityActor(detail: string, req: Request, action = 'Edited by'): string {
   const actor = req.authUser?.displayName?.trim() || req.authUser?.username || 'Unknown user';
-  return detail ? `${detail} · Edited by ${actor}` : `Edited by ${actor}`;
+  return detail ? `${detail} · ${action} ${actor}` : `${action} ${actor}`;
 }
 
 const ADMIN_TEXT_LIMITS: Record<string, number> = {
@@ -428,7 +428,7 @@ app.delete('/api/assets/:id', requirePermission('inventory.manage'), (req, res) 
   const existing = getAsset(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Asset not found.');
   deleteAsset(existing.id);
-  addActivity('asset', `${existing.hostname} removed`, `Asset record deleted from inventory${existing.ip ? ` (${existing.ip})` : ''}`);
+  addActivity('asset', `${existing.hostname} removed`, withActivityActor(`Asset record deleted from inventory${existing.ip ? ` (${existing.ip})` : ''}`, req, 'Removed by'));
   res.json({ ok: true });
 });
 

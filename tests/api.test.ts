@@ -1566,6 +1566,14 @@ test('later scans keep manual device edits and wait for approval before replacin
   assert.equal(acceptedTags.json.manualFields.includes('tags'), false);
   assert.deepEqual(acceptedTags.json.pendingChanges, []);
   assert.equal((await api('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {})).status, 404);
+
+  const removed = await api('DELETE', `/api/assets/${asset.id}`);
+  assert.equal(removed.status, 200);
+  const overview = await api('GET', '/api/overview');
+  assert.equal(overview.status, 200);
+  const removalEntry = overview.json.recentActivity.find((entry: any) => entry.title === `${asset.hostname} removed`);
+  assert.ok(removalEntry);
+  assert.match(removalEntry.detail, /Asset record deleted from inventory.* · Removed by API Admin$/);
 });
 
 test('administrator edits to scan-collected fields stay after a later discovery scan', async () => {

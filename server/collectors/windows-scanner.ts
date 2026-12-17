@@ -204,6 +204,7 @@ export async function windowsScannerCollect(
     return windowsScannerFactFromData(report.data, host);
   } catch (err) {
     if (timer) clearTimeout(timer);
+    activeDeployments.delete(token);
     await launch(host, cfg, scannerCleanupScript(config), 15000).catch(() => {});
     throw err;
   } finally {

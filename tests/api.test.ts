@@ -1400,6 +1400,41 @@ test('Windows scanner deployment handles callbacks, cleans up on failure and fal
   assert.ok(fallbackLaunches[1].includes(`Remove-Item -LiteralPath '${workDir}'`));
 });
 
+test('Windows scanner deployment timeout removes the token and starts cleanup', async () => {
+  const launches: string[] = [];
+  let token = '';
+  const launch: typeof import('../server/collectors/wmi').launchWmiPowerShell = async (_host, _cfg, script) => {
+    launches.push(script);
+    if (!token) {
+      token = /\$Token = '([^']+)'/.exec(script)?.[1] ?? '';
+      assert.ok(token);
+      assert.ok(getWindowsScannerPayload(token, 'scanner.ps1'));
+    } else {
+      assert.equal(getWindowsScannerPayload(token, 'scanner.ps1'), null);
+      assert.equal(getWindowsScannerPayload(token, 'service.cs'), null);
+    }
+    return { backend: 'impacket', stdout: '', stderr: '' };
+  };
+  await assert.rejects(
+    () => windowsScannerCollect('10.0.0.44', { username: 'administrator', password: 'secret' }, {
+      callbackBaseUrl: 'http://127.0.0.1:3000', timeoutMs: 30, launch,
+    }),
+    /did not return data within/,
+  );
+  assert.ok(token);
+  assert.equal(getWindowsScannerPayload(token, 'scanner.ps1'), null);
+  assert.equal(getWindowsScannerPayload(token, 'service.cs'), null);
+  assert.equal(handleWindowsScannerResult(token, { ok: true, data: {} }).status, 404);
+  assert.equal(launches.length, 2);
+  const serviceName = /\$ServiceName = '([^']+)'/.exec(launches[0])?.[1];
+  const workDir = /\$WorkDir = '([^']+)'/.exec(launches[0])?.[1];
+  assert.ok(serviceName);
+  assert.ok(workDir);
+  assert.match(launches[1], new RegExp(`sc\\.exe stop '${serviceName}'`));
+  assert.match(launches[1], new RegExp(`sc\\.exe delete '${serviceName}'`));
+  assert.ok(launches[1].includes(`Remove-Item -LiteralPath '${workDir}'`));
+});
+
 test('later scans keep manual device edits and wait for approval before replacing them', async () => {
   const target = '10.250.77.6';
   async function runDemoScan(name: string) {

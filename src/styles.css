@@ -820,6 +820,18 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .trail-stats div { display: flex; flex-direction: column; gap: 3px; }
 .trail-stats span { font-family: var(--font-mono); font-size: 8.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .trail-stats strong { font-size: 12px; font-weight: 650; }
+.pending-changes-card { border-color: #eed8aa; background: linear-gradient(180deg, #fffaf0, var(--card) 52%); }
+.pending-change-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.pending-change-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 14px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card-2); }
+.pending-change-row__head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pending-change-row__head strong { font-size: 12.5px; }
+.pending-change-row__head small { font-size: 10.8px; color: var(--muted); }
+.pending-change-values { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; grid-column: 1 / -1; }
+.pending-change-values > div { flex: 1; min-width: 140px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); }
+.pending-change-values span { display: block; font-family: var(--font-mono); font-size: 8.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
+.pending-change-values strong { font-size: 12px; overflow-wrap: anywhere; }
+.pending-change-actions { display: flex; gap: 6px; justify-content: flex-end; }
+@media (max-width: 700px) { .pending-change-row { grid-template-columns: 1fr; } .pending-change-actions { justify-content: flex-start; flex-wrap: wrap; } }
 .timeline { display: flex; flex-direction: column; }
 .timeline__item { display: flex; align-items: flex-start; gap: 9px; padding: 7px 0; }
 .timeline__dot { width: 8px; height: 8px; border-radius: 50%; background: #b9b3a7; flex-shrink: 0; margin-top: 5px; box-shadow: 0 0 0 3px rgba(185, 179, 167, 0.2); }

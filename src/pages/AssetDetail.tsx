@@ -3,9 +3,9 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetStatus, AssetType, Criticality, DiscoverySource, Finding } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding } from '../../shared/types';
 import {
-  ASSET_TYPE_LABELS, apiGet, apiPatch, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
+  ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
@@ -124,6 +124,30 @@ const SOURCE_DESCRIPTION: Record<Exclude<DiscoverySource, 'manual'>, string> = {
   network: 'TCP/HTTP probe',
 };
 
+const PENDING_FIELD_LABELS: Record<string, string> = {
+  externalId: 'External ID', hostname: 'Hostname', ip: 'IP address', mac: 'MAC address', type: 'Device type',
+  manufacturer: 'Manufacturer', model: 'Model', serial: 'Serial number', os: 'Operating system', osVersion: 'OS version',
+  loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Business criticality',
+  location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
+  gateway: 'Default gateway', uptimeHours: 'Uptime (hours)', cpuModel: 'Processor', cpuCores: 'CPU threads',
+  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', tags: 'Tags', notes: 'Notes', cloudProvider: 'Cloud provider',
+  cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
+};
+
+function formatPendingValue(field: string, value: AssetPendingChange['currentValue']): string {
+  if (value === null || value === undefined || value === '') return 'None';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : 'None';
+  if (field === 'type') return ASSET_TYPE_LABELS[value as AssetType] ?? String(value);
+  if (field === 'criticality' || field === 'status') return String(value).charAt(0).toUpperCase() + String(value).slice(1);
+  return String(value);
+}
+
+function pendingSourceLabel(source: DiscoverySource): string {
+  if (source === 'network') return 'Network probe';
+  if (source === 'manual') return 'Manual';
+  return SOURCE_DESCRIPTION[source];
+}
+
 export function AssetDetail() {
   const { id } = useParams<{ id: string }>();
   const { openScan, toast, bumpRefresh, refreshTick, can } = useAppActions();
@@ -134,6 +158,7 @@ export function AssetDetail() {
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
+  const [busyPending, setBusyPending] = useState<string | null>(null);
   const [editDeviceOpen, setEditDeviceOpen] = useState(false);
 
   function load(showSpinner = false) {
@@ -174,7 +199,7 @@ export function AssetDetail() {
     );
   }
 
-  const { asset, findings, activity, lastScan } = data;
+  const { asset, findings, activity, lastScan, pendingChanges } = data;
   const iconColor = TYPE_COLORS[asset.type];
   const openFindings = findings.filter((f) => f.status === 'open');
   const resolvedFindings = findings.filter((f) => f.status === 'resolved');
@@ -199,7 +224,7 @@ export function AssetDetail() {
     if (!form || !asset) return;
     setSaving(true);
     try {
-      const res = await apiPatch<{ asset: Asset }>(`/api/assets/${asset.id}`, {
+      const res = await apiPatch<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(`/api/assets/${asset.id}`, {
         criticality: form.criticality,
         owner: form.owner.trim() || null,
         location: form.location.trim() || null,
@@ -207,7 +232,7 @@ export function AssetDetail() {
         notes: form.notes,
         tags: form.tags,
       });
-      setData((prev) => (prev ? { ...prev, asset: res.asset } : prev));
+      setData((prev) => (prev ? { ...prev, asset: res.asset, manualFields: res.manualFields, pendingChanges: res.pendingChanges } : prev));
       setForm(toForm(res.asset));
       toast('Asset record saved.', 'success');
       bumpRefresh();
@@ -215,6 +240,25 @@ export function AssetDetail() {
       toast(err instanceof Error ? err.message : 'Could not save the asset.', 'error');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function resolvePending(field: string, action: 'accept' | 'dismiss') {
+    if (!asset) return;
+    setBusyPending(`${field}:${action}`);
+    try {
+      const res = await apiPost<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(
+        `/api/assets/${asset.id}/pending-changes/${encodeURIComponent(field)}/${action}`,
+        {},
+      );
+      setData((prev) => (prev ? { ...prev, asset: res.asset, manualFields: res.manualFields, pendingChanges: res.pendingChanges } : prev));
+      setForm(toForm(res.asset));
+      toast(action === 'accept' ? 'Applied the scan value.' : 'Kept the manual value.', 'success');
+      bumpRefresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not resolve the scan change.', 'error');
+    } finally {
+      setBusyPending(null);
     }
   }
 
@@ -290,6 +334,62 @@ export function AssetDetail() {
 
       <div className="detail-grid">
         <div className="detail-main">
+          {pendingChanges.length > 0 && (
+            <section className="card pending-changes-card">
+              <div className="card__head">
+                <div>
+                  <h2 className="card__title">Scan changes for manual fields</h2>
+                  <p className="card__sub">A later scan found different data. Your manual values stay in place until you choose.</p>
+                </div>
+                <span className="pill pill--amber">{pendingChanges.length} pending</span>
+              </div>
+              <div className="pending-change-list">
+                {pendingChanges.map((change) => {
+                  const acceptKey = `${change.field}:accept`;
+                  const dismissKey = `${change.field}:dismiss`;
+                  return (
+                    <div className="pending-change-row" key={change.field}>
+                      <div className="pending-change-row__head">
+                        <strong>{PENDING_FIELD_LABELS[change.field] ?? change.field}</strong>
+                        <small>{pendingSourceLabel(change.source)} · {timeAgo(change.detectedAt)}</small>
+                      </div>
+                      <div className="pending-change-values">
+                        <div>
+                          <span>Manual value</span>
+                          <strong>{formatPendingValue(change.field, change.currentValue)}</strong>
+                        </div>
+                        <ChevronRight size={15} />
+                        <div>
+                          <span>Scan value</span>
+                          <strong>{formatPendingValue(change.field, change.scannedValue)}</strong>
+                        </div>
+                      </div>
+                      {can('inventory.manage') && (
+                        <div className="pending-change-actions">
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--sm"
+                            onClick={() => resolvePending(change.field, 'accept')}
+                            disabled={!!busyPending}
+                          >
+                            {busyPending === acceptKey ? <Spinner size={13} /> : <Check size={14} />} Use scan value
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            onClick={() => resolvePending(change.field, 'dismiss')}
+                            disabled={!!busyPending}
+                          >
+                            {busyPending === dismissKey ? <Spinner size={13} /> : <X size={14} />} Keep manual value
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           <section className="card">
             <div className="card__head">
               <div>
@@ -536,8 +636,8 @@ export function AssetDetail() {
         <DeviceEditModal
           asset={asset}
           onClose={() => setEditDeviceOpen(false)}
-          onSaved={(updated) => {
-            setData((prev) => (prev ? { ...prev, asset: updated } : prev));
+          onSaved={(updated, state) => {
+            setData((prev) => (prev ? { ...prev, asset: updated, ...(state ?? {}) } : prev));
             setForm(toForm(updated));
             setEditDeviceOpen(false);
             toast('Device saved.', 'success');
@@ -562,7 +662,7 @@ function optionalNumber(value: string, label: string, integer = false): number |
 function DeviceEditModal({ asset, onClose, onSaved }: {
   asset: Asset;
   onClose: () => void;
-  onSaved: (asset: Asset) => void;
+  onSaved: (asset: Asset, state?: { manualFields: string[]; pendingChanges: AssetPendingChange[] }) => void;
 }) {
   const [form, setForm] = useState<DeviceEditForm>(() => toDeviceEditForm(asset));
   const [tagInput, setTagInput] = useState('');
@@ -629,8 +729,8 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
     }
     setSaving(true);
     try {
-      const res = await apiPatch<{ asset: Asset }>(`/api/assets/${asset.id}`, payload);
-      onSaved(res.asset);
+      const res = await apiPatch<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(`/api/assets/${asset.id}`, payload);
+      onSaved(res.asset, { manualFields: res.manualFields, pendingChanges: res.pendingChanges });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the device.');
     } finally {
@@ -648,7 +748,7 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
       size="lg"
     >
       <form onSubmit={submit} className="scan-form" noValidate>
-        <InlineNotice tone="neutral">Changes to scan-collected fields stay until a later scan updates the asset.</InlineNotice>
+        <InlineNotice tone="neutral">Manually edited fields are protected. If a later scan finds a different value, Sightline shows the change and waits for your choice.</InlineNotice>
 
         <section className="form-section">
           <div className="form-section__head"><h3 className="form-section__title">Identity</h3></div>

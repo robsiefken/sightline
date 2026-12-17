@@ -43,6 +43,7 @@ import {
   deleteSchedule,
   failStaleScans,
   getAsset,
+  getAssetManualState,
   getCloudAccount,
   getCredential,
   getDataCounts,
@@ -57,6 +58,7 @@ import {
   listFindings,
   listScans,
   listSchedules,
+  resolveAssetPendingChange,
   setFindingStatus,
   TYPE_LABELS,
   updateAssetDetails,
@@ -297,7 +299,8 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   const findings = listFindings({ assetId: asset.id });
   const activity = listActivity(200).filter((a) => a.assetId === asset.id).slice(0, 10);
   const lastScan = asset.lastScanId ? getScan(asset.lastScanId) : null;
-  res.json({ asset, findings, activity, lastScan });
+  const manualState = getAssetManualState(asset.id);
+  res.json({ asset, findings, activity, lastScan, ...manualState });
 });
 
 const BASIC_ASSET_EDIT_FIELDS = new Set(['criticality', 'status', 'owner', 'location', 'department', 'notes', 'tags']);
@@ -373,7 +376,21 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
   const updated = updateAssetDetails(existing.id, patch);
   const changed = Object.keys(patch).filter((k) => JSON.stringify((existing as any)[k]) !== JSON.stringify((updated as any)[k]));
   if (changed.length) addActivity('asset', `${existing.hostname} updated`, `Changed ${changed.join(', ')}`, existing.id);
-  res.json({ asset: updated });
+  res.json({ asset: updated, ...getAssetManualState(existing.id) });
+});
+
+app.post('/api/assets/:id/pending-changes/:field/:action', requirePermission('inventory.manage'), (req, res) => {
+  const existing = getAsset(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Asset not found.');
+  const action = String(req.params.action);
+  if (action !== 'accept' && action !== 'dismiss') throw new HttpError(400, 'Action must be accept or dismiss.');
+  const field = String(req.params.field);
+  const state = resolveAssetPendingChange(existing.id, field, action);
+  if (!state) throw new HttpError(404, 'Pending scan change not found.');
+  const asset = getAsset(existing.id)!;
+  if (action === 'accept') addActivity('asset', `${asset.hostname} scan change applied`, `Applied scanned value for ${field}`, asset.id);
+  else addActivity('asset', `${asset.hostname} manual value kept`, `Kept manual value for ${field}`, asset.id);
+  res.json({ asset, ...state });
 });
 
 app.delete('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {

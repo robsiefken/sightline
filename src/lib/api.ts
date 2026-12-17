@@ -1,6 +1,6 @@
 import { isPrivateIp, isValidHostname } from '../../shared/network';
 import type {
-  Activity, Asset, AssetStatus, AssetType, CloudAccount, Credential, Finding, OverviewData, Scan, Schedule, Severity, WmiRuntime,
+  Activity, Asset, AssetManualState, AssetStatus, AssetType, CloudAccount, Credential, Finding, OverviewData, Scan, Schedule, Severity, WmiRuntime,
 } from '../../shared/types';
 
 export type HealthData = {
@@ -59,6 +59,8 @@ export interface AssetDetailResponse {
   findings: Finding[];
   activity: Activity[];
   lastScan: Scan | null;
+  manualFields: AssetManualState['manualFields'];
+  pendingChanges: AssetManualState['pendingChanges'];
 }
 
 export interface AssetsMeta {

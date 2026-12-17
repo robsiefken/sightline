@@ -1247,6 +1247,75 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(missingResult.status, 404);
 });
 
+test('later scans keep manual device edits and wait for approval before replacing them', async () => {
+  const target = '10.250.77.6';
+  async function runDemoScan(name: string) {
+    const created = await api('POST', '/api/scans', { name, target, mode: 'demo', profile: 'quick', protocols: ['snmp'] });
+    assert.equal(created.status, 201);
+    let finished = created.json.scan;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const polled = await api('GET', `/api/scans/${created.json.scan.id}`);
+      assert.equal(polled.status, 200);
+      finished = polled.json;
+      if (finished.status === 'completed' || finished.status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal(finished.status, 'completed');
+  }
+
+  await runDemoScan('Manual edit protection seed scan');
+  const inventory = await api('GET', '/api/assets?search=ws-ops-6&pageSize=50');
+  assert.equal(inventory.status, 200);
+  const asset = inventory.json.items.find((item: any) => item.ip === target);
+  assert.ok(asset);
+
+  const edited = await api('PATCH', `/api/assets/${asset.id}`, {
+    criticality: 'critical', status: 'offline', tags: ['manual-tag'],
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.json.asset.criticality, 'critical');
+  assert.equal(edited.json.asset.status, 'offline');
+  assert.deepEqual(edited.json.asset.tags, ['manual-tag']);
+  assert.ok(edited.json.manualFields.includes('criticality'));
+  assert.ok(edited.json.manualFields.includes('status'));
+  assert.ok(edited.json.manualFields.includes('tags'));
+  assert.deepEqual(edited.json.pendingChanges, []);
+
+  await runDemoScan('Manual edit protection rescan');
+  const detail = await api('GET', `/api/assets/${asset.id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.asset.criticality, 'critical');
+  assert.equal(detail.json.asset.status, 'offline');
+  assert.deepEqual(detail.json.asset.tags, ['manual-tag']);
+  assert.equal(detail.json.pendingChanges.length, 3);
+  const byField = Object.fromEntries(detail.json.pendingChanges.map((change: any) => [change.field, change]));
+  assert.equal(byField.criticality.currentValue, 'critical');
+  assert.equal(byField.criticality.scannedValue, 'high');
+  assert.equal(byField.status.currentValue, 'offline');
+  assert.equal(byField.status.scannedValue, 'online');
+  assert.deepEqual(byField.tags.currentValue, ['manual-tag']);
+  assert.deepEqual(byField.tags.scannedValue, ['manual-tag', 'demo-lab']);
+
+  const accepted = await api('POST', `/api/assets/${asset.id}/pending-changes/criticality/accept`, {});
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.json.asset.criticality, 'high');
+  assert.equal(accepted.json.manualFields.includes('criticality'), false);
+  assert.equal(accepted.json.pendingChanges.some((change: any) => change.field === 'criticality'), false);
+
+  const dismissed = await api('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {});
+  assert.equal(dismissed.status, 200);
+  assert.equal(dismissed.json.asset.status, 'offline');
+  assert.ok(dismissed.json.manualFields.includes('status'));
+  assert.equal(dismissed.json.pendingChanges.some((change: any) => change.field === 'status'), false);
+
+  const acceptedTags = await api('POST', `/api/assets/${asset.id}/pending-changes/tags/accept`, {});
+  assert.equal(acceptedTags.status, 200);
+  assert.deepEqual(acceptedTags.json.asset.tags, ['manual-tag', 'demo-lab']);
+  assert.equal(acceptedTags.json.manualFields.includes('tags'), false);
+  assert.deepEqual(acceptedTags.json.pendingChanges, []);
+  assert.equal((await api('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {})).status, 404);
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

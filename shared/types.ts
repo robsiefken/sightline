@@ -88,6 +88,22 @@ export type AssetDetailsPatch = Partial<Pick<Asset,
   | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType'
 >>;
 
+export type AssetFieldValue = string | number | string[] | null;
+
+export interface AssetPendingChange {
+  field: string;
+  currentValue: AssetFieldValue;
+  scannedValue: AssetFieldValue;
+  source: DiscoverySource;
+  scanId: string | null;
+  detectedAt: string;
+}
+
+export interface AssetManualState {
+  manualFields: string[];
+  pendingChanges: AssetPendingChange[];
+}
+
 export interface Finding {
   id: string;
   assetId: string;

@@ -5,7 +5,10 @@ import type {
   Activity,
   Asset,
   AssetDetailsPatch,
+  AssetFieldValue,
   AssetInput,
+  AssetManualState,
+  AssetPendingChange,
   AssetStatus,
   AssetType,
   CloudAccount,
@@ -108,6 +111,8 @@ export function initSchema(): void {
       sources TEXT NOT NULL DEFAULT '[]',
       tags TEXT NOT NULL DEFAULT '[]',
       notes TEXT NOT NULL DEFAULT '',
+      manual_fields TEXT NOT NULL DEFAULT '[]',
+      pending_changes TEXT NOT NULL DEFAULT '{}',
       cloud_provider TEXT,
       cloud_region TEXT,
       cloud_account_id TEXT,
@@ -261,6 +266,12 @@ export function initSchema(): void {
   if (!assetColumns.some((column) => column.name === 'logged_on_user')) {
     db.exec('ALTER TABLE assets ADD COLUMN logged_on_user TEXT');
   }
+  if (!assetColumns.some((column) => column.name === 'manual_fields')) {
+    db.exec("ALTER TABLE assets ADD COLUMN manual_fields TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!assetColumns.some((column) => column.name === 'pending_changes')) {
+    db.exec("ALTER TABLE assets ADD COLUMN pending_changes TEXT NOT NULL DEFAULT '{}'");
+  }
 
   const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];
   if (!sessionColumns.some((column) => column.name === 'ip_address')) {
@@ -300,6 +311,105 @@ function jsonParse<T>(value: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+// Fields that people can edit by hand. Later scans may propose changes to these fields,
+// but a manual value is kept until an administrator accepts the scan value.
+const MANUAL_FIELD_SET = new Set<string>([
+  'externalId', 'hostname', 'ip', 'mac', 'type', 'manufacturer', 'model', 'serial', 'os', 'osVersion',
+  'loggedOnUser', 'firmware', 'status', 'criticality', 'location', 'department', 'owner', 'subnet', 'vlan',
+  'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb', 'tags', 'notes', 'cloudProvider',
+  'cloudRegion', 'cloudAccountId', 'instanceType',
+]);
+const NUMBER_FIELDS = new Set(['uptimeHours', 'cpuCores', 'memoryGb', 'diskGb']);
+
+interface StoredPendingChange {
+  field: string;
+  currentValue: AssetFieldValue;
+  scannedValue: AssetFieldValue;
+  source: DiscoverySource;
+  scanId: string | null;
+  detectedAt: string;
+  dismissed?: boolean;
+}
+
+interface StoredAssetProtection {
+  manualFields: string[];
+  pending: Record<string, StoredPendingChange>;
+}
+
+function normalizeFieldValue(field: string, value: unknown): AssetFieldValue {
+  if (field === 'tags') {
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  }
+  if (NUMBER_FIELDS.has(field)) {
+    if (value === null || value === undefined || value === '') return null;
+    const number = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
+  if (value === null || value === undefined || value === '') return null;
+  return String(value);
+}
+
+function sameFieldValue(field: string, left: unknown, right: unknown): boolean {
+  const a = normalizeFieldValue(field, left);
+  const b = normalizeFieldValue(field, right);
+  if (field === 'tags') {
+    const sortTags = (value: AssetFieldValue) => Array.isArray(value) ? [...value].sort() : [];
+    return JSON.stringify(sortTags(a)) === JSON.stringify(sortTags(b));
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function readAssetProtection(id: string): StoredAssetProtection {
+  const row = db.prepare('SELECT manual_fields, pending_changes FROM assets WHERE id = ?').get(id) as Row | undefined;
+  const manualFields = jsonParse<unknown[]>(row?.manual_fields, [])
+    .filter((field): field is string => typeof field === 'string' && MANUAL_FIELD_SET.has(field));
+  const rawPending = jsonParse<Record<string, unknown>>(row?.pending_changes, {});
+  const pending: Record<string, StoredPendingChange> = {};
+  if (rawPending && typeof rawPending === 'object' && !Array.isArray(rawPending)) {
+    for (const [field, raw] of Object.entries(rawPending)) {
+      if (!MANUAL_FIELD_SET.has(field) || !raw || typeof raw !== 'object') continue;
+      const change = raw as Partial<StoredPendingChange>;
+      if (change.field !== field || typeof change.source !== 'string' || typeof change.detectedAt !== 'string') continue;
+      pending[field] = {
+        field,
+        currentValue: normalizeFieldValue(field, change.currentValue),
+        scannedValue: normalizeFieldValue(field, change.scannedValue),
+        source: change.source as DiscoverySource,
+        scanId: typeof change.scanId === 'string' ? change.scanId : null,
+        detectedAt: change.detectedAt,
+        ...(change.dismissed ? { dismissed: true } : {}),
+      };
+    }
+  }
+  return { manualFields, pending };
+}
+
+function writeAssetProtection(id: string, protection: StoredAssetProtection): void {
+  db.prepare('UPDATE assets SET manual_fields = ?, pending_changes = ? WHERE id = ?').run(
+    JSON.stringify(protection.manualFields),
+    JSON.stringify(protection.pending),
+    id,
+  );
+}
+
+export function getAssetManualState(id: string): AssetManualState {
+  const asset = getAsset(id);
+  if (!asset) return { manualFields: [], pendingChanges: [] };
+  const { manualFields, pending } = readAssetProtection(id);
+  const pendingChanges: AssetPendingChange[] = Object.values(pending)
+    .filter((change) => !change.dismissed)
+    .map((change) => ({
+      field: change.field,
+      currentValue: normalizeFieldValue(change.field, (asset as any)[change.field]),
+      scannedValue: change.scannedValue,
+      source: change.source,
+      scanId: change.scanId,
+      detectedAt: change.detectedAt,
+    }))
+    .sort((a, b) => a.field.localeCompare(b.field));
+  return { manualFields, pendingChanges };
 }
 
 // ───────────────────────────── Assets ─────────────────────────────
@@ -550,8 +660,42 @@ export function upsertDiscoveredAsset(
     return { asset, created: true };
   }
 
-  // Merge: prefer new non-empty facts, keep human-entered context such as notes, owner and tags.
+  // Merge: apply new facts unless the field was manually edited. Store conflicting scan facts for review.
   const merged: Asset = { ...existing };
+  const protection = readAssetProtection(existing.id);
+  const manualFields = new Set(protection.manualFields);
+  const pending = { ...protection.pending };
+
+  const protectOrApply = (field: keyof Asset, incomingValue: unknown) => {
+    const fieldName = String(field);
+    if (!MANUAL_FIELD_SET.has(fieldName)) {
+      (merged as any)[field] = incomingValue;
+      return;
+    }
+    const scannedValue = normalizeFieldValue(fieldName, incomingValue);
+    if (manualFields.has(fieldName)) {
+      const currentValue = normalizeFieldValue(fieldName, existing[field]);
+      if (sameFieldValue(fieldName, currentValue, scannedValue)) {
+        delete pending[fieldName];
+        return;
+      }
+      const previous = pending[fieldName];
+      const dismissed = !!previous?.dismissed && sameFieldValue(fieldName, previous.scannedValue, scannedValue);
+      pending[fieldName] = {
+        field: fieldName,
+        currentValue,
+        scannedValue,
+        source,
+        scanId,
+        detectedAt: now,
+        ...(dismissed ? { dismissed: true } : {}),
+      };
+      return;
+    }
+    (merged as any)[field] = scannedValue;
+    delete pending[fieldName];
+  };
+
   const scalarKeys: (keyof Asset)[] = [
     'hostname', 'ip', 'mac', 'manufacturer', 'model', 'serial', 'os', 'osVersion', 'firmware', 'location',
     'department', 'subnet', 'vlan', 'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb',
@@ -560,19 +704,25 @@ export function upsertDiscoveredAsset(
   for (const key of scalarKeys) {
     const incoming = (input as any)[key];
     if (incoming !== undefined && incoming !== null && incoming !== '') {
-      (merged as any)[key] = incoming;
+      protectOrApply(key, incoming);
     }
   }
   if (Object.prototype.hasOwnProperty.call(input, 'loggedOnUser')) {
-    merged.loggedOnUser = input.loggedOnUser ?? null;
+    const incoming = input.loggedOnUser ?? null;
+    if (!manualFields.has('loggedOnUser') || (incoming !== null && incoming !== '')) {
+      protectOrApply('loggedOnUser', incoming);
+    }
   }
   if (input.type && ASSET_TYPES.includes(input.type) && !(existing.type !== 'unknown' && input.type === 'unknown')) {
-    merged.type = input.type;
+    protectOrApply('type', input.type);
   }
-  if (input.status) merged.status = input.status;
-  if (input.criticality) merged.criticality = input.criticality;
+  if (input.status) protectOrApply('status', input.status);
+  if (input.criticality) protectOrApply('criticality', input.criticality);
   if (input.openPorts?.length) merged.openPorts = input.openPorts;
-  if (input.tags?.length) merged.tags = Array.from(new Set([...existing.tags, ...input.tags]));
+  if (input.tags?.length) {
+    const mergedTags = Array.from(new Set([...(existing.tags ?? []), ...input.tags]));
+    protectOrApply('tags', mergedTags);
+  }
   merged.sources = Array.from(new Set([...existing.sources, source, ...(input.sources ?? [])])) as DiscoverySource[];
   merged.lastSeen = now;
   merged.updatedAt = now;
@@ -584,7 +734,7 @@ export function upsertDiscoveredAsset(
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
       gateway = ?, uptime_hours = ?, logged_on_user = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
-      last_seen = ?, last_scan_id = ?, updated_at = ?
+      manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
   `).run(
     merged.externalId, merged.hostname, merged.ip, merged.mac, merged.type, merged.manufacturer, merged.model,
@@ -592,32 +742,81 @@ export function upsertDiscoveredAsset(
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser, merged.cpuModel, merged.cpuCores,
     merged.memoryGb, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
-    merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
+    JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
   );
 
   return { asset: merged, created: false };
 }
 
-export function updateAssetDetails(id: string, patch: AssetDetailsPatch): Asset | null {
+export function updateAssetDetails(
+  id: string,
+  patch: AssetDetailsPatch,
+  options: { markManual?: boolean } = {},
+): Asset | null {
   const existing = getAsset(id);
   if (!existing) return null;
   const next = { ...existing, ...patch, updatedAt: nowIso() };
+  const protection = readAssetProtection(id);
+  const manualFields = new Set(protection.manualFields);
+  const pending = { ...protection.pending };
+  if (options.markManual !== false) {
+    const changed = (Object.keys(patch) as (keyof AssetDetailsPatch)[]).filter((field) =>
+      JSON.stringify((existing as any)[field] ?? null) !== JSON.stringify((next as any)[field] ?? null));
+    for (const field of changed) {
+      if (!MANUAL_FIELD_SET.has(field)) continue;
+      manualFields.add(field);
+      const entry = pending[field];
+      if (!entry) continue;
+      if (sameFieldValue(field, (next as any)[field], entry.scannedValue)) {
+        delete pending[field];
+      } else {
+        pending[field] = {
+          ...entry,
+          currentValue: normalizeFieldValue(field, (next as any)[field]),
+          dismissed: false,
+        };
+      }
+    }
+  }
   db.prepare(`
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?,
       owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?,
       disk_gb = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
-      updated_at = ?
+      manual_fields = ?, pending_changes = ?, updated_at = ?
     WHERE id = ?
   `).run(
     next.externalId, next.hostname, next.ip, next.mac, next.type, next.manufacturer, next.model, next.serial, next.os,
     next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.department,
     next.owner, next.subnet, next.vlan, next.gateway, next.uptimeHours, next.cpuModel, next.cpuCores, next.memoryGb,
     next.diskGb, JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
-    next.instanceType, next.updatedAt, id,
+    next.instanceType, JSON.stringify([...manualFields]), JSON.stringify(pending), next.updatedAt, id,
   );
   return getAsset(id);
+}
+
+export function resolveAssetPendingChange(
+  id: string,
+  field: string,
+  action: 'accept' | 'dismiss',
+): AssetManualState | null {
+  const existing = getAsset(id);
+  if (!existing || !MANUAL_FIELD_SET.has(field)) return null;
+  const protection = readAssetProtection(id);
+  const change = protection.pending[field];
+  if (!change || change.dismissed) return null;
+  if (action === 'dismiss') {
+    protection.pending[field] = { ...change, dismissed: true };
+    writeAssetProtection(id, protection);
+    return getAssetManualState(id);
+  }
+  updateAssetDetails(id, { [field]: change.scannedValue } as AssetDetailsPatch, { markManual: false });
+  const latest = readAssetProtection(id);
+  latest.manualFields = latest.manualFields.filter((name) => name !== field);
+  delete latest.pending[field];
+  writeAssetProtection(id, latest);
+  return getAssetManualState(id);
 }
 
 export function deleteAsset(id: string): boolean {

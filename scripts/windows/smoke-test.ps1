@@ -86,6 +86,15 @@ try {
     throw 'The local WMI query did not return Win32_OperatingSystem.'
   }
   Write-Host "OK: WMI query returned $($os.Caption) $($os.Version) on $($os.CSName)."
+
+  $updaterSmoke = Join-Path $PSScriptRoot 'smoke-test-updater.ps1'
+  if (-not (Test-Path $updaterSmoke)) {
+    throw "Updater smoke test not found at $updaterSmoke."
+  }
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $updaterSmoke
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The updater reload smoke test failed.'
+  }
   Write-Host 'Smoke test passed.'
 } catch {
   $ExitCode = 1

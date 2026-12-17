@@ -748,6 +748,41 @@ export function upsertDiscoveredAsset(
   return { asset: merged, created: false };
 }
 
+/** Mark a cloud asset that is no longer returned as offline, unless status was edited by hand. */
+export function markMissingCloudAssetOffline(id: string, detectedAt: string = nowIso()): Asset | null {
+  const existing = getAsset(id);
+  if (!existing) return null;
+  const protection = readAssetProtection(id);
+  const pending = { ...protection.pending };
+  let status: AssetStatus = 'offline';
+  if (protection.manualFields.includes('status')) {
+    const currentValue = normalizeFieldValue('status', existing.status);
+    const scannedValue = normalizeFieldValue('status', 'offline');
+    if (sameFieldValue('status', currentValue, scannedValue)) {
+      delete pending.status;
+    } else {
+      const previous = pending.status;
+      const dismissed = !!previous?.dismissed && sameFieldValue('status', previous.scannedValue, scannedValue);
+      pending.status = {
+        field: 'status',
+        currentValue,
+        scannedValue,
+        source: 'cloud',
+        scanId: null,
+        detectedAt,
+        ...(dismissed ? { dismissed: true } : {}),
+      };
+    }
+    status = existing.status;
+  } else {
+    delete pending.status;
+  }
+  db.prepare('UPDATE assets SET status = ?, pending_changes = ?, updated_at = ? WHERE id = ?').run(
+    status, JSON.stringify(pending), detectedAt, id,
+  );
+  return getAsset(id);
+}
+
 export function updateAssetDetails(
   id: string,
   patch: AssetDetailsPatch,

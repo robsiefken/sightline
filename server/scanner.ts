@@ -12,6 +12,7 @@ import {
   getScan,
   listCredentials,
   listSchedules,
+  markMissingCloudAssetOffline,
   nowIso,
   refreshCloudAssetCount,
   touchCredential,
@@ -625,8 +626,7 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
     const now = nowIso();
     for (const row of existingCloud) {
       if (row.external_id && !seenIds.includes(row.id)) {
-        db.prepare("UPDATE assets SET status = 'offline', updated_at = ? WHERE id = ?").run(now, row.id);
-        gone += 1;
+        if (markMissingCloudAssetOffline(row.id, now)) gone += 1;
       }
     }
     const count = refreshCloudAssetCount(id);

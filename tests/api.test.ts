@@ -1628,6 +1628,71 @@ console.log('ADMIN_SCAN_FIELDS_PROTECTED');
   }
 });
 
+test('cloud sync keeps a manually edited status and records the offline pending change', async () => {
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const script = `
+import { initSchema, upsertDiscoveredAsset, updateAssetDetails, getAsset, getAssetManualState, markMissingCloudAssetOffline } from ${JSON.stringify(dbUrl)};
+initSchema();
+const manualAsset = upsertDiscoveredAsset({
+  hostname: 'cloud-manual-status', ip: '10.250.99.10', type: 'server', externalId: 'aws:i-manual-status',
+  status: 'online', cloudProvider: 'aws', cloudRegion: 'us-east-1', cloudAccountId: 'acct-missing-status',
+  tags: ['aws'], sources: ['cloud'],
+}, 'cloud', null).asset;
+const edited = updateAssetDetails(manualAsset.id, { status: 'warning' });
+if (!edited || edited.status !== 'warning') throw new Error('Could not set the manual status.');
+const before = getAssetManualState(manualAsset.id);
+if (!before.manualFields.includes('status')) throw new Error('Status was not marked as manual.');
+const detectedAt = '2026-12-17T00:00:00.000Z';
+const afterMissing = markMissingCloudAssetOffline(manualAsset.id, detectedAt);
+if (!afterMissing || afterMissing.status !== 'warning') throw new Error('Cloud sync did not keep the manual status.');
+if (afterMissing.updatedAt !== detectedAt) throw new Error('Cloud sync did not update the asset timestamp.');
+const after = getAsset(manualAsset.id);
+if (!after || after.status !== 'warning') throw new Error('Manual status changed after cloud sync.');
+const state = getAssetManualState(manualAsset.id);
+if (!state.manualFields.includes('status')) throw new Error('Manual status marker was removed.');
+const pending = state.pendingChanges.find((change) => change.field === 'status');
+if (!pending) throw new Error('Missing pending offline status change.');
+if (pending.currentValue !== 'warning') throw new Error('Pending change has the wrong current value: ' + JSON.stringify(pending.currentValue));
+if (pending.scannedValue !== 'offline') throw new Error('Pending change has the wrong scanned value: ' + JSON.stringify(pending.scannedValue));
+if (pending.source !== 'cloud') throw new Error('Pending change has the wrong source: ' + pending.source);
+if (pending.scanId !== null) throw new Error('Pending change should not have a scan ID.');
+if (pending.detectedAt !== detectedAt) throw new Error('Pending change has the wrong detected time.');
+const autoAsset = upsertDiscoveredAsset({
+  hostname: 'cloud-auto-status', ip: '10.250.99.11', type: 'server', externalId: 'aws:i-auto-status',
+  status: 'online', cloudProvider: 'aws', cloudRegion: 'us-east-1', cloudAccountId: 'acct-missing-status',
+  tags: ['aws'], sources: ['cloud'],
+}, 'cloud', null).asset;
+const autoMissing = markMissingCloudAssetOffline(autoAsset.id, detectedAt);
+if (!autoMissing || autoMissing.status !== 'offline') throw new Error('Cloud sync did not mark the unedited resource offline.');
+const autoState = getAssetManualState(autoAsset.id);
+if (autoState.pendingChanges.some((change) => change.field === 'status')) throw new Error('Unedited status should not have a pending change.');
+console.log('CLOUD_MISSING_MANUAL_STATUS_KEPT');
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-db-check-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 20000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /CLOUD_MISSING_MANUAL_STATUS_KEPT/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

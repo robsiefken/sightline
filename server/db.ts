@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   Activity,
   Asset,
+  AssetDetailsPatch,
   AssetInput,
   AssetStatus,
   AssetType,
@@ -31,7 +32,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'sightline.db');
 export const db = new DatabaseSync(DB_FILE);
 
-const ASSET_TYPES: AssetType[] = [
+export const ASSET_TYPES: AssetType[] = [
   'server',
   'workstation',
   'switch',
@@ -589,19 +590,24 @@ export function upsertDiscoveredAsset(
   return { asset: merged, created: false };
 }
 
-export function updateAssetDetails(
-  id: string,
-  patch: Partial<Pick<Asset, 'criticality' | 'owner' | 'location' | 'department' | 'notes' | 'tags' | 'status'>>,
-): Asset | null {
+export function updateAssetDetails(id: string, patch: AssetDetailsPatch): Asset | null {
   const existing = getAsset(id);
   if (!existing) return null;
   const next = { ...existing, ...patch, updatedAt: nowIso() };
   db.prepare(`
-    UPDATE assets SET criticality = ?, owner = ?, location = ?, department = ?, notes = ?, tags = ?, status = ?, updated_at = ?
+    UPDATE assets SET
+      external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
+      os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?,
+      owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?,
+      disk_gb = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
+      updated_at = ?
     WHERE id = ?
   `).run(
-    next.criticality, next.owner, next.location, next.department, next.notes, JSON.stringify(next.tags), next.status,
-    next.updatedAt, id,
+    next.externalId, next.hostname, next.ip, next.mac, next.type, next.manufacturer, next.model, next.serial, next.os,
+    next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.department,
+    next.owner, next.subnet, next.vlan, next.gateway, next.uptimeHours, next.cpuModel, next.cpuCores, next.memoryGb,
+    next.diskGb, JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
+    next.instanceType, next.updatedAt, id,
   );
   return getAsset(id);
 }

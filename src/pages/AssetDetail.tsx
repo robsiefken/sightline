@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
+  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, Criticality, DiscoverySource, Finding } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetStatus, AssetType, Criticality, DiscoverySource, Finding } from '../../shared/types';
 import {
-  ASSET_TYPE_LABELS, apiGet, apiPatch, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, timeAgo,
+  ASSET_TYPE_LABELS, apiGet, apiPatch, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import {
-  AssetTypeIcon, CriticalityPill, EmptyState, PageSkeleton, SeverityBadge, SourceIcon, Spinner, StatusPill,
-  TYPE_COLORS, cx,
+  AssetTypeIcon, CriticalityPill, EmptyState, Field, InlineNotice, Modal, PageSkeleton, SeverityBadge, SourceIcon, Spinner,
+  StatusPill, TYPE_COLORS, cx,
 } from '../components/ui';
 
 interface EditForm { criticality: Criticality; owner: string; location: string; department: string; notes: string; tags: string[] }
@@ -24,6 +24,80 @@ function toForm(asset: Asset): EditForm {
     department: asset.department ?? '',
     notes: asset.notes ?? '',
     tags: asset.tags ?? [],
+  };
+}
+
+interface DeviceEditForm {
+  hostname: string;
+  externalId: string;
+  type: AssetType;
+  status: AssetStatus;
+  criticality: Criticality;
+  ip: string;
+  mac: string;
+  manufacturer: string;
+  model: string;
+  serial: string;
+  os: string;
+  osVersion: string;
+  loggedOnUser: string;
+  firmware: string;
+  location: string;
+  department: string;
+  owner: string;
+  subnet: string;
+  vlan: string;
+  gateway: string;
+  uptimeHours: string;
+  cpuModel: string;
+  cpuCores: string;
+  memoryGb: string;
+  diskGb: string;
+  cloudProvider: string;
+  cloudRegion: string;
+  cloudAccountId: string;
+  instanceType: string;
+  tags: string[];
+  notes: string;
+}
+
+function numberText(value: number | null | undefined): string {
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function toDeviceEditForm(asset: Asset): DeviceEditForm {
+  return {
+    hostname: asset.hostname,
+    externalId: asset.externalId ?? '',
+    type: asset.type,
+    status: asset.status,
+    criticality: asset.criticality,
+    ip: asset.ip ?? '',
+    mac: asset.mac ?? '',
+    manufacturer: asset.manufacturer ?? '',
+    model: asset.model ?? '',
+    serial: asset.serial ?? '',
+    os: asset.os ?? '',
+    osVersion: asset.osVersion ?? '',
+    loggedOnUser: asset.loggedOnUser ?? '',
+    firmware: asset.firmware ?? '',
+    location: asset.location ?? '',
+    department: asset.department ?? '',
+    owner: asset.owner ?? '',
+    subnet: asset.subnet ?? '',
+    vlan: asset.vlan ?? '',
+    gateway: asset.gateway ?? '',
+    uptimeHours: numberText(asset.uptimeHours),
+    cpuModel: asset.cpuModel ?? '',
+    cpuCores: numberText(asset.cpuCores),
+    memoryGb: numberText(asset.memoryGb),
+    diskGb: numberText(asset.diskGb),
+    cloudProvider: asset.cloudProvider ?? '',
+    cloudRegion: asset.cloudRegion ?? '',
+    cloudAccountId: asset.cloudAccountId ?? '',
+    instanceType: asset.instanceType ?? '',
+    tags: [...asset.tags],
+    notes: asset.notes,
   };
 }
 
@@ -60,6 +134,7 @@ export function AssetDetail() {
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
+  const [editDeviceOpen, setEditDeviceOpen] = useState(false);
 
   function load(showSpinner = false) {
     if (!id) return;
@@ -165,6 +240,7 @@ export function AssetDetail() {
   ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()).slice(0, 7);
 
   const tags = form?.tags ?? asset.tags;
+  const canEditAll = can('inventory.manage') && can('users.manage');
 
   return (
     <div className="page-stack asset-detail">
@@ -202,6 +278,11 @@ export function AssetDetail() {
           )}
           {asset.cloudProvider && can('integrations.manage') && (
             <Link to="/integrations" className="btn btn--lime"><RefreshCw size={15} /> Sync cloud account</Link>
+          )}
+          {canEditAll && (
+            <button type="button" className="btn btn--dark-ghost" onClick={() => setEditDeviceOpen(true)}>
+              <Pencil size={15} /> Edit device
+            </button>
           )}
           <Link to={`/assets?search=${encodeURIComponent(asset.hostname)}`} className="btn btn--dark-ghost">Find similar</Link>
         </div>
@@ -450,6 +531,246 @@ export function AssetDetail() {
           </section>
         </aside>
       </div>
+
+      {editDeviceOpen && canEditAll && (
+        <DeviceEditModal
+          asset={asset}
+          onClose={() => setEditDeviceOpen(false)}
+          onSaved={(updated) => {
+            setData((prev) => (prev ? { ...prev, asset: updated } : prev));
+            setForm(toForm(updated));
+            setEditDeviceOpen(false);
+            toast('Device saved.', 'success');
+            bumpRefresh();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function optionalNumber(value: string, label: string, integer = false): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || (integer && !Number.isInteger(parsed))) {
+    throw new Error(`${label} must be a non-negative ${integer ? 'whole number' : 'number'}.`);
+  }
+  return parsed;
+}
+
+function DeviceEditModal({ asset, onClose, onSaved }: {
+  asset: Asset;
+  onClose: () => void;
+  onSaved: (asset: Asset) => void;
+}) {
+  const [form, setForm] = useState<DeviceEditForm>(() => toDeviceEditForm(asset));
+  const [tagInput, setTagInput] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  function setField<K extends keyof DeviceEditForm>(key: K, value: DeviceEditForm[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function addTag() {
+    const clean = newTag(tagInput);
+    if (!clean) return;
+    if (!form.tags.includes(clean)) setField('tags', [...form.tags, clean].slice(0, 16));
+    setTagInput('');
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const hostname = form.hostname.trim();
+    if (!hostname) {
+      setError('Hostname is required.');
+      return;
+    }
+    let payload: AssetDetailsPatch;
+    try {
+      payload = {
+        hostname,
+        externalId: form.externalId.trim() || null,
+        type: form.type,
+        status: form.status,
+        criticality: form.criticality,
+        ip: form.ip.trim() || null,
+        mac: form.mac.trim() || null,
+        manufacturer: form.manufacturer.trim() || null,
+        model: form.model.trim() || null,
+        serial: form.serial.trim() || null,
+        os: form.os.trim() || null,
+        osVersion: form.osVersion.trim() || null,
+        loggedOnUser: form.loggedOnUser.trim() || null,
+        firmware: form.firmware.trim() || null,
+        location: form.location.trim() || null,
+        department: form.department.trim() || null,
+        owner: form.owner.trim() || null,
+        subnet: form.subnet.trim() || null,
+        vlan: form.vlan.trim() || null,
+        gateway: form.gateway.trim() || null,
+        uptimeHours: optionalNumber(form.uptimeHours, 'Uptime hours', true),
+        cpuModel: form.cpuModel.trim() || null,
+        cpuCores: optionalNumber(form.cpuCores, 'CPU threads', true),
+        memoryGb: optionalNumber(form.memoryGb, 'Memory'),
+        diskGb: optionalNumber(form.diskGb, 'Storage'),
+        cloudProvider: form.cloudProvider.trim() || null,
+        cloudRegion: form.cloudRegion.trim() || null,
+        cloudAccountId: form.cloudAccountId.trim() || null,
+        instanceType: form.instanceType.trim() || null,
+        tags: form.tags,
+        notes: form.notes,
+      };
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Check the number fields.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiPatch<{ asset: Asset }>(`/api/assets/${asset.id}`, payload);
+      onSaved(res.asset);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the device.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!saving) onClose(); }}
+      title="Edit device"
+      subtitle={`Update the inventory fields for ${asset.hostname}.`}
+      icon={<Pencil size={20} />}
+      size="lg"
+    >
+      <form onSubmit={submit} className="scan-form" noValidate>
+        <InlineNotice tone="neutral">Changes to scan-collected fields stay until a later scan updates the asset.</InlineNotice>
+
+        <section className="form-section">
+          <div className="form-section__head"><h3 className="form-section__title">Identity</h3></div>
+          <div className="form-grid form-grid--2">
+            <Field label="Hostname" required>
+              <input className="input" value={form.hostname} onChange={(e) => setField('hostname', e.target.value)} maxLength={255} />
+            </Field>
+            <Field label="External ID">
+              <input className="input mono" value={form.externalId} onChange={(e) => setField('externalId', e.target.value)} maxLength={240} />
+            </Field>
+          </div>
+          <div className="form-grid form-grid--3">
+            <Field label="Device type">
+              <select className="select" value={form.type} onChange={(e) => setField('type', e.target.value as AssetType)}>
+                {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((type) => (
+                  <option key={type} value={type}>{ASSET_TYPE_LABELS[type]}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Status">
+              <select className="select" value={form.status} onChange={(e) => setField('status', e.target.value as AssetStatus)}>
+                {(['online', 'offline', 'warning', 'unknown'] as AssetStatus[]).map((status) => (
+                  <option key={status} value={status}>{statusLabel(status)}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Business criticality">
+              <select className="select" value={form.criticality} onChange={(e) => setField('criticality', e.target.value as Criticality)}>
+                <option value="critical">Critical — outage stops the business</option>
+                <option value="high">High — major business impact</option>
+                <option value="medium">Medium — team-level impact</option>
+                <option value="low">Low — minimal impact</option>
+              </select>
+            </Field>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <div className="form-section__head">
+            <h3 className="form-section__title">System profile</h3>
+            <p className="form-section__sub">Operating system, identity and hardware facts.</p>
+          </div>
+          <div className="form-grid form-grid--2">
+            <Field label="Operating system"><input className="input" value={form.os} onChange={(e) => setField('os', e.target.value)} maxLength={200} /></Field>
+            <Field label="OS version"><input className="input mono" value={form.osVersion} onChange={(e) => setField('osVersion', e.target.value)} maxLength={120} /></Field>
+            <Field label="Logged-on user"><input className="input" value={form.loggedOnUser} onChange={(e) => setField('loggedOnUser', e.target.value)} placeholder="DOMAIN\User" maxLength={200} /></Field>
+            <Field label="Firmware"><input className="input mono" value={form.firmware} onChange={(e) => setField('firmware', e.target.value)} maxLength={200} /></Field>
+            <Field label="Manufacturer"><input className="input" value={form.manufacturer} onChange={(e) => setField('manufacturer', e.target.value)} maxLength={200} /></Field>
+            <Field label="Model"><input className="input" value={form.model} onChange={(e) => setField('model', e.target.value)} maxLength={200} /></Field>
+            <Field label="Serial number"><input className="input mono" value={form.serial} onChange={(e) => setField('serial', e.target.value)} maxLength={200} /></Field>
+            <Field label="Processor"><input className="input" value={form.cpuModel} onChange={(e) => setField('cpuModel', e.target.value)} maxLength={200} /></Field>
+          </div>
+          <div className="form-grid form-grid--3">
+            <Field label="CPU threads"><input className="input" type="number" min={0} step={1} value={form.cpuCores} onChange={(e) => setField('cpuCores', e.target.value)} /></Field>
+            <Field label="Memory (GB)"><input className="input" type="number" min={0} step="any" value={form.memoryGb} onChange={(e) => setField('memoryGb', e.target.value)} /></Field>
+            <Field label="Storage (GB)"><input className="input" type="number" min={0} step="any" value={form.diskGb} onChange={(e) => setField('diskGb', e.target.value)} /></Field>
+            <Field label="Uptime (hours)"><input className="input" type="number" min={0} step={1} value={form.uptimeHours} onChange={(e) => setField('uptimeHours', e.target.value)} /></Field>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <div className="form-section__head">
+            <h3 className="form-section__title">Network &amp; cloud</h3>
+            <p className="form-section__sub">Addressing and cloud placement.</p>
+          </div>
+          <div className="form-grid form-grid--2">
+            <Field label="IP address"><input className="input mono" value={form.ip} onChange={(e) => setField('ip', e.target.value)} maxLength={120} /></Field>
+            <Field label="MAC address"><input className="input mono" value={form.mac} onChange={(e) => setField('mac', e.target.value)} maxLength={64} /></Field>
+          </div>
+          <div className="form-grid form-grid--3">
+            <Field label="Subnet"><input className="input mono" value={form.subnet} onChange={(e) => setField('subnet', e.target.value)} maxLength={64} /></Field>
+            <Field label="VLAN"><input className="input mono" value={form.vlan} onChange={(e) => setField('vlan', e.target.value)} maxLength={64} /></Field>
+            <Field label="Default gateway"><input className="input mono" value={form.gateway} onChange={(e) => setField('gateway', e.target.value)} maxLength={120} /></Field>
+          </div>
+          <div className="form-grid form-grid--2">
+            <Field label="Cloud provider"><input className="input" value={form.cloudProvider} onChange={(e) => setField('cloudProvider', e.target.value)} placeholder="aws, azure or gcp" maxLength={80} /></Field>
+            <Field label="Cloud region"><input className="input" value={form.cloudRegion} onChange={(e) => setField('cloudRegion', e.target.value)} maxLength={80} /></Field>
+            <Field label="Cloud account ID"><input className="input mono" value={form.cloudAccountId} onChange={(e) => setField('cloudAccountId', e.target.value)} maxLength={200} /></Field>
+            <Field label="Instance type"><input className="input" value={form.instanceType} onChange={(e) => setField('instanceType', e.target.value)} maxLength={120} /></Field>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <div className="form-section__head">
+            <h3 className="form-section__title">Ownership &amp; context</h3>
+            <p className="form-section__sub">Human facts that no protocol can tell us.</p>
+          </div>
+          <div className="form-grid form-grid--2">
+            <Field label="Owner"><input className="input" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
+            <Field label="Department"><input className="input" value={form.department} onChange={(e) => setField('department', e.target.value)} maxLength={120} /></Field>
+          </div>
+          <Field label="Location"><input className="input" value={form.location} onChange={(e) => setField('location', e.target.value)} maxLength={120} /></Field>
+          <div className="field">
+            <span className="field__label">Tags</span>
+            <div className="tag-editor">
+              {form.tags.map((tag) => (
+                <span key={tag} className="tag-chip">{tag}<button type="button" onClick={() => setField('tags', form.tags.filter((x) => x !== tag))} aria-label={`Remove tag ${tag}`}><X size={11} /></button></span>
+              ))}
+              {form.tags.length === 0 && <span className="muted tag-editor__empty">No tags yet</span>}
+            </div>
+            <div className="tag-add">
+              <input
+                className="input input--sm"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } }}
+                placeholder="Add a tag and press Enter"
+              />
+              <button type="button" className="btn btn--secondary btn--sm" onClick={addTag} disabled={!newTag(tagInput)}><Plus size={14} /> Add</button>
+            </div>
+          </div>
+          <Field label="Notes"><textarea className="textarea" rows={4} value={form.notes} onChange={(e) => setField('notes', e.target.value)} maxLength={4000} /></Field>
+        </section>
+
+        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
+        <div className="scan-form__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="submit" className="btn btn--primary" disabled={saving}>
+            {saving ? <><Spinner size={15} /> Saving…</> : <><Save size={15} /> Save device</>}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

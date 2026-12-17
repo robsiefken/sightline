@@ -81,6 +81,13 @@ export type AssetInput = Partial<Omit<Asset, 'id' | 'firstSeen' | 'lastSeen' | '
   ip?: string | null;
 };
 
+export type AssetDetailsPatch = Partial<Pick<Asset,
+  | 'externalId' | 'hostname' | 'ip' | 'mac' | 'type' | 'manufacturer' | 'model' | 'serial' | 'os' | 'osVersion'
+  | 'loggedOnUser' | 'firmware' | 'status' | 'criticality' | 'location' | 'department' | 'owner' | 'subnet' | 'vlan'
+  | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'diskGb' | 'tags' | 'notes'
+  | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType'
+>>;
+
 export interface Finding {
   id: string;
   assetId: string;

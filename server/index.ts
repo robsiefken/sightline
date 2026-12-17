@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetStatus, CloudProvider, Criticality, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
+import type { AssetDetailsPatch, AssetStatus, AssetType, CloudProvider, Criticality, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
 import { maskSecret } from './crypto';
 import {
   AuthError,
@@ -28,6 +28,7 @@ import {
   updateUserAccount,
 } from './auth';
 import {
+  ASSET_TYPES,
   CRITICALITIES,
   STATUSES,
   addActivity,
@@ -273,11 +274,43 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   res.json({ asset, findings, activity, lastScan });
 });
 
+const BASIC_ASSET_EDIT_FIELDS = new Set(['criticality', 'status', 'owner', 'location', 'department', 'notes', 'tags']);
+
+const ADMIN_TEXT_LIMITS: Record<string, number> = {
+  externalId: 240, ip: 120, mac: 64, manufacturer: 200, model: 200, serial: 200, os: 200, osVersion: 120,
+  loggedOnUser: 200, firmware: 200, location: 120, department: 120, owner: 120, subnet: 64, vlan: 64,
+  gateway: 120, cpuModel: 200, cloudProvider: 80, cloudRegion: 80, cloudAccountId: 200, instanceType: 120,
+};
+
+const ADMIN_NUMBER_FIELDS: { key: 'uptimeHours' | 'cpuCores' | 'memoryGb' | 'diskGb'; label: string; integer?: boolean }[] = [
+  { key: 'uptimeHours', label: 'uptime hours', integer: true },
+  { key: 'cpuCores', label: 'CPU threads', integer: true },
+  { key: 'memoryGb', label: 'memory' },
+  { key: 'diskGb', label: 'storage' },
+];
+
 app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {
   const existing = getAsset(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Asset not found.');
   const body = req.body ?? {};
-  const patch: Parameters<typeof updateAssetDetails>[1] = {};
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new HttpError(400, 'Request body must be a JSON object.');
+  }
+  const isAdministrator = !!req.authUser?.permissions.includes('users.manage');
+  if (!isAdministrator && Object.keys(body).some((key) => !BASIC_ASSET_EDIT_FIELDS.has(key))) {
+    throw new HttpError(403, 'Only administrators can edit these asset fields.');
+  }
+  const patch: AssetDetailsPatch = {};
+  if ('hostname' in body) {
+    if (typeof body.hostname !== 'string') throw new HttpError(400, 'Hostname must be text.');
+    const hostname = str(body.hostname, 255);
+    if (!hostname) throw new HttpError(400, 'Hostname is required.');
+    patch.hostname = hostname;
+  }
+  if ('type' in body) {
+    if (!ASSET_TYPES.includes(body.type as AssetType)) throw new HttpError(400, 'Invalid asset type.');
+    patch.type = body.type as AssetType;
+  }
   if ('criticality' in body) {
     if (!CRITICALITIES.includes(body.criticality)) throw new HttpError(400, 'Invalid criticality.');
     patch.criticality = body.criticality as Criticality;
@@ -286,11 +319,22 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
     if (!STATUSES.includes(body.status)) throw new HttpError(400, 'Invalid status.');
     patch.status = body.status as AssetStatus;
   }
-  for (const key of ['owner', 'location', 'department'] as const) {
-    if (key in body) {
-      if (body[key] !== null && typeof body[key] !== 'string') throw new HttpError(400, `Invalid ${key}.`);
-      patch[key] = body[key] === null ? null : str(body[key], 120) || null;
+  for (const key of Object.keys(ADMIN_TEXT_LIMITS) as (keyof AssetDetailsPatch)[]) {
+    if (!(key in body)) continue;
+    if (body[key] !== null && typeof body[key] !== 'string') throw new HttpError(400, `Invalid ${key}.`);
+    patch[key] = (body[key] === null ? null : str(body[key], ADMIN_TEXT_LIMITS[key]) || null) as any;
+  }
+  for (const field of ADMIN_NUMBER_FIELDS) {
+    if (!(field.key in body)) continue;
+    const value = body[field.key];
+    if (value === null) {
+      patch[field.key] = null;
+      continue;
     }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (field.integer && !Number.isInteger(value))) {
+      throw new HttpError(400, `Invalid ${field.label}.`);
+    }
+    patch[field.key] = value;
   }
   if ('notes' in body) {
     if (typeof body.notes !== 'string') throw new HttpError(400, 'Notes must be text.');

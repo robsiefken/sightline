@@ -1117,6 +1117,81 @@ test('sign-in normalizes email case and keeps legacy usernames working', async (
   assert.equal(status.json.user.username, 'Legacy.Operator');
 });
 
+test('administrators can edit all device fields while technicians keep basic editing', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const inventory = await request('GET', '/api/assets?pageSize=5', undefined, adminCookie);
+  assert.equal(inventory.status, 200);
+  const target = inventory.json.items[0];
+  assert.ok(target);
+
+  const patch = {
+    hostname: 'edited-device.example.local',
+    externalId: 'EXT-EDIT-1',
+    type: 'storage',
+    status: 'offline',
+    criticality: 'low',
+    ip: '10.250.99.99',
+    mac: 'AA:BB:CC:DD:EE:FF',
+    manufacturer: 'Edited Maker',
+    model: 'Edited Model',
+    serial: 'EDITED-SERIAL',
+    os: 'EditedOS',
+    osVersion: '9.9',
+    loggedOnUser: 'CORP\\alice',
+    firmware: '1.2.3',
+    location: 'Lab B',
+    department: 'QA',
+    owner: 'Alex',
+    subnet: '10.250.99.0/24',
+    vlan: '42',
+    gateway: '10.250.99.1',
+    uptimeHours: 123,
+    cpuModel: 'Edited CPU',
+    cpuCores: 8,
+    memoryGb: 16.5,
+    diskGb: 512,
+    cloudProvider: 'aws',
+    cloudRegion: 'us-east-1',
+    cloudAccountId: 'acct-123',
+    instanceType: 't3.large',
+    tags: ['Edited', 'QA'],
+    notes: 'Edited notes',
+  };
+  const saved = await request('PATCH', `/api/assets/${target.id}`, patch, adminCookie);
+  assert.equal(saved.status, 200);
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'tags') assert.deepEqual(saved.json.asset.tags, ['edited', 'qa']);
+    else assert.equal(saved.json.asset[key], value);
+  }
+  const reread = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
+  assert.equal(reread.status, 200);
+  assert.equal(reread.json.asset.hostname, patch.hostname);
+  assert.equal(reread.json.asset.loggedOnUser, patch.loggedOnUser);
+  assert.equal(reread.json.asset.serial, patch.serial);
+
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { hostname: '   ' }, adminCookie)).status, 400);
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { type: 'toaster' }, adminCookie)).status, 400);
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { uptimeHours: -1 }, adminCookie)).status, 400);
+
+  const tech = await request('POST', '/api/users', {
+    username: 'device-tech@example.com', displayName: 'Device Tech', roleId: 'role_technician', password: 'Device-Tech-Password-1!',
+  }, adminCookie);
+  assert.equal(tech.status, 201);
+  const techCookie = await loginCookie('device-tech@example.com', 'Device-Tech-Password-1!');
+  const basic = await request('PATCH', `/api/assets/${target.id}`, { owner: 'Tech Owner' }, techCookie);
+  assert.equal(basic.status, 200);
+  assert.equal(basic.json.asset.owner, 'Tech Owner');
+  const forbiddenSerial = await request('PATCH', `/api/assets/${target.id}`, { serial: 'DENIED' }, techCookie);
+  assert.equal(forbiddenSerial.status, 403);
+  assert.match(forbiddenSerial.json.error, /Only administrators/);
+  const forbiddenMixed = await request('PATCH', `/api/assets/${target.id}`, { owner: 'Denied', hostname: 'hacked' }, techCookie);
+  assert.equal(forbiddenMixed.status, 403);
+  const unchanged = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
+  assert.equal(unchanged.json.asset.owner, 'Tech Owner');
+  assert.equal(unchanged.json.asset.serial, patch.serial);
+  assert.equal((await request('DELETE', `/api/users/${tech.json.user.id}`, undefined, adminCookie)).status, 200);
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

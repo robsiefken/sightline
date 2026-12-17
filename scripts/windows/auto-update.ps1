@@ -1,6 +1,7 @@
 param(
   [int]$Port = 3000,
-  [int]$IntervalSeconds = 300
+  [int]$IntervalSeconds = 300,
+  [switch]$Worker
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,45 @@ function Limit-Log {
     Move-Item -Path $LogFile -Destination "$LogFile.old" -Force
   }
 }
+
+# Supervisor mode. Start the worker in a new scope so a reload reads auto-update.ps1
+# from disk. The old worker returns before a reload, so its health-check loop stops.
+if (-not $Worker) {
+  Write-Log "Updater supervisor started. Port $Port. Check interval $IntervalSeconds seconds."
+  while ($true) {
+    $global:SightlineUpdaterReload = $false
+    try {
+      & $ScriptPath -Port $Port -IntervalSeconds $IntervalSeconds -Worker
+    } catch {
+      Limit-Log
+      Write-Log "Updater worker stopped with an error: $($_.Exception.Message)"
+      if (Test-Path (Join-Path $Root '.git')) {
+        try {
+          $before = (& git -C $Root rev-parse HEAD | Out-String).Trim()
+          $null = & git -C $Root pull --ff-only --quiet
+          $after = (& git -C $Root rev-parse HEAD | Out-String).Trim()
+          if ($after -and $after -ne $before) {
+            Write-Log "Pulled commit $after after the worker error."
+          }
+        } catch {
+          Write-Log "Update check after the worker error failed: $($_.Exception.Message)"
+        }
+      }
+      Start-Sleep -Seconds 10
+      continue
+    }
+    if ($global:SightlineUpdaterReload) {
+      Limit-Log
+      Write-Log 'Updater script changed. Starting the new version.'
+      continue
+    }
+    Write-Log 'Updater worker stopped. Starting it again in 10 seconds.'
+    Start-Sleep -Seconds 10
+  }
+  return
+}
+
+# Worker mode. The supervisor calls this part again from disk after a script change.
 
 function Test-Sightline {
   try {
@@ -136,11 +176,8 @@ while ($true) {
       $nextHash = Get-ScriptHash
       if ($nextHash -and $nextHash -ne $ScriptHash) {
         Write-Log 'Updater script changed in the new commit. Reloading it.'
-        try {
-          & $ScriptPath -Port $Port -IntervalSeconds $IntervalSeconds
-        } catch {
-          Write-Log "Updater reload failed: $($_.Exception.Message). Keeping the current script."
-        }
+        $global:SightlineUpdaterReload = $true
+        break
       }
     }
     try {

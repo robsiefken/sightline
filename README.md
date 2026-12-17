@@ -100,9 +100,9 @@ The installer creates the scheduled task `SightlineAutoUpdate`. It starts Sightl
 
 ### Restart the updater task
 
-The updater reloads `scripts\windows\auto-update.ps1` by itself after it pulls a commit that changes this script. Future updater fixes do not need a task restart. A running task keeps the old script only until the first commit that contains this reload logic.
+The scheduled task runs `scripts\windows\auto-update.ps1` as a small supervisor. After each pull, the worker checks the hash of `auto-update.ps1`. When a new commit changes the script, the worker stops before it runs a build or health check. The supervisor then loads the new script from disk and starts a fresh worker. Future updater fixes do not need a task restart, and the old health-check loop does not keep running.
 
-To load the reload version the first time, or if the task is not running, open PowerShell as Administrator and run:
+If the laptop still runs an older updater script without this supervisor, or if the task is not running, open PowerShell as Administrator and run:
 
 ```powershell
 Stop-ScheduledTask -TaskName SightlineAutoUpdate -ErrorAction SilentlyContinue

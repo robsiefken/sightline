@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthStatus, AuthUser, Permission, Role, User, UserSession } from '../shared/auth';
-import { ALL_PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../shared/auth';
+import { ALL_PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../shared/auth';
 import { db, nowIso } from './db';
 import { newId } from './crypto';
 
@@ -18,7 +18,6 @@ const SESSION_COOKIE = 'sightline_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const loginFailures = new Map<string, { count: number; resetAt: number }>();
 
 type Row = Record<string, any>;
@@ -35,9 +34,7 @@ export class AuthError extends Error {
 
 function normalizeEmail(value: unknown): string {
   const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (email.length > 254 || !EMAIL_RE.test(email)) {
-    throw new AuthError(400, 'Enter a valid email address.');
-  }
+  if (!isValidEmail(email)) throw new AuthError(400, 'Enter a valid email address.');
   return email;
 }
 

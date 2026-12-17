@@ -710,6 +710,17 @@ test('users, custom roles and permissions are enforced across the API', async ()
   });
   assert.equal(nonEmail.status, 400);
   assert.match(nonEmail.json.error, /valid email address/);
+  const dupCase = await api('POST', '/api/users', {
+    username: '  VIEWER1@EXAMPLE.COM ', displayName: 'Other Viewer', roleId: 'role_viewer', password: 'Viewer-Password-2!',
+  });
+  assert.equal(dupCase.status, 409);
+  for (const badEmail of ['', 'no-at.example.com', 'a@b', 'a@.com', 'a@b.', 'a b@example.com', 'a@@example.com', `${'a'.repeat(250)}@example.com`]) {
+    const bad = await api('POST', '/api/users', {
+      username: badEmail, displayName: 'Bad Email', roleId: 'role_viewer', password: 'Bad-Email-Password-1!',
+    });
+    assert.equal(bad.status, 400, `Expected ${badEmail || 'empty email'} to fail`);
+    assert.match(bad.json.error, /valid email address/);
+  }
   const badUser = await api('POST', '/api/users', { username: 'x', displayName: '', roleId: 'missing', password: 'short' });
   assert.equal(badUser.status, 400);
   const weakPasswords = ['Ab1!xyz', 'lowercase-pass-1!', 'UPPERCASE-PASS-1!', 'NoNumber-Pass!', 'NoSymbolPass1'];
@@ -739,7 +750,7 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal(weakUpdate.status, 400);
   assert.match(weakUpdate.json.error, /New password must be at least 8 characters/);
 
-  const viewerCookie = await loginCookie('Viewer1@Example.com', 'Viewer-Password-1!');
+  const viewerCookie = await loginCookie('  Viewer1@Example.com  ', 'Viewer-Password-1!');
   assert.equal((await request('GET', '/api/overview', undefined, viewerCookie)).status, 200);
   assert.equal((await request('GET', '/api/assets', undefined, viewerCookie)).status, 200);
   assert.equal((await request('GET', '/api/findings', undefined, viewerCookie)).status, 200);
@@ -907,6 +918,28 @@ test('signed-in users can change their own password without users.manage', async
   const row = users.json.items.find((item: any) => item.id === userId);
   assert.equal(row.roleId, 'role_viewer');
   assert.equal(row.enabled, true);
+});
+
+test('sign-in normalizes email case and keeps legacy usernames working', async () => {
+  const created = await api('POST', '/api/users', {
+    username: '  Case.User@Example.COM  ', displayName: 'Case User', roleId: 'role_viewer', password: 'Case-Password-1!',
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.user.username, 'case.user@example.com');
+  const cookie = await loginCookie('  CASE.USER@example.com ', 'Case-Password-1!');
+  assert.equal((await request('GET', '/api/auth/status', undefined, cookie)).json.user.username, 'case.user@example.com');
+
+  // Older data can contain a username that is not an email address.
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    db.prepare('UPDATE users SET username = ? WHERE id = ?').run('Legacy.Operator', created.json.user.id);
+  } finally {
+    db.close();
+  }
+  const legacyCookie = await loginCookie('  legacy.operator  ', 'Case-Password-1!');
+  const status = await request('GET', '/api/auth/status', undefined, legacyCookie);
+  assert.equal(status.json.authenticated, true);
+  assert.equal(status.json.user.username, 'Legacy.Operator');
 });
 
 // This test runs last because it disables the first administrator.

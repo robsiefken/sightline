@@ -15,6 +15,14 @@ export const ALL_PERMISSIONS: Permission[] = PERMISSIONS.map((permission) => per
 
 export const PASSWORD_HINT = 'At least 8 characters, including 1 uppercase letter, 1 lowercase letter, 1 number and 1 symbol.';
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isValidEmail(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const email = value.trim();
+  return email.length <= 254 && EMAIL_RE.test(email);
+}
+
 export function isStrongPassword(value: unknown): value is string {
   return typeof value === 'string'
     && value.length >= 8

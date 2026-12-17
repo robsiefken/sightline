@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, KeyRound, LogOut, Pencil, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
 import type { Permission, Role, User, UserSession } from '../../shared/auth';
-import { ALL_PERMISSIONS, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, passwordError } from '../../shared/auth';
+import { ALL_PERMISSIONS, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
@@ -388,6 +388,7 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
     setError(null);
     if (!displayName.trim()) { setError('Display name is required.'); return; }
     if (!existing && !username.trim()) { setError('Email is required.'); return; }
+    if (!existing && !isValidEmail(username)) { setError('Enter a valid email address.'); return; }
     if (!roleId) { setError('Choose a role.'); return; }
     if (!existing && !isStrongPassword(password)) { setError(passwordError()); return; }
     if (existing && password && !isStrongPassword(password)) { setError(passwordError('New password')); return; }
@@ -426,7 +427,7 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
       icon={<UserPlus size={20} />}
       size="md"
     >
-      <form onSubmit={submit} className="scan-form">
+      <form onSubmit={submit} className="scan-form" noValidate>
         <div className="form-grid form-grid--2">
           <Field label="Display name" required>
             <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Alex Morgan" maxLength={80} autoFocus />

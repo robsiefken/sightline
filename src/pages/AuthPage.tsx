@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Lock, ShieldCheck, UserRound, X } from 'lucide-react';
 import type { AuthUser } from '../../shared/auth';
-import { PASSWORD_HINT, isStrongPassword, passwordError } from '../../shared/auth';
+import { PASSWORD_HINT, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
 import { apiPost } from '../lib/api';
 import { Field, Spinner } from '../components/ui';
 
@@ -18,6 +18,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
     e.preventDefault();
     setError(null);
     if (!username.trim()) { setError('Enter an email address.'); return; }
+    if (setup && !isValidEmail(username)) { setError('Enter a valid email address.'); return; }
     if (setup && !displayName.trim()) { setError('Enter a display name.'); return; }
     if (!password) { setError('Enter a password.'); return; }
     if (setup && !isStrongPassword(password)) { setError(passwordError()); return; }
@@ -61,7 +62,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
               : 'Sign in with your Sightline email address and password to open the inventory workspace.'}
           </p>
 
-          <form className="scan-form auth-form" onSubmit={submit}>
+          <form className="scan-form auth-form" onSubmit={submit} noValidate>
             <Field label="Email" required hint={setup ? 'Used to sign in. Example: alex@company.com.' : undefined}>
               <input
                 className="input"

@@ -101,6 +101,24 @@ try {
   $secondCommit = ((Invoke-SmokeGit -ErrorMessage 'Could not read the updated commit.' -GitArgs @('-C', $pushDir, 'rev-parse', 'HEAD')) | Out-String).Trim()
   $null = Invoke-SmokeGit -ErrorMessage 'Could not push the updater script change.' -GitArgs @('-C', $pushDir, 'push', '--quiet', 'origin', 'main')
 
+  # Make a local allowScripts-only package.json edit. The updater must restore it before the pull.
+  $repoPackage = Join-Path $repoDir 'package.json'
+  $localEditScript = @'
+const fs = require('fs');
+const packagePath = process.argv[1];
+const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+pkg.allowScripts = { ...(pkg.allowScripts || {}), 'smoke-test-local': true };
+fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
+'@
+  $null = & $nodeExe -e $localEditScript $repoPackage
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Could not create the local allowScripts package.json edit.'
+  }
+  $localDiff = ((Invoke-SmokeGit -ErrorMessage 'Could not check the local package.json edit.' -GitArgs @('-C', $repoDir, 'diff', '--name-only', '--', 'package.json')) | Out-String).Trim()
+  if ($localDiff -ne 'package.json') {
+    throw 'The local allowScripts package.json edit was not present before the updater started.'
+  }
+
   # Mark the incoming commit as already built so the test does not run npm ci or npm run build.
   $stateDir = Join-Path $repoDir '.sightline'
   New-Item -ItemType Directory -Force -Path $stateDir, (Join-Path $repoDir 'dist'), (Join-Path $repoDir 'node_modules') | Out-Null
@@ -189,6 +207,7 @@ try {
   $supervisorStarts = @($lines | Where-Object { $_ -match '^\[[^\]]+\] Updater supervisor started\.' }).Count
   $workerStarts = @($lines | Where-Object { $_ -match '^\[[^\]]+\] Updater started\.' }).Count
   $pulls = @($lines | Where-Object { $_ -match '^\[[^\]]+\] Pulled commit ' }).Count
+  $packageRestores = @($lines | Where-Object { $_ -match 'Restored package\.json before update\. Local edits only changed allowScripts\.' }).Count
   $reloadRequests = @($lines | Where-Object { $_ -match 'Updater script changed in the new commit\. Reloading it\.' }).Count
   $reloadStarts = @($lines | Where-Object { $_ -match 'Updater script changed\. Starting the new version\.' }).Count
   $newScriptStarts = @($lines | Where-Object { $_ -match 'Smoke test reloaded updater script\.' }).Count
@@ -204,6 +223,26 @@ try {
   }
   if ($pulls -lt 1) {
     throw 'The updater worker did not pull the script change.'
+  }
+  if ($packageRestores -ne 1) {
+    throw "Expected one package.json restore before the pull, found $packageRestores."
+  }
+  $restoreIndex = -1
+  $pullIndex = -1
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($restoreIndex -lt 0 -and $lines[$i] -match 'Restored package\.json before update\. Local edits only changed allowScripts\.') { $restoreIndex = $i }
+    if ($pullIndex -lt 0 -and $lines[$i] -match '^\[[^\]]+\] Pulled commit ') { $pullIndex = $i }
+  }
+  if ($restoreIndex -lt 0 -or $pullIndex -lt 0 -or $restoreIndex -ge $pullIndex) {
+    throw 'Expected the package.json restore log line before the pull log line.'
+  }
+  $packageStatus = ((Invoke-SmokeGit -ErrorMessage 'Could not check package.json after the pull.' -GitArgs @('-C', $repoDir, 'status', '--porcelain', '--untracked-files=no', '--', 'package.json')) | Out-String).Trim()
+  if ($packageStatus) {
+    throw 'package.json still has local changes after the pull.'
+  }
+  $pulledPackage = Get-Content -Path $repoPackage -Raw
+  if ($pulledPackage -match 'smoke-test-local') {
+    throw 'The local allowScripts edit stayed in package.json after the pull.'
   }
   if ($reloadRequests -ne 1) {
     throw "Expected one worker reload request, found $reloadRequests."
@@ -224,8 +263,8 @@ try {
     throw 'The smoke test unexpectedly started Sightline.'
   }
 
-  Write-Host 'OK: auto-update.ps1 pulled a script change and reloaded the worker without a task restart.'
-  Write-Host "    Supervisor starts: $supervisorStarts; worker starts: $workerStarts; reload requests: $reloadRequests; new script loads: $newScriptStarts"
+  Write-Host 'OK: auto-update.ps1 restored package.json, pulled a script change and reloaded the worker without a task restart.'
+  Write-Host "    Supervisor starts: $supervisorStarts; worker starts: $workerStarts; package.json restores: $packageRestores; reload requests: $reloadRequests; new script loads: $newScriptStarts"
   Write-Host 'Updater smoke test passed.'
 } catch {
   $ExitCode = 1

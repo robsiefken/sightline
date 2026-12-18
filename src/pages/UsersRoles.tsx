@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, KeyRound, LogOut, Pencil, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Check, KeyRound, LogOut, Pencil, RotateCcw, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
 import type { Permission, Role, User, UserSession } from '../../shared/auth';
-import { ALL_PERMISSIONS, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
+import { ALL_PERMISSIONS, BUILTIN_ROLES, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
 const PERMISSION_LABEL: Record<string, string> = Object.fromEntries(PERMISSIONS.map((permission) => [permission.key, permission.label]));
+const DEFAULT_ROLE_BY_ID = new Map(BUILTIN_ROLES.map((role) => [role.id, role]));
+
+function isDefaultRole(role: Role): boolean {
+  const defaults = DEFAULT_ROLE_BY_ID.get(role.id);
+  if (!defaults) return false;
+  if (role.name !== defaults.name || role.description !== defaults.description) return false;
+  if (role.permissions.length !== defaults.permissions.length) return false;
+  const defaultsSet = new Set(defaults.permissions);
+  return role.permissions.every((permission) => defaultsSet.has(permission));
+}
 
 function initials(name: string, fallback: string): string {
   return (name.trim().charAt(0) || fallback.charAt(0) || 'U').toUpperCase();
@@ -22,6 +32,7 @@ export function UsersRoles() {
   const [roleModal, setRoleModal] = useState<{ open: boolean; existing?: Role; key: number }>({ open: false, key: 0 });
   const [deletingUser, setDeletingUser] = useState<string | null>(null);
   const [deletingRole, setDeletingRole] = useState<string | null>(null);
+  const [resettingRole, setResettingRole] = useState<string | null>(null);
   const [sessionsFor, setSessionsFor] = useState<User | null>(null);
 
   const load = useCallback(() => {
@@ -64,6 +75,23 @@ export function UsersRoles() {
       toast(err instanceof Error ? err.message : 'Could not delete the role.', 'error');
     } finally {
       setDeletingRole(null);
+    }
+  }
+
+  async function resetRole(role: Role) {
+    const defaults = DEFAULT_ROLE_BY_ID.get(role.id);
+    const label = defaults?.name ?? role.name;
+    if (!window.confirm(`Reset "${role.name}" to the default ${label} role? This restores its default name, description and permissions.`)) return;
+    setResettingRole(role.id);
+    try {
+      await apiPost(`/api/roles/${role.id}/reset`, {});
+      toast(`${label} reset to defaults.`, 'success');
+      window.dispatchEvent(new Event('sightline:refresh-auth'));
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not reset the role.', 'error');
+    } finally {
+      setResettingRole(null);
     }
   }
 
@@ -173,7 +201,9 @@ export function UsersRoles() {
           </div>
         </div>
         <div className="role-grid">
-          {roles.map((role) => (
+          {roles.map((role) => {
+            const roleIsDefault = role.isBuiltIn && isDefaultRole(role);
+            return (
             <article className="card role-card" key={role.id}>
               <div className="role-card__head">
                 <span className="role-card__icon"><Shield size={18} /></span>
@@ -190,9 +220,20 @@ export function UsersRoles() {
                 ))}
               </div>
               <div className="role-card__foot">
-                <span className="role-card__note">{role.isBuiltIn ? 'Built-in role. Edit to change its permissions.' : role.userCount > 0 ? 'Assigned to users.' : 'Not assigned yet.'}</span>
+                <span className="role-card__note">{role.isBuiltIn ? 'Built-in role. Edit to change it, or reset it to defaults.' : role.userCount > 0 ? 'Assigned to users.' : 'Not assigned yet.'}</span>
                 <div className="role-card__actions">
                   <button type="button" className="btn btn--ghost btn--xs" onClick={() => setRoleModal((prev) => ({ open: true, existing: role, key: prev.key + 1 }))}><Pencil size={12} /> Edit</button>
+                  {role.isBuiltIn && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--xs"
+                      onClick={() => resetRole(role)}
+                      disabled={roleIsDefault || resettingRole === role.id}
+                      title={roleIsDefault ? 'This role already uses the default values.' : 'Restore default name, description and permissions.'}
+                    >
+                      {resettingRole === role.id ? <Spinner size={12} /> : <RotateCcw size={12} />} Reset
+                    </button>
+                  )}
                   {!role.isBuiltIn && (
                     <button
                       type="button"
@@ -207,7 +248,8 @@ export function UsersRoles() {
                 </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       </section>
 

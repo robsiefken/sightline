@@ -1071,6 +1071,20 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.equal(builtinPatch.status, 200);
   assert.equal(builtinPatch.json.role.isBuiltIn, true);
   assert.deepEqual(builtinPatch.json.role.permissions, ['inventory.view', 'discovery.view']);
+  const builtinRename = await api('PATCH', '/api/roles/role_viewer', {
+    name: 'Auditor',
+    description: 'Changed viewer role.',
+    permissions: ['inventory.view', 'discovery.view'],
+  });
+  assert.equal(builtinRename.status, 200);
+  assert.equal(builtinRename.json.role.name, 'Auditor');
+  const builtinReset = await api('POST', '/api/roles/role_viewer/reset', {});
+  assert.equal(builtinReset.status, 200);
+  assert.equal(builtinReset.json.role.id, 'role_viewer');
+  assert.equal(builtinReset.json.role.name, 'Viewer');
+  assert.equal(builtinReset.json.role.description, 'Read-only access to the overview, assets, findings and reports.');
+  assert.deepEqual(builtinReset.json.role.permissions, ['inventory.view']);
+  assert.equal(builtinReset.json.role.isBuiltIn, true);
   const builtinRestore = await api('PATCH', '/api/roles/role_viewer', {
     name: 'Viewer',
     description: 'Read-only access to the overview, assets, findings and reports.',
@@ -1104,6 +1118,9 @@ test('users, custom roles and permissions are enforced across the API', async ()
   const customRole = roleCreated.json.role;
   assert.equal(customRole.isBuiltIn, false);
   assert.deepEqual(customRole.permissions, ['inventory.view', 'findings.manage']);
+  const customReset = await api('POST', `/api/roles/${customRole.id}/reset`, {});
+  assert.equal(customReset.status, 400);
+  assert.match(customReset.json.error, /Only built-in roles can be reset/);
 
   const dupRole = await api('POST', '/api/roles', { name: 'service desk', permissions: ['inventory.view'] });
   assert.equal(dupRole.status, 409);

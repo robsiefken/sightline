@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthStatus, AuthUser, Permission, Role, User, UserSession } from '../shared/auth';
-import { ALL_PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../shared/auth';
+import { ALL_PERMISSIONS, BUILTIN_ROLES, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../shared/auth';
 import { db, nowIso } from './db';
 import { newId } from './crypto';
 
@@ -363,6 +363,24 @@ export function updateRole(id: string, input: { name?: unknown; description?: un
 
   db.prepare('UPDATE roles SET name = ?, description = ?, permissions = ?, updated_at = ? WHERE id = ?').run(
     name, description, JSON.stringify(permissions), nowIso(), id,
+  );
+  return getRole(id)!;
+}
+
+export function resetBuiltInRole(id: string): Role {
+  const existing = getRole(id);
+  if (!existing) throw new AuthError(404, 'Role not found.');
+  const defaults = BUILTIN_ROLES.find((role) => role.id === id);
+  if (!existing.isBuiltIn || !defaults) throw new AuthError(400, 'Only built-in roles can be reset.');
+  assertRoleNameAvailable(defaults.name, id);
+
+  const activeUsers = Number((db.prepare('SELECT COUNT(*) AS c FROM users WHERE role_id = ? AND enabled = 1').get(id) as Row).c);
+  if (existing.permissions.includes('users.manage') && !defaults.permissions.includes('users.manage') && activeUsers > 0 && countActiveManagers({ roleId: id }) < 1) {
+    throw new AuthError(400, 'Sightline must keep at least one active user who can manage users and roles.');
+  }
+
+  db.prepare('UPDATE roles SET name = ?, description = ?, permissions = ?, updated_at = ? WHERE id = ?').run(
+    defaults.name, defaults.description, JSON.stringify(defaults.permissions), nowIso(), id,
   );
   return getRole(id)!;
 }

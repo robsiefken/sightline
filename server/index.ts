@@ -20,6 +20,7 @@ import {
   loginSession,
   logoutSession,
   refreshUserSession,
+  resetBuiltInRole,
   requireAnyPermission,
   requireAuth,
   requirePermission,
@@ -825,6 +826,11 @@ app.post('/api/roles', requirePermission('users.manage'), (req, res) => {
 app.patch('/api/roles/:id', requirePermission('users.manage'), (req, res) => {
   const body = req.body ?? {};
   const role = updateRole(String(req.params.id), { name: body.name, description: body.description, permissions: body.permissions });
+  res.json({ role });
+});
+
+app.post('/api/roles/:id/reset', requirePermission('users.manage'), (req, res) => {
+  const role = resetBuiltInRole(String(req.params.id));
   res.json({ role });
 });
 

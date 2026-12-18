@@ -1800,6 +1800,133 @@ console.log('CLOUD_DISMISSED_MANUAL_STATUS_KEPT');
   }
 });
 
+test('dismissed cloud offline status change keeps manual status and reports manual status kept', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-cloud-sync-test-'));
+  const stateFile = path.join(tempDir, 'cloud-mode.txt');
+  fs.writeFileSync(stateFile, 'present');
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--import', './tests/cloud-fetch-mock.mjs', 'server/index.ts'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      SIGHTLINE_DATA_DIR: tempDir,
+      SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
+      CLOUD_MOCK_STATE_FILE: stateFile,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout?.on('data', (chunk) => { log += chunk.toString(); });
+  child.stderr?.on('data', (chunk) => { log += chunk.toString(); });
+  try {
+    const deadline = Date.now() + 20000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) throw new Error(`Cloud sync test server exited early with code ${child.exitCode}.\n${log}`);
+      try {
+        const res = await fetch(`${url}/api/auth/status`);
+        if (res.ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // Server is still starting.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!ready) throw new Error(`Cloud sync test server did not become ready in 20000 ms.\n${log}`);
+    const setup = await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'cloud-admin@example.com', displayName: 'Cloud Admin', password: 'Cloud-Test-Password-1!' }),
+    });
+    assert.equal(setup.status, 201);
+    let cookie = sessionCookieFrom(setup.headers);
+    assert.ok(cookie);
+    const call = async (method: string, route: string, body?: unknown) => {
+      const res = await fetch(`${url}${route}`, {
+        method,
+        headers: {
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          Cookie: cookie!,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      let json: any = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        // Leave json null for non-JSON responses.
+      }
+      return { status: res.status, json, text };
+    };
+
+    const created = await call('POST', '/api/cloud', {
+      provider: 'azure',
+      name: 'Cloud dismiss sync test',
+      fields: { tenantId: 'tenant-test', clientId: 'client-test', clientSecret: 'client-secret-test', subscriptionId: 'sub-test' },
+    });
+    assert.equal(created.status, 201);
+    const account = created.json.account;
+
+    const firstSync = await call('POST', `/api/cloud/${account.id}/sync`, {});
+    assert.equal(firstSync.status, 200);
+    assert.equal(firstSync.json.discovered, 1);
+    const list = await call('GET', '/api/assets?search=cloud-dismiss-vm&pageSize=50');
+    assert.equal(list.status, 200);
+    const asset = list.json.items.find((item: any) => item.hostname === 'cloud-dismiss-vm');
+    assert.ok(asset);
+    assert.equal(asset.status, 'online');
+
+    const edited = await call('PATCH', `/api/assets/${asset.id}`, { status: 'warning' });
+    assert.equal(edited.status, 200);
+    assert.ok(edited.json.manualFields.includes('status'));
+
+    fs.writeFileSync(stateFile, 'missing');
+    const pendingSync = await call('POST', `/api/cloud/${account.id}/sync`, {});
+    assert.equal(pendingSync.status, 200);
+    assert.ok(pendingSync.json.notes.includes('1 resource no longer returned · offline change pending'));
+    const beforeDismiss = await call('GET', `/api/assets/${asset.id}`);
+    assert.equal(beforeDismiss.status, 200);
+    assert.equal(beforeDismiss.json.asset.status, 'warning');
+    const pendingStatus = beforeDismiss.json.pendingChanges.find((change: any) => change.field === 'status');
+    assert.ok(pendingStatus);
+    assert.equal(pendingStatus.scannedValue, 'offline');
+
+    const dismissed = await call('POST', `/api/assets/${asset.id}/pending-changes/status/dismiss`, {});
+    assert.equal(dismissed.status, 200);
+    assert.equal(dismissed.json.asset.status, 'warning');
+    assert.equal(dismissed.json.pendingChanges.some((change: any) => change.field === 'status'), false);
+
+    const keptSync = await call('POST', `/api/cloud/${account.id}/sync`, {});
+    assert.equal(keptSync.status, 200);
+    assert.ok(keptSync.json.notes.includes('1 resource no longer returned · manual status kept, not marked offline'));
+    const after = await call('GET', `/api/assets/${asset.id}`);
+    assert.equal(after.status, 200);
+    assert.equal(after.json.asset.status, 'warning');
+    assert.ok(after.json.manualFields.includes('status'));
+    assert.equal(after.json.pendingChanges.some((change: any) => change.field === 'status'), false);
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          resolve();
+        }, 3000);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

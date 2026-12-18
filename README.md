@@ -101,6 +101,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-updater.ps
 
 The updater smoke test creates a temporary Git repository and remote, copies `auto-update.ps1` into it, and pushes a commit that changes only `auto-update.ps1`. It makes a local `package.json` edit in `allowScripts` and checks that the updater restores the file, pulls the change, logs the reload, and starts a new worker from disk. Then it makes a local `package.json` edit outside `allowScripts` and pushes a remote `package.json` change. It checks that the updater does not pull the new commit and logs the failed update check. The test checks that the supervisor starts only once and stays alive. A successful run prints `Updater smoke test passed.`
 
+To check asset system profile and network service editing, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-asset-editing.ps1
+```
+
+The script starts Sightline on a free port with a temporary database, runs a demo scan, and edits the asset system profile and network services. It then simulates a later scan with different values. It checks that the manual profile values and services stay in place, that the pending change shows both service lists, and that keeping the manual value clears the pending service change. A successful run prints `Asset editing smoke test passed.`
+
 To check the temporary Windows scanner service, open PowerShell as Administrator and run:
 
 ```powershell

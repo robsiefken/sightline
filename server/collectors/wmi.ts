@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AssetInput, AssetType, InstalledApp, IpConfiguration, WmiRuntime } from '../../shared/types';
@@ -219,6 +220,34 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
 `.trim();
 }
 
+function normalizeHostValue(value: string): string {
+  return value.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase().replace(/\.$/, '');
+}
+
+/** True when the target is this machine (an adapter address, loopback, or the local host name). */
+export function isLocalHost(host: string): boolean {
+  const target = normalizeHostValue(host);
+  if (!target) return false;
+  if (target === 'localhost' || target === '127.0.0.1' || target === '::1') return true;
+  if (target === normalizeHostValue(os.hostname())) return true;
+  for (const addresses of Object.values(os.networkInterfaces())) {
+    for (const address of addresses ?? []) {
+      if (normalizeHostValue(address.address) === target) return true;
+    }
+  }
+  return false;
+}
+
+export function wmiErrorHint(message: string): string {
+  if (/0x80070005|E_ACCESSDENIED|access is denied/i.test(message)) {
+    return 'Access to WMI was denied (0x80070005). Check the WMI profile username and password. For a local account on the target, enter the target computer name as the domain (for example TARGETPC\\user). The account needs local administrator rights on the target. On a workgroup PC, Remote UAC can also block local accounts. If the target is this PC, scan its local IP address so Sightline can read it without DCOM.';
+  }
+  if (/0x800706ba|RPC server is unavailable|The RPC server is unavailable/i.test(message)) {
+    return 'The target did not answer WMI over DCOM. Check that TCP 135 and the WMI-In firewall rule are open on the target, and that the Winmgmt service runs.';
+  }
+  return '';
+}
+
 export function localWindowsScript(host: string): string {
   const safeHost = host.replace(/[^a-zA-Z0-9.:-]/g, '');
   return `
@@ -295,8 +324,23 @@ function parseBootTime(value: unknown): number | null {
   return null;
 }
 
+async function runLocalWmiQuery(timeout: number): Promise<Record<string, unknown>> {
+  const dependency = wmiDependency();
+  if (!dependency.backend || !dependency.command) throw new Error(dependency.note);
+  if (dependency.backend !== 'windows') {
+    throw new Error('Local Windows inventory needs PowerShell on the Sightline host.');
+  }
+  const { stdout } = await execFileAsync(
+    dependency.command,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', remoteQueryScript()],
+    { timeout },
+  );
+  return extractJson(stdout);
+}
+
 async function runWmiQuery(host: string, cfg: WmiConfig): Promise<Record<string, unknown>> {
   const timeout = cfg.timeoutMs ?? 30000;
+  if (process.platform === 'win32' && isLocalHost(host)) return runLocalWmiQuery(timeout);
   const dependency = wmiDependency();
   if (!dependency.backend || !dependency.command) throw new Error(dependency.note);
 

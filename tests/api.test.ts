@@ -14,7 +14,7 @@ import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
-import { localWindowsScript } from '../server/collectors/wmi';
+import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -1610,6 +1610,13 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(directScript, /MethodName GetStringValue/);
   assert.match(directScript, /Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall/);
   assert.match(directScript, /Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall/);
+  assert.equal(isLocalHost('127.0.0.1'), true);
+  assert.equal(isLocalHost('localhost'), true);
+  assert.equal(isLocalHost('203.0.113.200'), false);
+  assert.match(wmiErrorHint('HRESULT 0x80070005,NewCimSessionCommand'), /Access to WMI was denied/);
+  assert.match(wmiErrorHint('HRESULT 0x80070005,NewCimSessionCommand'), /TARGETPC\\user/);
+  assert.match(wmiErrorHint('The RPC server is unavailable'), /TCP 135/);
+  assert.equal(wmiErrorHint('The local scanner did not return data within 60 seconds.'), '');
 
   const missingPayload = await request('GET', '/api/windows-scanner/not-a-token/scanner.ps1', undefined, '');
   assert.equal(missingPayload.status, 404);

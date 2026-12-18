@@ -27,7 +27,7 @@ import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { normalizeIpConfigurations, wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
+import { normalizeIpConfigurations, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
@@ -266,6 +266,8 @@ async function runLiveScan(scan: Scan): Promise<void> {
                 if (wmiErrShown < 3) {
                   wmiErrShown += 1;
                   await log(scanId, `Local scanner ${cand.ip} failed: ${message}. Trying direct WMI.`, 'warn');
+                  const hint = wmiErrorHint(message);
+                  if (hint) await log(scanId, hint, 'warn');
                 }
               },
             });
@@ -275,7 +277,12 @@ async function runLiveScan(scan: Scan): Promise<void> {
             return { cand, fact: result.fact, error: null as string | null };
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (wmiErrShown < 3) { wmiErrShown += 1; await log(scanId, `WMI ${cand.ip}: ${msg}`, 'warn'); }
+            if (wmiErrShown < 3) {
+              wmiErrShown += 1;
+              await log(scanId, `WMI ${cand.ip}: ${msg}`, 'warn');
+              const hint = wmiErrorHint(msg);
+              if (hint) await log(scanId, hint, 'warn');
+            }
             return { cand, fact: null, error: msg };
           } finally {
             wmiDone += 1;

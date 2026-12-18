@@ -85,9 +85,11 @@ By default, the callback URL uses the local IPv4 address that routes to the targ
 
 ### If a WMI test fails
 
-- **Firewall:** On the target, enable the built-in **Windows Management Instrumentation (WMI-In)** inbound rule for the network profile. WMI uses TCP port 135 and the dynamic port range (49152–65535 on current Windows).
+- **Access denied (0x80070005):** The target answered, but it refused the WMI logon. Check the profile username and password. For a local account on the target, enter the target computer name as the domain (for example `TARGETPC\user`). The account needs local administrator rights on the target. On a workgroup PC, Remote UAC can block local accounts. Set `LocalAccountTokenFilterPolicy` to `1` on the target, or use a domain account. If the target is the Sightline PC itself, scan its local IPv4 address. Sightline then reads local CIM data directly without DCOM.
+- **Firewall or RPC error:** On the target, enable the built-in **Windows Management Instrumentation (WMI-In)** inbound rule for the network profile. WMI uses TCP port 135 and the dynamic port range (49152–65535 on current Windows).
 - **Account rights:** Use an account that is a local administrator on the target, or one with WMI and DCOM rights. For a domain account, enter the domain. For a local account on the target, enter the target computer name as the domain.
 - **Checks:** In PowerShell on the Sightline host, run `Test-NetConnection <target> -Port 135`. Confirm the target WMI service (`Winmgmt`) runs. Check the profile username, domain and password. Run the WMI test again. Read the error text in the test result or scan log.
+- **Scan the Sightline PC:** If the target IP is an adapter address on the Sightline PC, Sightline skips DCOM and the temporary service and reads local CIM data with its own account. Run Sightline as Administrator if the local query fails.
 
 ### Smoke test
 

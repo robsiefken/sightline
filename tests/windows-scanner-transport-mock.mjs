@@ -1,0 +1,185 @@
+import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+const logFile = process.env.WINDOWS_SCANNER_MOCK_LOG ?? '';
+const stateFile = process.env.WINDOWS_SCANNER_MOCK_STATE_FILE ?? '';
+
+function appendEvent(event) {
+  if (logFile) fs.appendFileSync(logFile, JSON.stringify(event) + '\n');
+}
+
+function scenario() {
+  try {
+    return fs.readFileSync(stateFile, 'utf8').trim() === 'timeout' ? 'timeout' : 'success';
+  } catch {
+    return 'success';
+  }
+}
+
+function scannerData() {
+  return {
+    hostname: 'WIN-SCANNER-API',
+    manufacturer: 'Dell Inc.',
+    model: 'OptiPlex 7010',
+    serial: 'API-SCAN-1234',
+    os: 'Microsoft Windows 11 Pro',
+    osVersion: '10.0.22631.4169',
+    loggedOnUser: 'CORP\\api-scanner',
+    lastBoot: '2026-12-16T10:00:00Z',
+    cpu: 'Intel Core i7-12700',
+    cores: 12,
+    memoryBytes: 32 * 1024 ** 3,
+    diskBytes: 512 * 1024 ** 3,
+    mac: 'AA:BB:CC:DD:EE:FF',
+  };
+}
+
+function directWmiData() {
+  return {
+    hostname: 'WIN-DIRECT-FALLBACK',
+    manufacturer: 'HP Inc.',
+    model: 'EliteBook 840',
+    serial: 'DIRECT-5678',
+    os: 'Microsoft Windows 10 Pro',
+    osVersion: '10.0.19045',
+    loggedOnUser: 'CORP\\direct-user',
+    lastBoot: '2026-12-15T09:00:00Z',
+    cpu: 'Intel Core i5',
+    cores: 4,
+    memoryBytes: 8 * 1024 ** 3,
+    diskBytes: 256 * 1024 ** 3,
+    mac: '11:22:33:44:55:66',
+  };
+}
+
+function decodeEncodedCommand(command) {
+  const match = /-EncodedCommand\s+([A-Za-z0-9+/=]+)/.exec(String(command ?? ''));
+  if (!match) return null;
+  return Buffer.from(match[1], 'base64').toString('utf16le');
+}
+
+function scriptField(script, name) {
+  const match = new RegExp('\\$' + name + " = '((?:[^']|'')*)'").exec(script);
+  return match ? match[1].replace(/''/g, "'") : null;
+}
+
+function targetFromArgs(args) {
+  const first = String(args[0] ?? '');
+  const at = first.lastIndexOf('@');
+  return at >= 0 ? first.slice(at + 1) : null;
+}
+
+async function runBootstrap(script, target) {
+  const token = scriptField(script, 'Token');
+  const base = scriptField(script, 'BaseUrl');
+  const serviceName = scriptField(script, 'ServiceName');
+  const workDir = scriptField(script, 'WorkDir');
+  appendEvent({ type: 'bootstrap', target, token, base, serviceName, workDir });
+  if (scenario() === 'timeout') return;
+
+  const scannerRes = await fetch(`${base}/api/windows-scanner/${token}/scanner.ps1`);
+  const scannerText = await scannerRes.text();
+  const serviceRes = await fetch(`${base}/api/windows-scanner/${token}/service.cs`);
+  const serviceText = await serviceRes.text();
+  appendEvent({
+    type: 'download',
+    token,
+    scannerStatus: scannerRes.status,
+    serviceStatus: serviceRes.status,
+    scannerHasToken: scannerText.includes(token),
+    serviceHasClass: serviceText.includes('SightlineTempScannerService'),
+  });
+
+  const resultRes = await fetch(`${base}/api/windows-scanner/${token}/result`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ok: true, data: scannerData() }),
+  });
+  appendEvent({ type: 'callback', token, status: resultRes.status });
+}
+
+function recordCleanup(script, target) {
+  const serviceName = /& sc\.exe stop '([^']+)'/.exec(script)?.[1] ?? null;
+  const workDir = /Remove-Item -LiteralPath '([^']+)'/.exec(script)?.[1] ?? null;
+  appendEvent({
+    type: 'cleanup',
+    target,
+    serviceName,
+    workDir,
+    hasStop: script.includes('& sc.exe stop'),
+    hasDelete: script.includes('& sc.exe delete'),
+    hasRemove: script.includes('Remove-Item'),
+  });
+}
+
+function isDirectQuery(script) {
+  return !!script && script.includes('Win32_OperatingSystem') && !script.includes('$Token') && !script.includes("& sc.exe stop '");
+}
+
+async function runRemoteScript(script, target) {
+  if (!script) return;
+  if (script.includes('$Token') && script.includes('New-Service -Name $ServiceName')) {
+    await runBootstrap(script, target);
+    return;
+  }
+  if (script.includes("& sc.exe stop '")) {
+    recordCleanup(script, target);
+  }
+}
+
+const originalExecFileSync = cp.execFileSync;
+cp.execFileSync = function patchedExecFileSync(file, args, options) {
+  const name = Array.isArray(args) ? String(args[0] ?? '') : '';
+  if (file === 'which' || file === 'where') {
+    if (name === 'impacket-wmiexec' || name === 'impacket-wmiexec.py' || name === 'wmiexec.py') {
+      return Buffer.from(process.platform === 'win32' ? 'C:\\fake\\impacket-wmiexec.cmd\r\n' : '/fake/impacket-wmiexec\n');
+    }
+    if (name === 'powershell.exe' || name === 'pwsh.exe' || name === 'pwsh') {
+      return Buffer.from(process.platform === 'win32' ? 'C:\\fake\\powershell.exe\r\n' : '/fake/powershell\n');
+    }
+  }
+  return originalExecFileSync.call(cp, file, args, options);
+};
+
+const originalExecFile = cp.execFile;
+cp.execFile = function patchedExecFile(file, args, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  const fileName = String(file ?? '');
+  const argList = Array.isArray(args) ? args.map(String) : [];
+  const isImpacket = /(?:^|[\\/])(?:impacket-wmiexec(?:\.py)?|wmiexec\.py)$/i.test(fileName);
+  const isPowerShell = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(fileName);
+
+  if (isImpacket) {
+    const encodedArg = argList.find((arg) => arg.includes('-EncodedCommand')) ?? argList[argList.length - 1];
+    const remoteScript = decodeEncodedCommand(encodedArg);
+    if (isDirectQuery(remoteScript)) {
+      setImmediate(() => callback(null, JSON.stringify(directWmiData()), ''));
+      return;
+    }
+    Promise.resolve(runRemoteScript(remoteScript, targetFromArgs(argList)))
+      .then(() => callback(null, '', ''))
+      .catch((err) => callback(err, '', String(err)));
+    return;
+  }
+
+  if (isPowerShell) {
+    const remoteCommand = options?.env?.SIGHTLINE_REMOTE_COMMAND;
+    if (argList.join(' ').includes('Win32_Process') && remoteCommand) {
+      const remoteScript = decodeEncodedCommand(remoteCommand);
+      Promise.resolve(runRemoteScript(remoteScript, '127.0.0.1'))
+        .then(() => callback(null, JSON.stringify({ returnValue: 0, processId: 4321 }), ''))
+        .catch((err) => callback(err, '', String(err)));
+      return;
+    }
+    setImmediate(() => callback(null, JSON.stringify(directWmiData()), ''));
+    return;
+  }
+
+  return originalExecFile.call(cp, file, args, options, callback);
+};
+
+syncBuiltinESMExports();

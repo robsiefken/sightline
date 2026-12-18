@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -206,6 +207,114 @@ async function startCloudSyncServer(stateFile: string, dataDir: string): Promise
     await stop();
     throw err;
   }
+}
+
+async function startScannerFlowServer(options: { tempDir: string; stateFile: string; logFile: string }): Promise<{
+  call: (method: string, route: string, body?: unknown) => Promise<{ status: number; json: any; text: string }>;
+  stop: () => Promise<void>;
+  url: string;
+}> {
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--import', './tests/windows-scanner-transport-mock.mjs', 'server/index.ts'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      SIGHTLINE_DATA_DIR: options.tempDir,
+      SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
+      SIGHTLINE_SCANNER_CALLBACK_URL: url,
+      SIGHTLINE_SCANNER_TIMEOUT_MS: '1500',
+      WINDOWS_SCANNER_MOCK_STATE_FILE: options.stateFile,
+      WINDOWS_SCANNER_MOCK_LOG: options.logFile,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout?.on('data', (chunk) => { log += chunk.toString(); });
+  child.stderr?.on('data', (chunk) => { log += chunk.toString(); });
+  const stop = async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          resolve();
+        }, 3000);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+  };
+  try {
+    const deadline = Date.now() + 20000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) throw new Error(`Scanner flow test server exited early with code ${child.exitCode}.\n${log}`);
+      try {
+        const res = await fetch(`${url}/api/auth/status`);
+        if (res.ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // Server is still starting.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!ready) throw new Error(`Scanner flow test server did not become ready in 20000 ms.\n${log}`);
+    const setup = await fetch(`${url}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'scanner-admin@example.com', displayName: 'Scanner Admin', password: 'Scanner-Test-Password-1!' }),
+    });
+    if (setup.status !== 201) throw new Error(`Scanner flow test setup failed with status ${setup.status}: ${await setup.text()}`);
+    const cookie = sessionCookieFrom(setup.headers);
+    assert.ok(cookie);
+    const call = async (method: string, route: string, body?: unknown) => {
+      const res = await fetch(`${url}${route}`, {
+        method,
+        headers: {
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          Cookie: cookie!,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      let json: any = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        // Leave json null for non-JSON responses.
+      }
+      return { status: res.status, json, text };
+    };
+    return { call, stop, url };
+  } catch (err) {
+    await stop();
+    throw err;
+  }
+}
+
+async function startWindowsFingerprintServer(): Promise<{ port: number; stop: () => Promise<void> }> {
+  for (const port of [8000, 8001, 8080, 9090, 3000]) {
+    const fingerprint = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html', Server: 'Microsoft-Windows/10.0' });
+      res.end('<html><head><title>Windows workstation</title></head><body>Windows host</body></html>');
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        fingerprint.once('error', reject);
+        fingerprint.listen(port, '127.0.0.1', () => resolve());
+      });
+      return { port, stop: () => new Promise<void>((resolve) => fingerprint.close(() => resolve())) };
+    } catch {
+      fingerprint.close();
+    }
+  }
+  throw new Error('No common web port is free for the Windows fingerprint mock.');
 }
 
 function createTestFinding(assetId: string): void {
@@ -1578,6 +1687,134 @@ test('Windows scanner timeout cleans up the service and falls back to direct WMI
   assert.match(launches[1], new RegExp(`sc\\.exe stop '${serviceName}'`));
   assert.match(launches[1], new RegExp(`sc\\.exe delete '${serviceName}'`));
   assert.ok(launches[1].includes(`Remove-Item -LiteralPath '${workDir}'`));
+});
+
+test('Windows scanner API flow serves one-time payloads, maps callback facts and cleans up after timeout', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-scanner-flow-'));
+  const stateFile = path.join(tempDir, 'scanner-mode.txt');
+  const logFile = path.join(tempDir, 'transport-log.jsonl');
+  fs.writeFileSync(stateFile, 'success');
+  const fingerprintServer = await startWindowsFingerprintServer();
+  const scannerServer = await startScannerFlowServer({ tempDir, stateFile, logFile });
+  const call = scannerServer.call;
+  const readEvents = () => {
+    if (!fs.existsSync(logFile)) return [] as any[];
+    return fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  };
+  try {
+    const credential = await call('POST', '/api/credentials', {
+      name: 'Scanner API flow profile',
+      kind: 'wmi',
+      hostHint: '127.0.0.1',
+      username: 'scanner-admin',
+      fields: {},
+      secret: { password: 'scanner-secret' },
+    });
+    assert.equal(credential.status, 201);
+    const credentialId = credential.json.credential.id;
+
+    const runScan = async (name: string) => {
+      const created = await call('POST', '/api/scans', {
+        name,
+        target: '127.0.0.1',
+        mode: 'live',
+        profile: 'windows-wmi',
+        protocols: ['wmi'],
+        credentialIds: [credentialId],
+      });
+      assert.equal(created.status, 201);
+      const scanId = created.json.scan.id;
+      let finished: any = null;
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        const state = await call('GET', `/api/scans/${scanId}`);
+        assert.equal(state.status, 200);
+        if (state.json.status === 'completed' || state.json.status === 'failed') {
+          finished = state.json;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.ok(finished, 'Scanner API flow scan did not finish.');
+      return finished;
+    };
+
+    const successScan = await runScan('Scanner API flow success');
+    assert.equal(successScan.status, 'completed');
+    const successLogs = successScan.logs.map((entry: any) => entry.message).join('\n');
+    assert.match(successLogs, /Deploying a temporary local scanner service to 1 Windows host using Scanner API flow profile/);
+    assert.match(successLogs, /Windows inventory returned for 1 of 1 host \(1 local scanner, 0 direct WMI\)/);
+    assert.equal(successLogs.includes('Local scanner 127.0.0.1 failed:'), false);
+
+    const inventory = await call('GET', '/api/assets?search=127.0.0.1&pageSize=50');
+    assert.equal(inventory.status, 200);
+    const asset = inventory.json.items.find((item: any) => item.ip === '127.0.0.1');
+    assert.ok(asset);
+    assert.equal(asset.hostname, 'WIN-SCANNER-API');
+    assert.equal(asset.type, 'workstation');
+    assert.equal(asset.manufacturer, 'Dell');
+    assert.equal(asset.model, 'OptiPlex 7010');
+    assert.equal(asset.serial, 'API-SCAN-1234');
+    assert.equal(asset.os, 'Windows 11 Pro');
+    assert.equal(asset.osVersion, '10.0.22631.4169');
+    assert.equal(asset.loggedOnUser, 'CORP\\api-scanner');
+    assert.equal(asset.cpuModel, 'Intel Core i7-12700');
+    assert.equal(asset.cpuCores, 12);
+    assert.equal(asset.memoryGb, 32);
+    assert.equal(asset.diskGb, 512);
+    assert.equal(asset.mac, 'AA:BB:CC:DD:EE:FF');
+    assert.ok(asset.tags.includes('local-scanner'));
+    assert.ok(asset.tags.includes('wmi-verified'));
+    assert.ok(asset.sources.includes('wmi'));
+
+    const successEvents = readEvents();
+    const bootstrap = successEvents.find((event) => event.type === 'bootstrap');
+    assert.ok(bootstrap);
+    assert.match(bootstrap.token, /^[0-9a-f]{36}$/);
+    assert.equal(bootstrap.target, '127.0.0.1');
+    assert.equal(bootstrap.base, scannerServer.url);
+    assert.equal(bootstrap.serviceName, `SightlineScanner_${bootstrap.token.slice(0, 12)}`);
+    assert.equal(bootstrap.workDir, `C:\\ProgramData\\Sightline\\Scanner\\${bootstrap.token}`);
+    const download = successEvents.find((event) => event.type === 'download' && event.token === bootstrap.token);
+    assert.ok(download);
+    assert.equal(download.scannerStatus, 200);
+    assert.equal(download.serviceStatus, 200);
+    assert.equal(download.scannerHasToken, true);
+    assert.equal(download.serviceHasClass, true);
+    const callback = successEvents.find((event) => event.type === 'callback' && event.token === bootstrap.token);
+    assert.ok(callback);
+    assert.equal(callback.status, 200);
+
+    assert.equal((await call('GET', `/api/windows-scanner/${bootstrap.token}/scanner.ps1`)).status, 404);
+    assert.equal((await call('GET', `/api/windows-scanner/${bootstrap.token}/service.cs`)).status, 404);
+    const replay = await call('POST', `/api/windows-scanner/${bootstrap.token}/result`, { ok: true, data: {} });
+    assert.equal(replay.status, 404);
+
+    fs.writeFileSync(stateFile, 'timeout');
+    const timeoutScan = await runScan('Scanner API flow timeout');
+    assert.equal(timeoutScan.status, 'completed');
+    const timeoutLogs = timeoutScan.logs.map((entry: any) => entry.message).join('\n');
+    assert.match(timeoutLogs, /Local scanner 127\.0\.0\.1 failed: The local scanner did not return data within \d+ seconds\.+ Trying direct WMI\./);
+    assert.match(timeoutLogs, /Windows inventory returned for 1 of 1 host \(0 local scanner, 1 direct WMI\)/);
+
+    const timeoutEvents = readEvents();
+    const bootstraps = timeoutEvents.filter((event) => event.type === 'bootstrap');
+    assert.equal(bootstraps.length, 2);
+    const timeoutBootstrap = bootstraps[1];
+    assert.notEqual(timeoutBootstrap.token, bootstrap.token);
+    assert.equal(timeoutEvents.some((event) => event.type === 'download' && event.token === timeoutBootstrap.token), false);
+    const cleanup = timeoutEvents.find((event) => event.type === 'cleanup' && event.serviceName === timeoutBootstrap.serviceName);
+    assert.ok(cleanup);
+    assert.equal(cleanup.workDir, timeoutBootstrap.workDir);
+    assert.equal(cleanup.hasStop, true);
+    assert.equal(cleanup.hasDelete, true);
+    assert.equal(cleanup.hasRemove, true);
+    assert.equal((await call('GET', `/api/windows-scanner/${timeoutBootstrap.token}/scanner.ps1`)).status, 404);
+  } finally {
+    await scannerServer.stop();
+    await fingerprintServer.stop();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test('later scans keep manual device edits and wait for approval before replacing them', async () => {

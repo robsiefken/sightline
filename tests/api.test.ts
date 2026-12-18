@@ -15,7 +15,7 @@ import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
-import { classifySnmp } from '../server/collectors/snmp';
+import { classifySnmp, formatSnmpMibLog } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -1698,6 +1698,33 @@ test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys and TP-Link identity ob
   assert.equal(cleanSnmpMibValue('Not Available', 'firmware'), null);
   assert.equal(cleanSnmpMibValue('0', 'serial'), null);
   assert.equal(cleanSnmpMibValue('To be filled by O.E.M.', 'serial'), null);
+
+  const ciscoMibLog = formatSnmpMibLog('10.1.5.20', '1.3.6.1.4.1.9.1.1208', {
+    matchedMibs: ['Cisco'],
+    queryFailed: false,
+    fields: {
+      model: { field: 'model', value: 'Catalyst 9300-48P', oid: '1.3.6.1.2.1.47.1.1.1.1.13.1', oidsTried: 2 },
+      serial: { field: 'serial', value: null, oid: null, oidsTried: 5 },
+      firmware: { field: 'firmware', value: null, oid: null, oidsTried: 2 },
+    },
+  }, { model: 'Catalyst 9300-48P', serial: null, firmware: '17.9.4a' });
+  assert.match(ciscoMibLog, /^SNMP MIB fields for 10\.1\.5\.20 · Cisco vendor MIB · sysObjectID 1\.3\.6\.1\.4\.1\.9\.1\.1208/);
+  assert.match(ciscoMibLog, /model READ "Catalyst 9300-48P" via 1\.3\.6\.1\.2\.1\.47\.1\.1\.1\.1\.13\.1/);
+  assert.match(ciscoMibLog, /serial MISSING \(no usable value from 5 OIDs; final value is empty\)/);
+  assert.match(ciscoMibLog, /firmware MISSING \(no usable value from 2 OIDs; using fallback "17\.9\.4a"\)/);
+
+  const noMibLog = formatSnmpMibLog('10.1.5.50', '1.3.6.1.4.1.8072.3.2.10', {
+    matchedMibs: [],
+    queryFailed: false,
+    fields: {
+      model: { field: 'model', value: null, oid: null, oidsTried: 0 },
+      serial: { field: 'serial', value: null, oid: null, oidsTried: 0 },
+      firmware: { field: 'firmware', value: null, oid: null, oidsTried: 0 },
+    },
+  }, { model: 'Linux router', serial: null, firmware: null });
+  assert.match(noMibLog, /no vendor MIB matched · sysObjectID 1\.3\.6\.1\.4\.1\.8072\.3\.2\.10/);
+  assert.match(noMibLog, /model MISSING \(no vendor MIB matched; using fallback "Linux router"\)/);
+  assert.match(noMibLog, /serial MISSING \(no vendor MIB matched; final value is empty\)/);
 
   const ciscoFact = classifySnmp('Cisco IOS XE Software, Version 17.09.04a, RELEASE SOFTWARE (fc1) Catalyst 9300-48P');
   assert.equal(ciscoFact.type, 'switch');

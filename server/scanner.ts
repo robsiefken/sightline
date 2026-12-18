@@ -25,7 +25,7 @@ import {
 } from './db';
 import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud';
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
-import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
+import { snmpCollect, snmpTest, type SnmpCollectResult, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
 import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
@@ -204,17 +204,18 @@ async function runLiveScan(scan: Scan): Promise<void> {
     let snmpDone = 0;
     const snmpResponses = await runPool(targets, 28, async (ip) => {
       const open = responsive.has(ip);
-      let fact: NetworkFact | null = null;
+      let result: SnmpCollectResult | null = null;
       try {
-        fact = await snmpCollect(ip, { ...snmpCfg, timeoutMs: open ? 1400 : 550, retries: 0 });
+        result = await snmpCollect(ip, { ...snmpCfg, timeoutMs: open ? 1400 : 550, retries: 0 });
       } catch { /* no agent or auth failed */ }
       snmpDone += 1;
       updateScan(scanId, { progress: 40 + Math.round((snmpDone / total) * 28) });
-      return { ip, fact };
+      return { ip, fact: result?.fact ?? null, mibLog: result?.mibLog ?? null };
     });
     for (const r of snmpResponses) if (r.fact) {
       snmpFacts.set(r.ip, r.fact);
       if (!responsive.has(r.ip)) responsive.set(r.ip, []);
+      if (r.mibLog) await log(scanId, r.mibLog, /\bMISSING\b/.test(r.mibLog) ? 'warn' : 'info');
     }
     await log(scanId, snmpFacts.size ? `SNMP replied from ${snmpFacts.size} device${snmpFacts.size === 1 ? '' : 's'}` : 'No SNMP agents replied with the selected profile', snmpFacts.size ? 'info' : 'warn');
   }

@@ -72,7 +72,7 @@ Impacket is not needed on Windows. Sightline uses PowerShell and `Get-CimInstanc
 
 ### SNMP vendor facts
 
-SNMP profiles read the standard MIB-II system group. For Cisco, HP, Sophos, Linksys and TP-Link devices, Sightline also reads read-only vendor MIB objects. It fills the model, serial number and firmware when the device returns them. The OID list is in `server/collectors/snmp-mibs.ts`. If a vendor object is not supported, Sightline uses the system description and standard objects.
+SNMP profiles read the standard MIB-II system group. For Cisco, HP, Sophos, Linksys and TP-Link devices, Sightline also reads read-only vendor MIB objects. It fills the model, serial number and firmware when the device returns them. The OID list is in `server/collectors/snmp-mibs.ts`. If a vendor object is not supported, Sightline uses the system description and standard objects. For each SNMP device, the scan log shows one **SNMP MIB fields** line with the matched vendor MIB, `sysObjectID`, and if each of model, serial and firmware was READ or MISSING. The line also shows the fallback value when one exists. The SNMP connection test shows the same field result.
 
 ### Temporary Windows scanner service
 

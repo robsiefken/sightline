@@ -16,10 +16,28 @@ export interface SnmpConfig {
   retries?: number;
 }
 
-interface SnmpFact extends AssetInput {
+export interface SnmpFact extends AssetInput {
   hostname: string;
   ip: string;
   type: AssetType;
+}
+
+export interface SnmpMibFieldDiagnostic {
+  field: SnmpMibField;
+  value: string | null;
+  oid: string | null;
+  oidsTried: number;
+}
+
+export interface SnmpMibDiagnostics {
+  matchedMibs: string[];
+  queryFailed: boolean;
+  fields: Record<SnmpMibField, SnmpMibFieldDiagnostic>;
+}
+
+export interface SnmpCollectResult {
+  fact: SnmpFact;
+  mibLog: string;
 }
 
 const OIDS = {
@@ -243,58 +261,124 @@ function snmpGetSystem(host: string, cfg: SnmpConfig): Promise<SnmpSystem | null
   });
 }
 
-async function readVendorMibValues(host: string, cfg: SnmpConfig, mibs: SnmpVendorMib[]): Promise<Partial<Record<SnmpMibField, string>>> {
-  if (!mibs.length) return {};
+function emptyMibDiagnostics(mibs: SnmpVendorMib[]): SnmpMibDiagnostics {
+  const fields = {} as Record<SnmpMibField, SnmpMibFieldDiagnostic>;
+  for (const field of ['model', 'serial', 'firmware'] as SnmpMibField[]) {
+    const oids = new Set<string>();
+    for (const mib of mibs) for (const read of mib.reads) if (read.field === field) oids.add(read.oid);
+    fields[field] = { field, value: null, oid: null, oidsTried: oids.size };
+  }
+  return { matchedMibs: mibs.map((mib) => mib.name), queryFailed: false, fields };
+}
+
+async function readVendorMibValues(host: string, cfg: SnmpConfig, mibs: SnmpVendorMib[]): Promise<{
+  values: Partial<Record<SnmpMibField, string>>;
+  diagnostics: SnmpMibDiagnostics;
+}> {
+  const diagnostics = emptyMibDiagnostics(mibs);
+  if (!mibs.length) return { values: {}, diagnostics };
   const oids = [...new Set(mibs.flatMap((mib) => mib.reads.map((read) => read.oid)))];
   const raw = await snmpGetValues(host, {
     ...cfg,
     timeoutMs: Math.min(cfg.timeoutMs ?? 2000, 2000),
     retries: 0,
   }, oids).catch(() => null);
-  if (!raw) return {};
+  if (!raw) {
+    diagnostics.queryFailed = true;
+    return { values: {}, diagnostics };
+  }
   const result: Partial<Record<SnmpMibField, string>> = {};
   for (const mib of mibs) {
     for (const read of mib.reads) {
-      if (result[read.field]) continue;
+      if (diagnostics.fields[read.field].value) continue;
       const value = cleanSnmpMibValue(raw[read.oid], read.field);
-      if (value) result[read.field] = value;
+      if (value) {
+        diagnostics.fields[read.field].value = value;
+        diagnostics.fields[read.field].oid = read.oid;
+        result[read.field] = value;
+      }
     }
   }
-  return result;
+  return { values: result, diagnostics };
 }
 
-export async function snmpCollect(host: string, cfg: SnmpConfig): Promise<SnmpFact | null> {
+function shortLogValue(value: string): string {
+  const clean = value.replace(/\s+/g, ' ').trim();
+  return clean.length > 64 ? `${clean.slice(0, 61)}...` : clean;
+}
+
+/** Build one log line that shows which vendor MIB fields were read or missing and what fallback filled the gap. */
+export function formatSnmpMibLog(
+  host: string,
+  sysObjectID: string,
+  diagnostics: SnmpMibDiagnostics,
+  fallback: { model: string | null; serial: string | null; firmware: string | null },
+): string {
+  const matched = diagnostics.matchedMibs;
+  const mibLabel = matched.length
+    ? `${matched.join(' + ')} vendor MIB${matched.length === 1 ? '' : 's'}`
+    : 'no vendor MIB matched';
+  const oidLabel = sysObjectID.trim() ? `sysObjectID ${sysObjectID.trim()}` : 'sysObjectID missing';
+  const fields = (['model', 'serial', 'firmware'] as SnmpMibField[]).map((field) => {
+    const state = diagnostics.fields[field];
+    if (state.value) return `${field} READ "${shortLogValue(state.value)}" via ${state.oid}`;
+    const reasons: string[] = [];
+    if (!matched.length) reasons.push('no vendor MIB matched');
+    else if (diagnostics.queryFailed) reasons.push('vendor MIB query failed or timed out');
+    else if (state.oidsTried === 0) reasons.push('no OID configured');
+    else reasons.push(`no usable value from ${state.oidsTried} OID${state.oidsTried === 1 ? '' : 's'}`);
+    const fallbackValue = fallback[field];
+    if (fallbackValue) reasons.push(`using fallback "${shortLogValue(fallbackValue)}"`);
+    else reasons.push('final value is empty');
+    return `${field} MISSING (${reasons.join('; ')})`;
+  });
+  return `SNMP MIB fields for ${host} · ${mibLabel} · ${oidLabel} · ${fields.join(' · ')}`;
+}
+
+export async function snmpCollect(host: string, cfg: SnmpConfig): Promise<SnmpCollectResult | null> {
   const sys = await snmpGetSystem(host, { ...cfg, timeoutMs: cfg.timeoutMs ?? 2500, retries: cfg.retries ?? 1 });
   if (!sys) return null;
   const classified = classifySnmp(sys.sysDescr, sys.sysName, sys.sysServices);
-  const vendorMibs = await readVendorMibValues(host, cfg, selectSnmpVendorMibs(sys.sysObjectID, sys.sysDescr));
+  const vendor = await readVendorMibValues(host, cfg, selectSnmpVendorMibs(sys.sysObjectID, sys.sysDescr));
+  const vendorMibs = vendor.values;
+  const model = vendorMibs.model ?? classified.model ?? (sys.sysDescr ? sys.sysDescr.slice(0, 80) : null);
+  const serial = vendorMibs.serial ?? null;
   const firmware = vendorMibs.firmware ?? classified.firmware;
   const osVersion = classified.osVersion ?? firmware;
   const hostname = (sys.sysName || '').trim() || host;
   const uptimeHours = sys.sysUpTime !== null ? Math.max(0, Math.round(sys.sysUpTime / 100 / 3600)) : null;
   const ports: PortInfo[] = [{ port: cfg.port ?? 161, protocol: 'udp', service: 'snmp' }];
   return {
-    hostname,
-    ip: host,
-    type: classified.type,
-    manufacturer: classified.manufacturer,
-    model: vendorMibs.model ?? classified.model ?? (sys.sysDescr ? sys.sysDescr.slice(0, 80) : null),
-    serial: vendorMibs.serial ?? null,
-    os: classified.os,
-    osVersion,
-    firmware,
-    uptimeHours,
-    location: sys.sysLocation ? sys.sysLocation.trim() : null,
-    openPorts: ports,
-    sources: ['snmp'],
-    tags: ['snmp-verified'],
+    fact: {
+      hostname,
+      ip: host,
+      type: classified.type,
+      manufacturer: classified.manufacturer,
+      model,
+      serial,
+      os: classified.os,
+      osVersion,
+      firmware,
+      uptimeHours,
+      location: sys.sysLocation ? sys.sysLocation.trim() : null,
+      openPorts: ports,
+      sources: ['snmp'],
+      tags: ['snmp-verified'],
+    },
+    mibLog: formatSnmpMibLog(host, sys.sysObjectID, vendor.diagnostics, { model, serial, firmware }),
   };
 }
 
 export async function snmpTest(host: string, cfg: SnmpConfig): Promise<string> {
   const sys = await snmpGetSystem(host, { ...cfg, timeoutMs: 2500, retries: 1, port: cfg.port ?? 161 });
   if (!sys) throw new Error(`No SNMP response from ${host}:${cfg.port ?? 161}. Check reachability and the community/auth settings.`);
+  const classified = classifySnmp(sys.sysDescr, sys.sysName, sys.sysServices);
+  const vendor = await readVendorMibValues(host, cfg, selectSnmpVendorMibs(sys.sysObjectID, sys.sysDescr));
+  const model = vendor.values.model ?? classified.model ?? (sys.sysDescr ? sys.sysDescr.slice(0, 80) : null);
+  const serial = vendor.values.serial ?? null;
+  const firmware = vendor.values.firmware ?? classified.firmware;
+  const mibLog = formatSnmpMibLog(host, sys.sysObjectID, vendor.diagnostics, { model, serial, firmware });
   const name = sys.sysName || 'agent';
   const descr = sys.sysDescr ? sys.sysDescr.slice(0, 60) : 'no sysDescr';
-  return `SNMP agent "${name}" replied · ${descr}`;
+  return `SNMP agent "${name}" replied · ${descr} · ${mibLog}`;
 }

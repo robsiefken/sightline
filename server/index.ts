@@ -37,11 +37,13 @@ import {
   createCredential,
   createScan,
   createSchedule,
+  createWebsiteMonitor,
   db,
   deleteAsset,
   deleteCloudAccount,
   deleteCredential,
   deleteSchedule,
+  deleteWebsiteMonitor,
   failStaleScans,
   getAsset,
   getAssetManualState,
@@ -51,6 +53,7 @@ import {
   getFinding,
   getOverviewData,
   getScan,
+  getWebsiteMonitor,
   initSchema,
   listActivity,
   listAssets,
@@ -59,16 +62,20 @@ import {
   listFindings,
   listScans,
   listSchedules,
+  listWebsiteMonitors,
   normalizeOpenPorts,
   resolveAssetPendingChange,
   setFindingStatus,
   TYPE_LABELS,
   updateAssetDetails,
   updateSchedule,
+  updateWebsiteMonitor,
   type AssetQuery,
 } from './db';
 import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
+import { normalizeWebsiteUrl } from './collectors/uptime';
+import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { normalizeMemoryModules } from './collectors/wmi';
 
@@ -79,6 +86,7 @@ const PORT = Number(process.env.PORT) || 3000;
 initSchema();
 failStaleScans();
 startScheduleRunner();
+startWebsiteMonitorRunner();
 
 const app = express();
 app.disable('x-powered-by');
@@ -781,6 +789,68 @@ app.delete('/api/schedules/:id', requirePermission('discovery.run'), (req, res) 
   if (!deleteSchedule(String(req.params.id))) throw new HttpError(404, 'Schedule not found.');
   res.json({ ok: true });
 });
+
+// ── Website monitors ─────────────────────────────────────────
+
+function parseMonitorUrl(value: unknown): string {
+  try {
+    return normalizeWebsiteUrl(typeof value === 'string' ? value : '');
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid website URL.');
+  }
+}
+
+function parseMonitorFrequency(value: unknown): number {
+  const minutes = Number(value);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    throw new HttpError(400, 'Check frequency must be a whole number of minutes from 1 to 1440.');
+  }
+  return minutes;
+}
+
+app.get('/api/monitors', requirePermission('inventory.view'), (_req, res) => {
+  res.json({ items: listWebsiteMonitors() });
+});
+
+app.post('/api/monitors', requirePermission('inventory.manage'), (req, res) => {
+  const body = req.body ?? {};
+  const name = required(body.name, 'Monitor name', 80);
+  const url = parseMonitorUrl(body.url);
+  const frequencyMinutes = body.frequencyMinutes === undefined ? 5 : parseMonitorFrequency(body.frequencyMinutes);
+  if ('enabled' in body && typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
+  const enabled = body.enabled !== false;
+  const monitor = createWebsiteMonitor({ name, url, frequencyMinutes, enabled });
+  addActivity('system', 'Website monitor added', `${monitor.name} · ${monitor.url} · every ${monitor.frequencyMinutes} min`);
+  res.status(201).json({ monitor });
+});
+
+app.patch('/api/monitors/:id', requirePermission('inventory.manage'), (req, res) => {
+  const existing = getWebsiteMonitor(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Website monitor not found.');
+  const body = req.body ?? {};
+  const patch: Parameters<typeof updateWebsiteMonitor>[1] = {};
+  if ('name' in body) patch.name = required(body.name, 'Monitor name', 80);
+  if ('url' in body) patch.url = parseMonitorUrl(body.url);
+  if ('frequencyMinutes' in body) patch.frequencyMinutes = parseMonitorFrequency(body.frequencyMinutes);
+  if ('enabled' in body) {
+    if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false.');
+    patch.enabled = body.enabled;
+  }
+  const monitor = updateWebsiteMonitor(existing.id, patch);
+  res.json({ monitor });
+});
+
+app.delete('/api/monitors/:id', requirePermission('inventory.manage'), (req, res) => {
+  if (!deleteWebsiteMonitor(String(req.params.id))) throw new HttpError(404, 'Website monitor not found.');
+  res.json({ ok: true });
+});
+
+app.post('/api/monitors/:id/check', requirePermission('inventory.manage'), asyncRoute(async (req, res) => {
+  const existing = getWebsiteMonitor(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Website monitor not found.');
+  const monitor = await runWebsiteCheck(existing.id);
+  res.json({ monitor });
+}));
 
 // ── Users & roles ────────────────────────────────────────────
 

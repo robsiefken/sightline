@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, Boxes, ChevronDown, ChevronRight, FileBarChart, KeyRound, LayoutDashboard, LogOut, Menu, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X,
+  Bell, Boxes, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X,
   type LucideIcon,
 } from 'lucide-react';
 import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
@@ -15,6 +15,7 @@ const NAV: NavItem[] = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true, key: 'overview', any: ['inventory.view'] },
   { to: '/assets', label: 'Assets', icon: Boxes, key: 'assets', any: ['inventory.view'] },
   { to: '/discovery', label: 'Discovery', icon: ScanSearch, key: 'discovery', any: ['discovery.view', 'discovery.run'] },
+  { to: '/monitors', label: 'Website monitors', icon: Globe, key: 'monitors', any: ['inventory.view'] },
   { to: '/findings', label: 'Findings', icon: ShieldAlert, key: 'findings', any: ['inventory.view', 'findings.manage'] },
   { to: '/integrations', label: 'Integrations', icon: PlugZap, key: 'integrations', any: ['integrations.view', 'integrations.manage'] },
   { to: '/reports', label: 'Reports', icon: FileBarChart, key: 'reports', any: ['inventory.view'] },
@@ -25,6 +26,7 @@ const PAGE_NAMES: Record<string, string> = {
   '': 'Overview',
   assets: 'Assets',
   discovery: 'Discovery',
+  monitors: 'Website monitors',
   findings: 'Findings',
   integrations: 'Integrations',
   reports: 'Reports',

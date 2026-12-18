@@ -17,6 +17,7 @@ import { Integrations } from './pages/Integrations';
 import { Findings } from './pages/Findings';
 import { Reports } from './pages/Reports';
 import { UsersRoles } from './pages/UsersRoles';
+import { WebsiteMonitors } from './pages/WebsiteMonitors';
 
 interface ToastItem { id: number; message: string; kind: ToastKind }
 
@@ -136,6 +137,7 @@ function AuthenticatedApp({ user, onLogout }: { user: AuthUser; onLogout: () => 
           <Route path="assets" element={canInventory ? <Assets /> : denied} />
           <Route path="assets/:id" element={canInventory ? <AssetDetail /> : denied} />
           <Route path="discovery" element={can('discovery.view') || can('discovery.run') ? <Discovery /> : denied} />
+          <Route path="monitors" element={canInventory ? <WebsiteMonitors /> : denied} />
           <Route path="integrations" element={can('integrations.view') || can('integrations.manage') ? <Integrations /> : denied} />
           <Route path="findings" element={canInventory || can('findings.manage') ? <Findings /> : denied} />
           <Route path="reports" element={canInventory ? <Reports /> : denied} />

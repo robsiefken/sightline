@@ -27,6 +27,8 @@ import type {
   ScanMode,
   Schedule,
   Severity,
+  WebsiteCheck,
+  WebsiteMonitor,
 } from '../shared/types';
 import { decryptJson, encryptJson, newId } from './crypto';
 import { BUILTIN_ROLES } from '../shared/auth';
@@ -220,6 +222,35 @@ export function initSchema(): void {
       is_demo INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS website_monitors (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      frequency_minutes INTEGER NOT NULL DEFAULT 5,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_checked_at TEXT,
+      next_check_at TEXT,
+      last_up INTEGER,
+      last_http_status INTEGER,
+      last_response_ms INTEGER,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_website_monitors_next ON website_monitors(enabled, next_check_at);
+
+    CREATE TABLE IF NOT EXISTS website_checks (
+      id TEXT PRIMARY KEY,
+      monitor_id TEXT NOT NULL,
+      checked_at TEXT NOT NULL,
+      up INTEGER NOT NULL,
+      http_status INTEGER,
+      response_ms INTEGER,
+      error TEXT,
+      FOREIGN KEY(monitor_id) REFERENCES website_monitors(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_website_checks_monitor ON website_checks(monitor_id, checked_at);
 
     CREATE TABLE IF NOT EXISTS activity (
       id TEXT PRIMARY KEY,
@@ -1366,6 +1397,127 @@ export function updateSchedule(id: string, patch: Partial<Pick<Schedule, 'enable
 
 export function deleteSchedule(id: string): boolean {
   return Number(db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes) > 0;
+}
+
+// ───────────────────────────── Website monitors ─────────────────────────────
+
+function rowToWebsiteCheck(row: Row): WebsiteCheck {
+  return {
+    id: row.id,
+    monitorId: row.monitor_id,
+    checkedAt: row.checked_at,
+    up: !!row.up,
+    httpStatus: row.http_status ?? null,
+    responseMs: row.response_ms ?? null,
+    error: row.error ?? null,
+  };
+}
+
+function rowToWebsiteMonitor(row: Row): WebsiteMonitor {
+  const cutoff = new Date(Date.now() - 86400000).toISOString();
+  const recent = (db.prepare('SELECT * FROM website_checks WHERE monitor_id = ? ORDER BY checked_at DESC, id DESC LIMIT 20').all(row.id) as Row[]).map(rowToWebsiteCheck);
+  const stats = db.prepare('SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN up = 1 THEN 1 ELSE 0 END), 0) AS up FROM website_checks WHERE monitor_id = ? AND checked_at >= ?').get(row.id, cutoff) as Row;
+  const total = Number(stats?.total ?? 0);
+  const upCount = Number(stats?.up ?? 0);
+  const lastUp = row.last_up === null || row.last_up === undefined ? null : row.last_up === 1;
+  const status: WebsiteMonitor['status'] = !row.last_checked_at || lastUp === null ? 'pending' : lastUp ? 'up' : 'down';
+  return {
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    frequencyMinutes: row.frequency_minutes,
+    enabled: !!row.enabled,
+    status,
+    lastCheckedAt: row.last_checked_at ?? null,
+    nextCheckAt: row.next_check_at ?? null,
+    lastHttpStatus: row.last_http_status ?? null,
+    lastResponseMs: row.last_response_ms ?? null,
+    lastError: row.last_error ?? null,
+    uptime24h: total ? Math.round((upCount / total) * 1000) / 10 : null,
+    checks24h: total,
+    recentChecks: recent,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listWebsiteMonitors(): WebsiteMonitor[] {
+  const rows = db.prepare('SELECT * FROM website_monitors ORDER BY created_at ASC').all() as Row[];
+  return rows.map(rowToWebsiteMonitor);
+}
+
+export function getWebsiteMonitor(id: string): WebsiteMonitor | null {
+  const row = db.prepare('SELECT * FROM website_monitors WHERE id = ?').get(id) as Row | undefined;
+  return row ? rowToWebsiteMonitor(row) : null;
+}
+
+export function createWebsiteMonitor(input: { name: string; url: string; frequencyMinutes: number; enabled?: boolean }): WebsiteMonitor {
+  const id = newId('web');
+  const now = nowIso();
+  const enabled = input.enabled !== false;
+  db.prepare(`
+    INSERT INTO website_monitors (id, name, url, frequency_minutes, enabled, next_check_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, input.name, input.url, input.frequencyMinutes, enabled ? 1 : 0, enabled ? now : null, now, now);
+  return getWebsiteMonitor(id)!;
+}
+
+export function updateWebsiteMonitor(
+  id: string,
+  patch: Partial<Pick<WebsiteMonitor, 'name' | 'url' | 'frequencyMinutes' | 'enabled'>>,
+): WebsiteMonitor | null {
+  const existing = getWebsiteMonitor(id);
+  if (!existing) return null;
+  const next = { ...existing, ...patch };
+  let nextCheckAt = existing.nextCheckAt;
+  if (next.enabled && (!existing.enabled || next.url !== existing.url || next.frequencyMinutes !== existing.frequencyMinutes || !nextCheckAt)) {
+    nextCheckAt = nowIso();
+  }
+  db.prepare(`
+    UPDATE website_monitors
+    SET name = ?, url = ?, frequency_minutes = ?, enabled = ?, next_check_at = ?, updated_at = ?
+    WHERE id = ?
+  `).run(next.name, next.url, next.frequencyMinutes, next.enabled ? 1 : 0, nextCheckAt, nowIso(), id);
+  return getWebsiteMonitor(id);
+}
+
+export function deleteWebsiteMonitor(id: string): boolean {
+  return Number(db.prepare('DELETE FROM website_monitors WHERE id = ?').run(id).changes) > 0;
+}
+
+export function listDueWebsiteMonitorIds(now = nowIso()): string[] {
+  const rows = db.prepare(`
+    SELECT id FROM website_monitors
+    WHERE enabled = 1 AND (next_check_at IS NULL OR next_check_at <= ?)
+    ORDER BY next_check_at ASC
+  `).all(now) as Row[];
+  return rows.map((row) => row.id);
+}
+
+export function recordWebsiteCheck(
+  monitorId: string,
+  result: { up: boolean; httpStatus: number | null; responseMs: number | null; error: string | null },
+): WebsiteMonitor | null {
+  const row = db.prepare('SELECT frequency_minutes FROM website_monitors WHERE id = ?').get(monitorId) as Row | undefined;
+  if (!row) return null;
+  const checkedAt = nowIso();
+  const nextCheckAt = new Date(Date.parse(checkedAt) + Number(row.frequency_minutes) * 60000).toISOString();
+  db.prepare(`
+    INSERT INTO website_checks (id, monitor_id, checked_at, up, http_status, response_ms, error)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(newId('chk'), monitorId, checkedAt, result.up ? 1 : 0, result.httpStatus, result.responseMs, result.error);
+  db.prepare(`
+    UPDATE website_monitors
+    SET last_checked_at = ?, last_up = ?, last_http_status = ?, last_response_ms = ?, last_error = ?, next_check_at = ?
+    WHERE id = ?
+  `).run(checkedAt, result.up ? 1 : 0, result.httpStatus, result.responseMs, result.error, nextCheckAt, monitorId);
+  db.prepare(`
+    DELETE FROM website_checks
+    WHERE monitor_id = ? AND id NOT IN (
+      SELECT id FROM website_checks WHERE monitor_id = ? ORDER BY checked_at DESC, id DESC LIMIT 200
+    )
+  `).run(monitorId, monitorId);
+  return getWebsiteMonitor(monitorId);
 }
 
 // ───────────────────────────── Overview & reports ─────────────────────────────

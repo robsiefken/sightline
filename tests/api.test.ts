@@ -17,6 +17,7 @@ import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScan
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
+import { normalizeWebsiteUrl } from '../server/collectors/uptime';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -2606,6 +2607,76 @@ console.log('BUILTIN_ROLE_EDIT_PERSISTED');
     assert.match(output, /BUILTIN_ROLE_EDIT_PERSISTED/);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('website monitors validate URLs, record HTTP status and keep per-URL frequency', async () => {
+  assert.equal(normalizeWebsiteUrl('example.com'), 'https://example.com/');
+  assert.throws(() => normalizeWebsiteUrl('ftp://example.com'), /Only http/);
+  assert.throws(() => normalizeWebsiteUrl('   '), /Enter a website URL/);
+
+  let statusCode = 200;
+  const target = http.createServer((_req, res) => {
+    res.writeHead(statusCode, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+  });
+  await new Promise<void>((resolve) => { target.listen(0, '127.0.0.1', () => resolve()); });
+  const address = target.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  try {
+    const invalidUrl = await api('POST', '/api/monitors', { name: 'Bad URL', url: 'ftp://example.com', frequencyMinutes: 5 });
+    assert.equal(invalidUrl.status, 400);
+    assert.match(invalidUrl.json.error, /Only http/);
+    const invalidFreq = await api('POST', '/api/monitors', { name: 'Bad frequency', url: `http://127.0.0.1:${port}/`, frequencyMinutes: 0 });
+    assert.equal(invalidFreq.status, 400);
+    assert.match(invalidFreq.json.error, /Check frequency/);
+
+    const created = await api('POST', '/api/monitors', {
+      name: 'Local test site', url: `http://127.0.0.1:${port}`, frequencyMinutes: 5, enabled: false,
+    });
+    assert.equal(created.status, 201);
+    const monitor = created.json.monitor;
+    assert.equal(monitor.url, `http://127.0.0.1:${port}/`);
+    assert.equal(monitor.frequencyMinutes, 5);
+    assert.equal(monitor.enabled, false);
+    assert.equal(monitor.status, 'pending');
+
+    const up = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+    assert.equal(up.status, 200);
+    assert.equal(up.json.monitor.status, 'up');
+    assert.equal(up.json.monitor.lastHttpStatus, 200);
+    assert.equal(up.json.monitor.checks24h, 1);
+    assert.equal(up.json.monitor.uptime24h, 100);
+    assert.equal(up.json.monitor.recentChecks.length, 1);
+    assert.equal(up.json.monitor.recentChecks[0].up, true);
+    assert.ok(up.json.monitor.lastResponseMs >= 0);
+
+    statusCode = 503;
+    const down = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+    assert.equal(down.status, 200);
+    assert.equal(down.json.monitor.status, 'down');
+    assert.equal(down.json.monitor.lastHttpStatus, 503);
+    assert.match(down.json.monitor.lastError, /HTTP 503/);
+    assert.equal(down.json.monitor.checks24h, 2);
+    assert.equal(down.json.monitor.uptime24h, 50);
+    assert.equal(down.json.monitor.recentChecks.length, 2);
+
+    const updated = await api('PATCH', `/api/monitors/${monitor.id}`, { name: 'Paused local site', frequencyMinutes: 15, enabled: true });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.json.monitor.name, 'Paused local site');
+    assert.equal(updated.json.monitor.frequencyMinutes, 15);
+    assert.equal(updated.json.monitor.enabled, true);
+
+    const list = await api('GET', '/api/monitors');
+    assert.equal(list.status, 200);
+    assert.equal(list.json.items.some((item: any) => item.id === monitor.id && item.frequencyMinutes === 15), true);
+
+    const removed = await api('DELETE', `/api/monitors/${monitor.id}`);
+    assert.equal(removed.status, 200);
+    const missingCheck = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+    assert.equal(missingCheck.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => { target.close(() => resolve()); });
   }
 });
 

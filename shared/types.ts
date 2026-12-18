@@ -241,6 +241,35 @@ export interface Schedule {
   createdAt: string;
 }
 
+export interface WebsiteCheck {
+  id: string;
+  monitorId: string;
+  checkedAt: string;
+  up: boolean;
+  httpStatus: number | null;
+  responseMs: number | null;
+  error: string | null;
+}
+
+export interface WebsiteMonitor {
+  id: string;
+  name: string;
+  url: string;
+  frequencyMinutes: number;
+  enabled: boolean;
+  status: 'pending' | 'up' | 'down';
+  lastCheckedAt: string | null;
+  nextCheckAt: string | null;
+  lastHttpStatus: number | null;
+  lastResponseMs: number | null;
+  lastError: string | null;
+  uptime24h: number | null;
+  checks24h: number;
+  recentChecks: WebsiteCheck[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Activity {
   id: string;
   type: 'discovery' | 'scan' | 'cloud' | 'finding' | 'system' | 'asset';

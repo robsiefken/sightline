@@ -15,6 +15,8 @@ import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
+import { classifySnmp } from '../server/collectors/snmp';
+import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -1622,6 +1624,70 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(missingPayload.status, 404);
   const missingResult = await request('POST', '/api/windows-scanner/not-a-token/result', { ok: true, data: {} }, '');
   assert.equal(missingResult.status, 404);
+});
+
+test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys and TP-Link identity objects', () => {
+  const selectedIds = (oid: string, descr = '') => selectSnmpVendorMibs(oid, descr).map((mib) => mib.id);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.9.1.1208'), ['cisco']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.11.2.14.11.5.1'), ['hp']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.2604.5'), ['sophos']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.3955.1'), ['linksys']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.11863.6'), ['tp-link']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.8072.3.2.10', 'HP LaserJet MFP M480f'), ['hp']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.8072.3.2.10', 'Linux router'), []);
+
+  const cisco = selectSnmpVendorMibs('1.3.6.1.4.1.9.1.1208', '')[0];
+  assert.ok(cisco.reads.some((read) => read.field === 'serial' && read.oid === '1.3.6.1.4.1.9.3.6.3.0'));
+  const hp = selectSnmpVendorMibs('1.3.6.1.4.1.11.2.14.11.5.1', '')[0];
+  assert.ok(hp.reads.some((read) => read.field === 'serial' && read.oid === '1.3.6.1.4.1.11.2.36.1.1.2.9.0'));
+  const sophosMib = selectSnmpVendorMibs('1.3.6.1.4.1.2604.5', '')[0];
+  assert.ok(sophosMib.reads.some((read) => read.field === 'firmware' && read.oid === '1.3.6.1.4.1.2604.5.1.1.3.0'));
+  const linksysMib = selectSnmpVendorMibs('1.3.6.1.4.1.3955.1', '')[0];
+  assert.ok(linksysMib.reads.some((read) => read.field === 'model' && read.oid === '1.3.6.1.4.1.3955.1.1.0'));
+  const tplinkMib = selectSnmpVendorMibs('1.3.6.1.4.1.11863.6', '')[0];
+  assert.ok(tplinkMib.reads.some((read) => read.field === 'serial' && read.oid === '1.3.6.1.4.1.11863.6.1.1.8.0'));
+
+  assert.equal(cleanSnmpMibValue('  ABC123\u0000 ', 'serial'), 'ABC123');
+  assert.equal(cleanSnmpMibValue('Not Available', 'firmware'), null);
+  assert.equal(cleanSnmpMibValue('0', 'serial'), null);
+  assert.equal(cleanSnmpMibValue('To be filled by O.E.M.', 'serial'), null);
+
+  const ciscoFact = classifySnmp('Cisco IOS XE Software, Version 17.09.04a, RELEASE SOFTWARE (fc1) Catalyst 9300-48P');
+  assert.equal(ciscoFact.type, 'switch');
+  assert.equal(ciscoFact.manufacturer, 'Cisco');
+  assert.equal(ciscoFact.model, 'Catalyst 9300-48P');
+  assert.equal(ciscoFact.os, 'Cisco IOS XE');
+  assert.equal(ciscoFact.osVersion, '17.09.04a');
+
+  const hpSwitch = classifySnmp('ProCurve J9021A Switch 2810-24G, revision N.11.74, ROM N.10.01 (/sw/code/build/bass)');
+  assert.equal(hpSwitch.type, 'switch');
+  assert.equal(hpSwitch.manufacturer, 'HP');
+  assert.equal(hpSwitch.model, 'ProCurve J9021A Switch 2810-24G');
+  assert.equal(hpSwitch.os, 'HP ProCurve');
+  assert.equal(hpSwitch.firmware, 'N.11.74');
+  assert.equal(hpSwitch.osVersion, 'N.11.74');
+
+  const hpPrinter = classifySnmp('HP Color LaserJet MFP M280nw');
+  assert.equal(hpPrinter.type, 'printer');
+  assert.equal(hpPrinter.manufacturer, 'HP');
+  assert.equal(hpPrinter.model, 'Color LaserJet MFP M280nw');
+
+  const sophosFact = classifySnmp('Sophos XGS 4300 (SFOS 22.0.0)');
+  assert.equal(sophosFact.type, 'router');
+  assert.equal(sophosFact.manufacturer, 'Sophos');
+  assert.equal(sophosFact.model, 'XGS 4300');
+  assert.equal(sophosFact.os, 'Sophos Firewall OS');
+  assert.equal(sophosFact.firmware, '22.0.0');
+
+  const linksysFact = classifySnmp('Linksys LGS326 24-Port Gigabit Switch');
+  assert.equal(linksysFact.type, 'switch');
+  assert.equal(linksysFact.manufacturer, 'Linksys');
+  assert.equal(linksysFact.model, 'Linksys LGS326');
+
+  const tplinkFact = classifySnmp('TP-Link TL-SG3428 28-Port Gigabit L2 Managed Switch');
+  assert.equal(tplinkFact.type, 'switch');
+  assert.equal(tplinkFact.manufacturer, 'TP-Link');
+  assert.equal(tplinkFact.model, 'TP-Link TL-SG3428');
 });
 
 test('Windows scanner deployment handles callbacks, cleans up on failure and falls back to direct WMI', async () => {

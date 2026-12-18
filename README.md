@@ -70,6 +70,10 @@ Open http://localhost:3000. Allow inbound TCP port 3000 in Windows Firewall if o
 
 Impacket is not needed on Windows. Sightline uses PowerShell and `Get-CimInstance` for WMI.
 
+### SNMP vendor facts
+
+SNMP profiles read the standard MIB-II system group. For Cisco, HP, Sophos, Linksys and TP-Link devices, Sightline also reads read-only vendor MIB objects. It fills the model, serial number and firmware when the device returns them. The OID list is in `server/collectors/snmp-mibs.ts`. If a vendor object is not supported, Sightline uses the system description and standard objects.
+
 ### Temporary Windows scanner service
 
 When a live scan includes Windows hosts and the WMI protocol, Sightline deploys a temporary local scanner to each selected Windows host. The scanner files are stored in the Sightline folder at `scripts/windows/scanner.ps1`, `scanner-bootstrap.ps1` and `scanner-service.cs`. The server sends them from the running Sightline instance.

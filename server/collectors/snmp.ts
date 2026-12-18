@@ -1,5 +1,6 @@
 import snmp from 'net-snmp';
 import type { AssetInput, AssetType, PortInfo } from '../../shared/types';
+import { cleanSnmpMibValue, selectSnmpVendorMibs, type SnmpMibField, type SnmpVendorMib } from './snmp-mibs';
 
 export interface SnmpConfig {
   version: 'v2c' | 'v3';
@@ -52,7 +53,9 @@ const MANUFACTURERS: [RegExp, string][] = [
   [/hanwell/i, 'Hanwell'],
   [/pure storage|flasharray/i, 'Pure Storage'],
   [/netgear/i, 'Netgear'],
-  [/tp-link/i, 'TP-Link'],
+  [/linksys/i, 'Linksys'],
+  [/tp-link|tplink/i, 'TP-Link'],
+  [/sophos|sfos|astaro/i, 'Sophos'],
   [/mikrotik|routeros/i, 'MikroTik'],
   [/ruckus/i, 'Ruckus'],
   [/hikvision/i, 'Hikvision'],
@@ -78,7 +81,7 @@ function firstMatch(text: string, re: RegExp): string | null {
   return m ? m[0].replace(/[,\s]+$/, '').trim() : null;
 }
 
-function classifySnmp(sysDescr: string, hostname = '', sysServices = 0): { type: AssetType; manufacturer: string | null; model: string | null; os: string | null; osVersion: string | null; firmware: string | null } {
+export function classifySnmp(sysDescr: string, hostname = '', sysServices = 0): { type: AssetType; manufacturer: string | null; model: string | null; os: string | null; osVersion: string | null; firmware: string | null } {
   const text = sysDescr.replace(/\s+/g, ' ').trim();
   const lower = `${text} ${hostname}`.toLowerCase();
   const manufacturer = guessManufacturer(text);
@@ -86,9 +89,9 @@ function classifySnmp(sysDescr: string, hostname = '', sysServices = 0): { type:
   let type: AssetType = 'unknown';
   if (/laserjet|printer|officejet|deskjet|xerox|versalink|altalink|workcentre|brother|lexmark|imageclass|copier|mfp/i.test(lower)) type = 'printer';
   else if (/camera|ptz|axis q\d|hvac|bacnet|desigo|building control|environmental monitor|hanwell|smart tv|tizen|display|thermostat|access control|aero x\d|iot|sensor/i.test(lower)) type = 'iot';
-  else if (/access point|aironet|c9130|c9120|unifi u6|unifi ap|wireless access/i.test(lower)) type = 'access_point';
-  else if (/catalyst|switch|nexus|procurve|unifi switch|arista|eos|powerconnect|edge-?switch|dlink dgs|netgear gs\d/i.test(lower)) type = 'switch';
-  else if (/fortigate|fortios|palo alto|pan-os|firewall|router|isr\s*\d|junos|routeros|edge[- ]?router|asa\s*\d|secured appliance/i.test(lower)) type = 'router';
+  else if (/access point|aironet|c9130|c9120|unifi u6|unifi ap|wireless access|\bomada\b|\beap\d+|\blapac\d|velop/i.test(lower)) type = 'access_point';
+  else if (/catalyst|switch|nexus|procurve|unifi switch|arista|eos|powerconnect|edge-?switch|dlink dgs|netgear gs\d|jetstream|tl-sg|tl-sl|tl-sx|lgs\d/i.test(lower)) type = 'switch';
+  else if (/fortigate|fortios|palo alto|pan-os|firewall|router|isr\s*\d|junos|routeros|edge[- ]?router|asa\s*\d|secured appliance|sophos|sfos|astaro|xgs\s*\d|tl-er|tl-wr|archer|deco|wrt\d|linksys/i.test(lower)) type = 'router';
   else if (/windows server|server|ubuntu|debian|linux|esxi|proxmox|synology|dsm|purity|flasharray|truenas|freenas/i.test(lower)) {
     type = /synology|dsm|purity|flasharray|truenas|freenas|storage|storagetek/i.test(lower) ? 'storage' : 'server';
   } else if (sysServices && ((sysServices & 2) === 2) && !((sysServices & 4) === 4)) type = 'switch';
@@ -97,15 +100,20 @@ function classifySnmp(sysDescr: string, hostname = '', sysServices = 0): { type:
   let model: string | null = null;
   const patterns: RegExp[] = [
     /Catalyst\s+[\w-]+/i,
-    /(?:C9300|C9200|C2960|C9130|C9120|ISR\s*\d{3,4}|ASA\s*\d{3,4})[\w-]*/i,
+    /(?:C9300|C9200|C2960|C9130|C9120|ISR\s*\d{3,4}|ASA\s*\d{3,4}|CBS\d+|C1000[\w-]*|C1200[\w-]*)[\w-]*/i,
     /FortiGate[\s-]*\d+[A-Z]?/i,
     /\bPA-\d{3,5}\b/i,
-    /LaserJet[\w -]{0,28}/i,
+    /(?:ProCurve|HP)\s+J\w+(?:\s+Switch)?(?:\s+[\w-]+)?/i,
+    /Aruba\s+[\w-]+(?:\s+Switch)?(?:\s+[\w-]+)?/i,
     /Color LaserJet[\w -]{0,28}/i,
+    /LaserJet[\w -]{0,28}/i,
     /VersaLink[\w -]{0,24}/i,
     /FlashArray\/\/[\w]+/i,
     /PowerEdge\s+R\d+\w*/i,
     /ProLiant\s+DL\d+\s+Gen\d+/i,
+    /XGS?\s*\d{2,4}[A-Za-z]*/i,
+    /(?:TP-Link|JetStream)\s+[\w-]+/i,
+    /(?:Linksys\s+)?(?:LGS\d+[\w-]*|LAPAC\d+[\w-]*|EAP\d+[\w-]*|Archer\s+[\w-]+)/i,
     /Q\d{3,4}[\w-]*/i,
     /Desigo\s+PXC[\w.]+/i,
     /Aero\s+X\d+/i,
@@ -127,6 +135,8 @@ function classifySnmp(sysDescr: string, hostname = '', sysServices = 0): { type:
   else if (/arista|eos/i.test(text)) { os = 'Arista EOS'; osVersion = text.match(/version\s+([\w.()-]+)/i)?.[1] ?? null; }
   else if (/nx-os/i.test(text)) { os = 'Cisco NX-OS'; osVersion = text.match(/version\s+([\w.()-]+)/i)?.[1] ?? null; }
   else if (/junos/i.test(text)) { os = 'Junos'; osVersion = text.match(/[\d]+\.[\dA-Za-z.-]+/)?.[0] ?? null; }
+  else if (/sophos|sfos|astaro/i.test(text)) { os = 'Sophos Firewall OS'; firmware = text.match(/(?:SFOS|Sophos Firewall)\s*([\d.]+)/i)?.[1] ?? null; }
+  else if (/procurve|hp .*switch|netswitch/i.test(text)) { os = 'HP ProCurve'; firmware = text.match(/revision\s+([\w.]+)/i)?.[1] ?? null; }
   else if (/windows server/i.test(text)) { os = 'Windows Server'; osVersion = text.match(/Windows Server(?: \d{4})?(?: Version [\w.]+)?/i)?.[0] ?? null; }
   else if (/ubuntu/i.test(text)) { os = 'Ubuntu'; osVersion = text.match(/Ubuntu[^\d]{0,3}([\d.]+(?:\s*LTS)?)/i)?.[1] ?? null; }
   else if (/synology|dsm/i.test(text)) { os = 'Synology DSM'; firmware = text.match(/DSM\s*([\d.]+)/i)?.[1] ?? null; }
@@ -178,7 +188,9 @@ interface SnmpSystem {
 }
 
 /** Read the MIB-II system group. Resolves null when the agent does not answer. */
-function snmpGetSystem(host: string, cfg: SnmpConfig): Promise<SnmpSystem | null> {
+/** Read a set of OIDs in one request. Returns null when the agent does not answer. */
+function snmpGetValues(host: string, cfg: SnmpConfig, oids: string[]): Promise<Record<string, string> | null> {
+  if (!oids.length) return Promise.resolve({});
   return new Promise((resolve, reject) => {
     let session: ReturnType<typeof createSession>;
     try {
@@ -195,39 +207,69 @@ function snmpGetSystem(host: string, cfg: SnmpConfig): Promise<SnmpSystem | null
       fn();
     };
     session.on('error', (err: Error) => finish(() => reject(err)));
-    session.get(Object.values(OIDS), (error, varbinds) => {
+    session.get(oids, (error, varbinds) => {
       if (error || !varbinds || !varbinds.length) {
         finish(() => resolve(null));
         return;
       }
       const values: Record<string, string> = {};
-      for (let i = 0; i < Object.values(OIDS).length; i += 1) {
+      for (let i = 0; i < oids.length; i += 1) {
         const vb = varbinds[i];
         if (!vb || snmp.isVarbindError(vb)) continue;
-        values[Object.keys(OIDS)[i]] = valueToString(vb.value);
+        values[oids[i]] = valueToString(vb.value);
       }
-      if (!values.sysDescr && !values.sysName) {
-        finish(() => resolve(null));
-        return;
-      }
-      const uptimeRaw = Number(values.sysUpTime);
-      finish(() => resolve({
-        sysDescr: values.sysDescr ?? '',
-        sysObjectID: values.sysObjectID ?? '',
-        sysUpTime: Number.isFinite(uptimeRaw) ? uptimeRaw : null,
-        sysContact: values.sysContact ?? '',
-        sysName: values.sysName ?? '',
-        sysLocation: values.sysLocation ?? '',
-        sysServices: Number(values.sysServices) || 0,
-      }));
+      finish(() => resolve(values));
     });
   });
+}
+
+/** Read the MIB-II system group. Resolves null when the agent does not answer. */
+function snmpGetSystem(host: string, cfg: SnmpConfig): Promise<SnmpSystem | null> {
+  return snmpGetValues(host, cfg, Object.values(OIDS)).then((raw) => {
+    if (!raw) return null;
+    const values: Record<string, string> = {};
+    for (const [name, oid] of Object.entries(OIDS)) values[name] = raw[oid] ?? '';
+    if (!values.sysDescr && !values.sysName) return null;
+    const uptimeRaw = Number(values.sysUpTime);
+    return {
+      sysDescr: values.sysDescr ?? '',
+      sysObjectID: values.sysObjectID ?? '',
+      sysUpTime: Number.isFinite(uptimeRaw) ? uptimeRaw : null,
+      sysContact: values.sysContact ?? '',
+      sysName: values.sysName ?? '',
+      sysLocation: values.sysLocation ?? '',
+      sysServices: Number(values.sysServices) || 0,
+    };
+  });
+}
+
+async function readVendorMibValues(host: string, cfg: SnmpConfig, mibs: SnmpVendorMib[]): Promise<Partial<Record<SnmpMibField, string>>> {
+  if (!mibs.length) return {};
+  const oids = [...new Set(mibs.flatMap((mib) => mib.reads.map((read) => read.oid)))];
+  const raw = await snmpGetValues(host, {
+    ...cfg,
+    timeoutMs: Math.min(cfg.timeoutMs ?? 2000, 2000),
+    retries: 0,
+  }, oids).catch(() => null);
+  if (!raw) return {};
+  const result: Partial<Record<SnmpMibField, string>> = {};
+  for (const mib of mibs) {
+    for (const read of mib.reads) {
+      if (result[read.field]) continue;
+      const value = cleanSnmpMibValue(raw[read.oid], read.field);
+      if (value) result[read.field] = value;
+    }
+  }
+  return result;
 }
 
 export async function snmpCollect(host: string, cfg: SnmpConfig): Promise<SnmpFact | null> {
   const sys = await snmpGetSystem(host, { ...cfg, timeoutMs: cfg.timeoutMs ?? 2500, retries: cfg.retries ?? 1 });
   if (!sys) return null;
   const classified = classifySnmp(sys.sysDescr, sys.sysName, sys.sysServices);
+  const vendorMibs = await readVendorMibValues(host, cfg, selectSnmpVendorMibs(sys.sysObjectID, sys.sysDescr));
+  const firmware = vendorMibs.firmware ?? classified.firmware;
+  const osVersion = classified.osVersion ?? firmware;
   const hostname = (sys.sysName || '').trim() || host;
   const uptimeHours = sys.sysUpTime !== null ? Math.max(0, Math.round(sys.sysUpTime / 100 / 3600)) : null;
   const ports: PortInfo[] = [{ port: cfg.port ?? 161, protocol: 'udp', service: 'snmp' }];
@@ -236,10 +278,11 @@ export async function snmpCollect(host: string, cfg: SnmpConfig): Promise<SnmpFa
     ip: host,
     type: classified.type,
     manufacturer: classified.manufacturer,
-    model: classified.model ?? (sys.sysDescr ? sys.sysDescr.slice(0, 80) : null),
+    model: vendorMibs.model ?? classified.model ?? (sys.sysDescr ? sys.sysDescr.slice(0, 80) : null),
+    serial: vendorMibs.serial ?? null,
     os: classified.os,
-    osVersion: classified.osVersion,
-    firmware: classified.firmware,
+    osVersion,
+    firmware,
     uptimeHours,
     location: sys.sysLocation ? sys.sysLocation.trim() : null,
     openPorts: ports,

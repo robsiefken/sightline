@@ -236,7 +236,20 @@ try {
   if ($asset.loggedOnUser -ne $loggedOnUser) {
     throw "The scanner returned logged-on user '$($asset.loggedOnUser)', expected '$loggedOnUser'."
   }
-  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and logged-on user $($asset.loggedOnUser)."
+  $assetModules = @($asset.memoryModules)
+  if ($assetModules.Count -eq 0) {
+    throw 'The scanner returned no memory modules or slots.'
+  }
+  $usedAssetModules = @($assetModules | Where-Object { $_.inUse -eq $true })
+  if ($usedAssetModules.Count -eq 0) {
+    throw 'The scanner did not mark any memory module as in use.'
+  }
+  foreach ($module in $assetModules) {
+    if (-not $module.slot) {
+      throw 'A memory module has no slot label.'
+    }
+  }
+  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and $($assetModules.Count) memory slots ($($usedAssetModules.Count) in use)."
 
   $localIpAddresses = @()
   foreach ($adapter in @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=true' -ErrorAction SilentlyContinue)) {

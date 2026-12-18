@@ -119,6 +119,10 @@ try {
     cpuModel = 'Edit CPU'
     cpuCores = 12
     memoryGb = 48
+    memoryModules = @(
+      @{ slot = 'DIMM_A1'; capacityGb = 16; inUse = $true },
+      @{ slot = 'Slot 2'; capacityGb = $null; inUse = $false }
+    )
     diskGb = 1024
     openPorts = $manualPorts
   } | ConvertTo-Json -Depth 6
@@ -131,6 +135,10 @@ try {
   }
   if ($edited.asset.osVersion -ne '24H2-EDIT-TEST' -or $edited.asset.model -ne 'Edit Model' -or $edited.asset.cpuCores -ne 12 -or $edited.asset.memoryGb -ne 48) {
     throw 'The saved system profile does not match the edit.'
+  }
+  $editedModules = @($edited.asset.memoryModules)
+  if ($editedModules.Count -ne 2 -or @($editedModules | Where-Object { $_.inUse }).Count -ne 1) {
+    throw 'The saved memory modules do not match the edit.'
   }
   if (@($edited.manualFields) -notcontains 'openPorts' -or @($edited.manualFields) -notcontains 'osVersion' -or @($edited.manualFields) -notcontains 'model') {
     throw 'The edited profile or service fields are not marked as manual.'
@@ -167,6 +175,7 @@ db.upsertDiscoveredAsset({
   cpuModel: 'Conflict CPU',
   cpuCores: 2,
   memoryGb: 2,
+  memoryModules: [{ slot: 'DIMM_A1', capacityGb: 4, inUse: true }],
   diskGb: 1,
   openPorts: [{ port: 9999, protocol: 'tcp', service: 'scanned-conflict' }],
   sources: ['wmi'],
@@ -211,6 +220,10 @@ console.log('CONFLICT_SCAN_APPLIED');
   $versionChange = @($afterConflict.pendingChanges | Where-Object { $_.field -eq 'osVersion' }) | Select-Object -First 1
   if (-not $versionChange -or $versionChange.currentValue -ne '24H2-EDIT-TEST' -or $versionChange.scannedValue -ne '99.0-CONFLICT') {
     throw 'The pending osVersion change does not show both the manual and scanned values.'
+  }
+  $moduleChange = @($afterConflict.pendingChanges | Where-Object { $_.field -eq 'memoryModules' }) | Select-Object -First 1
+  if (-not $moduleChange -or @($moduleChange.currentValue).Count -ne 2 -or @($moduleChange.scannedValue).Count -ne 1) {
+    throw 'The pending memoryModules change does not show both the manual and scanned values.'
   }
   Write-Host 'OK: a conflicting rescan kept the manual profile and service values and recorded pending changes.'
 

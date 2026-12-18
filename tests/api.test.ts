@@ -1463,6 +1463,10 @@ test('administrators can edit all device fields while technicians keep basic edi
     cpuModel: 'Edited CPU',
     cpuCores: 8,
     memoryGb: 16.5,
+    memoryModules: [
+      { slot: 'DIMM_A1', capacityGb: 16, inUse: true },
+      { slot: 'Slot 2', capacityGb: null, inUse: false },
+    ],
     diskGb: 512,
     cloudProvider: 'aws',
     cloudRegion: 'us-east-1',
@@ -1484,6 +1488,8 @@ test('administrators can edit all device fields while technicians keep basic edi
         { port: 22, protocol: 'tcp', service: 'ssh' },
         { port: 443, protocol: 'udp', service: 'quic', product: 'Test HTTP/3', exposed: true },
       ]);
+    } else if (key === 'memoryModules') {
+      assert.deepEqual(saved.json.asset.memoryModules, patch.memoryModules);
     } else assert.equal(saved.json.asset[key], value);
   }
   const reread = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
@@ -1581,6 +1587,12 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     memoryBytes: 16 * 1024 ** 3,
     diskBytes: 512 * 1024 ** 3,
     mac: 'AA:BB:CC:DD:EE:FF',
+    memoryModules: [
+      { slot: 'DIMM_A1', capacityGb: 8, inUse: true },
+      { slot: 'Slot 2', capacityGb: null, inUse: false },
+      { slot: 'dimm_a1', capacityGb: 8, inUse: true },
+      { slot: '  ', capacityGb: 16, inUse: true },
+    ],
     ipConfigurations: [
       { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
       { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
@@ -1596,6 +1608,10 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     { name: 'Zebra Print Studio', version: '2.0', publisher: 'Zebra', installDate: null },
   ]);
   assert.equal(fact.memoryGb, 16);
+  assert.deepEqual(fact.memoryModules, [
+    { slot: 'DIMM_A1', capacityGb: 8, inUse: true },
+    { slot: 'Slot 2', capacityGb: null, inUse: false },
+  ]);
   assert.equal(fact.diskGb, 512);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
   assert.deepEqual(fact.sources, ['wmi']);
@@ -1607,6 +1623,9 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   const directScript = localWindowsScript('10.0.0.42');
   assert.equal(directScript.includes('Win32_Product'), false);
   assert.match(directScript, /Get-RemoteInstalledAppList -Session \$s/);
+  assert.match(directScript, /Win32_PhysicalMemoryArray/);
+  assert.match(directScript, /Win32_PhysicalMemory/);
+  assert.match(directScript, /Get-MemoryModules -Session \$s/);
   assert.match(directScript, /Namespace 'root\/default' -ClassName StdRegProv/);
   assert.match(directScript, /MethodName EnumKey/);
   assert.match(directScript, /MethodName GetStringValue/);
@@ -1923,6 +1942,12 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.equal(asset.cpuModel, 'Intel Core i7-12700');
     assert.equal(asset.cpuCores, 12);
     assert.equal(asset.memoryGb, 32);
+    assert.deepEqual(asset.memoryModules, [
+      { slot: 'DIMM_A1', capacityGb: 16, inUse: true },
+      { slot: 'DIMM_A2', capacityGb: 16, inUse: true },
+      { slot: 'Slot 3', capacityGb: null, inUse: false },
+      { slot: 'Slot 4', capacityGb: null, inUse: false },
+    ]);
     assert.equal(asset.diskGb, 512);
     assert.equal(asset.mac, 'AA:BB:CC:DD:EE:FF');
     assert.deepEqual(asset.ipConfigurations, [
@@ -2100,18 +2125,21 @@ test('administrator edits to scan-collected fields stay after a later discovery 
     hostname: 'scan-win-41', ip: '10.250.88.41', type: 'workstation', manufacturer: 'ScanMaker', model: 'ScanModel',
     serial: 'SCAN-SERIAL', os: 'Windows 11 Pro', osVersion: '23H2', loggedOnUser: 'CORP\\scanuser', firmware: '1.0.0',
     cpuModel: 'Scan CPU', cpuCores: 8, memoryGb: 16, diskGb: 512,
+    memoryModules: [{ slot: 'DIMM_A1', capacityGb: 8, inUse: true }],
     openPorts: [{ port: 22, protocol: 'tcp', service: 'ssh' }], tags: ['scan-tag'],
   };
   const adminPatch = {
     hostname: 'admin-win-41', manufacturer: 'AdminMaker', model: 'AdminModel', serial: 'ADMIN-SERIAL',
     os: 'Windows 10 Pro', osVersion: '22H2', loggedOnUser: 'CORP\\adminuser', firmware: '9.9.9',
     cpuModel: 'Admin CPU', cpuCores: 16, memoryGb: 32, diskGb: 1024,
+    memoryModules: [{ slot: 'DIMM_A1', capacityGb: 16, inUse: true }, { slot: 'Slot 2', capacityGb: null, inUse: false }],
     openPorts: [{ port: 443, protocol: 'tcp', service: 'https' }], tags: ['admin-tag'],
   };
   const laterScan = {
     ...scanInput, hostname: 'scan-win-41-new', manufacturer: 'LaterScanMaker', model: 'LaterScanModel',
     serial: 'LATER-SERIAL', os: 'Windows 12 Pro', osVersion: '24H2', loggedOnUser: 'CORP\\lateruser', firmware: '2.0.0',
     cpuModel: 'Later CPU', cpuCores: 4, memoryGb: 8, diskGb: 256,
+    memoryModules: [{ slot: 'DIMM_A1', capacityGb: 4, inUse: true }, { slot: 'Slot 2', capacityGb: null, inUse: false }],
     openPorts: [{ port: 80, protocol: 'tcp', service: 'http' }], tags: ['later-scan-tag'],
   };
   const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;

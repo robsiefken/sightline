@@ -27,7 +27,7 @@ import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { normalizeIpConfigurations, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
+import { normalizeIpConfigurations, normalizeMemoryModules, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
@@ -73,6 +73,9 @@ function mergeFacts(base: NetworkFact, incoming: AssetInput, source: 'snmp' | 's
   }
   if (Array.isArray(incoming.ipConfigurations) && incoming.ipConfigurations.length) {
     next.ipConfigurations = normalizeIpConfigurations([...(base.ipConfigurations ?? []), ...incoming.ipConfigurations]);
+  }
+  if (Array.isArray(incoming.memoryModules) && incoming.memoryModules.length) {
+    next.memoryModules = normalizeMemoryModules(incoming.memoryModules);
   }
   const incomingHost = incoming.hostname?.trim();
   if (incomingHost && incomingHost !== base.ip) next.hostname = incomingHost;
@@ -406,6 +409,7 @@ interface DemoSpec {
   department: string;
   tags: string[];
   memoryGb?: number;
+  memoryModules?: Asset['memoryModules'];
   diskGb?: number;
   cpuModel?: string;
   cpuCores?: number;
@@ -418,6 +422,10 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
     {
       hostname: `ws-ops-${octet}`, type: 'workstation', manufacturer: 'Dell', model: 'OptiPlex 7010', os: 'Windows 11 Pro', osVersion: '24H2 (26100.2605)',
       criticality: 'medium', protocol: 'wmi', department: 'Operations', tags: ['demo-lab', 'windows'], memoryGb: 32, diskGb: 1024, cpuModel: 'Intel Core i7-13700', cpuCores: 16, uptimeHours: 42,
+      memoryModules: [
+        { slot: 'DIMM_A1', capacityGb: 16, inUse: true }, { slot: 'DIMM_A2', capacityGb: 16, inUse: true },
+        { slot: 'Slot 3', capacityGb: null, inUse: false }, { slot: 'Slot 4', capacityGb: null, inUse: false },
+      ],
       ports: [{ port: 135, protocol: 'tcp', service: 'msrpc' }, { port: 139, protocol: 'tcp', service: 'netbios-ssn' }, { port: 445, protocol: 'tcp', service: 'microsoft-ds' }, { port: 3389, protocol: 'tcp', service: 'ms-wbt-server' }, { port: 5357, protocol: 'tcp', service: 'wsdapi' }],
     },
     {
@@ -452,7 +460,7 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
       hostname: existing.hostname, type: existing.type, manufacturer: existing.manufacturer ?? 'Unknown', model: existing.model ?? 'Unknown device',
       os: existing.os ?? '', osVersion: existing.osVersion ?? '', criticality: existing.criticality === 'critical' ? 'high' : (existing.criticality as 'low' | 'medium' | 'high'),
       protocol: existing.sources[0] ?? 'network', department: existing.department ?? 'Unassigned', tags: ['demo-lab'], ports: existing.openPorts,
-      memoryGb: existing.memoryGb ?? undefined, diskGb: existing.diskGb ?? undefined, cpuModel: existing.cpuModel ?? undefined, cpuCores: existing.cpuCores ?? undefined,
+      memoryGb: existing.memoryGb ?? undefined, memoryModules: existing.memoryModules ?? undefined, diskGb: existing.diskGb ?? undefined, cpuModel: existing.cpuModel ?? undefined, cpuCores: existing.cpuCores ?? undefined,
       uptimeHours: existing.uptimeHours ?? undefined,
     }];
   }
@@ -528,6 +536,7 @@ async function runDemoScan(scan: Scan): Promise<void> {
       status: spec.status ?? 'online',
       uptimeHours: spec.uptimeHours ?? null,
       memoryGb: spec.memoryGb ?? null,
+      memoryModules: spec.memoryModules ?? [],
       diskGb: spec.diskGb ?? null,
       cpuModel: spec.cpuModel ?? null,
       cpuCores: spec.cpuCores ?? null,

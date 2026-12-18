@@ -70,6 +70,7 @@ import {
 import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
+import { normalizeMemoryModules } from './collectors/wmi';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -314,7 +315,7 @@ const ASSET_FIELD_LABELS: Record<string, string> = {
   loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Criticality',
   location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
   gateway: 'Gateway', uptimeHours: 'Uptime hours', cpuModel: 'CPU model', cpuCores: 'CPU threads',
-  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes',
+  memoryGb: 'Memory (GB)', memoryModules: 'Memory modules', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes',
   cloudProvider: 'Cloud provider', cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
 };
 
@@ -420,6 +421,26 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
       });
     }
     patch.openPorts = normalizeOpenPorts(ports);
+  }
+  if ('memoryModules' in body) {
+    if (!Array.isArray(body.memoryModules)) throw new HttpError(400, 'Memory modules must be a list.');
+    if (body.memoryModules.length > 64) throw new HttpError(400, 'Too many memory modules.');
+    const modules = [];
+    for (const raw of body.memoryModules) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'Each memory module must be an object.');
+      const item = raw as Record<string, unknown>;
+      if (typeof item.slot !== 'string' || !item.slot.trim()) throw new HttpError(400, 'Memory module slot is required.');
+      if (item.capacityGb !== null && item.capacityGb !== undefined && (typeof item.capacityGb !== 'number' || !Number.isFinite(item.capacityGb) || item.capacityGb < 0)) {
+        throw new HttpError(400, 'Memory module capacity must be a non-negative number or empty.');
+      }
+      if (typeof item.inUse !== 'boolean') throw new HttpError(400, 'Memory module inUse must be true or false.');
+      modules.push({
+        slot: str(item.slot, 120),
+        capacityGb: typeof item.capacityGb === 'number' ? item.capacityGb : null,
+        inUse: item.inUse,
+      });
+    }
+    patch.memoryModules = normalizeMemoryModules(modules);
   }
   if ('tags' in body) {
     if (!Array.isArray(body.tags) || body.tags.some((t: unknown) => typeof t !== 'string')) throw new HttpError(400, 'Tags must be a list of text values.');

@@ -30,7 +30,7 @@ import type {
 } from '../shared/types';
 import { decryptJson, encryptJson, newId } from './crypto';
 import { BUILTIN_ROLES } from '../shared/auth';
-import { normalizeInstalledApps, normalizeIpConfigurations, wmiDependency } from './collectors/wmi';
+import { normalizeInstalledApps, normalizeIpConfigurations, normalizeMemoryModules, wmiDependency } from './collectors/wmi';
 
 const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -110,6 +110,7 @@ export function initSchema(): void {
       cpu_model TEXT,
       cpu_cores INTEGER,
       memory_gb REAL,
+      memory_modules TEXT NOT NULL DEFAULT '[]',
       disk_gb REAL,
       open_ports TEXT NOT NULL DEFAULT '[]',
       sources TEXT NOT NULL DEFAULT '[]',
@@ -282,6 +283,9 @@ export function initSchema(): void {
   if (!assetColumns.some((column) => column.name === 'pending_changes')) {
     db.exec("ALTER TABLE assets ADD COLUMN pending_changes TEXT NOT NULL DEFAULT '{}'");
   }
+  if (!assetColumns.some((column) => column.name === 'memory_modules')) {
+    db.exec("ALTER TABLE assets ADD COLUMN memory_modules TEXT NOT NULL DEFAULT '[]'");
+  }
 
   const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];
   if (!sessionColumns.some((column) => column.name === 'ip_address')) {
@@ -325,7 +329,7 @@ function jsonParse<T>(value: unknown, fallback: T): T {
 const MANUAL_FIELD_SET = new Set<string>([
   'externalId', 'hostname', 'ip', 'mac', 'type', 'manufacturer', 'model', 'serial', 'os', 'osVersion',
   'loggedOnUser', 'firmware', 'status', 'criticality', 'location', 'department', 'owner', 'subnet', 'vlan',
-  'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb', 'openPorts', 'tags', 'notes', 'cloudProvider',
+  'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'memoryModules', 'diskGb', 'openPorts', 'tags', 'notes', 'cloudProvider',
   'cloudRegion', 'cloudAccountId', 'instanceType',
 ]);
 const NUMBER_FIELDS = new Set(['uptimeHours', 'cpuCores', 'memoryGb', 'diskGb']);
@@ -380,6 +384,7 @@ export function normalizeOpenPorts(value: unknown): PortInfo[] {
 
 function normalizeFieldValue(field: string, value: unknown): AssetFieldValue {
   if (field === 'openPorts') return normalizeOpenPorts(value);
+  if (field === 'memoryModules') return normalizeMemoryModules(value);
   if (field === 'tags') {
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
@@ -484,6 +489,7 @@ function rowToAsset(row: Row): Asset {
     cpuModel: row.cpu_model ?? null,
     cpuCores: row.cpu_cores ?? null,
     memoryGb: row.memory_gb ?? null,
+    memoryModules: normalizeMemoryModules(jsonParse(row.memory_modules, [])),
     diskGb: row.disk_gb ?? null,
     openPorts: normalizeOpenPorts(jsonParse(row.open_ports, [])),
     sources: jsonParse(row.sources, []),
@@ -676,6 +682,7 @@ export function upsertDiscoveredAsset(
       cpuModel: input.cpuModel ?? null,
       cpuCores: input.cpuCores ?? null,
       memoryGb: input.memoryGb ?? null,
+      memoryModules: normalizeMemoryModules(input.memoryModules),
       diskGb: input.diskGb ?? null,
       openPorts: normalizeOpenPorts(input.openPorts),
       sources: Array.from(new Set([...(input.sources ?? []), source])) as DiscoverySource[],
@@ -698,9 +705,9 @@ export function upsertDiscoveredAsset(
         status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
         cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
         cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at,
-        logged_on_user, installed_apps, ip_configurations
+        logged_on_user, installed_apps, ip_configurations, memory_modules
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
@@ -710,6 +717,7 @@ export function upsertDiscoveredAsset(
       JSON.stringify(asset.tags), asset.notes, asset.cloudProvider, asset.cloudRegion, asset.cloudAccountId,
       asset.instanceType, asset.firstSeen, asset.lastSeen, asset.lastScanId, asset.isDemo ? 1 : 0, asset.createdAt,
       asset.updatedAt, asset.loggedOnUser, JSON.stringify(asset.installedApps ?? []), JSON.stringify(asset.ipConfigurations ?? []),
+      JSON.stringify(asset.memoryModules ?? []),
     );
     return { asset, created: true };
   }
@@ -806,6 +814,9 @@ export function upsertDiscoveredAsset(
   if (input.status) protectOrApply('status', input.status);
   if (input.criticality) protectOrApply('criticality', input.criticality);
   if (Array.isArray(input.installedApps)) merged.installedApps = normalizeInstalledApps(input.installedApps);
+  if (Array.isArray(input.memoryModules) && input.memoryModules.length) {
+    protectOrApply('memoryModules', normalizeMemoryModules(input.memoryModules));
+  }
   if (Array.isArray(input.openPorts) && input.openPorts.length) {
     protectOrApply('openPorts', normalizeOpenPorts(input.openPorts));
   }
@@ -822,7 +833,7 @@ export function upsertDiscoveredAsset(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
-      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
+      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
@@ -831,7 +842,7 @@ export function upsertDiscoveredAsset(
     merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser,
     JSON.stringify(merged.installedApps ?? []), JSON.stringify(merged.ipConfigurations ?? []), merged.cpuModel, merged.cpuCores,
-    merged.memoryGb, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
+    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
   );
@@ -883,6 +894,7 @@ export function updateAssetDetails(
   if (!existing) return null;
   const normalizedPatch = { ...patch };
   if ('openPorts' in patch) normalizedPatch.openPorts = normalizeOpenPorts(patch.openPorts);
+  if ('memoryModules' in patch) normalizedPatch.memoryModules = normalizeMemoryModules(patch.memoryModules);
   const next = { ...existing, ...normalizedPatch, updatedAt: nowIso() };
   const protection = readAssetProtection(id);
   const manualFields = new Set(protection.manualFields);
@@ -910,7 +922,7 @@ export function updateAssetDetails(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?,
-      owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?,
+      owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?,
       disk_gb = ?, open_ports = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, updated_at = ?
     WHERE id = ?
@@ -918,7 +930,7 @@ export function updateAssetDetails(
     next.externalId, next.hostname, next.ip, next.mac, next.type, next.manufacturer, next.model, next.serial, next.os,
     next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.department,
     next.owner, next.subnet, next.vlan, next.gateway, next.uptimeHours, next.cpuModel, next.cpuCores, next.memoryGb,
-    next.diskGb, JSON.stringify(normalizeOpenPorts(next.openPorts)), JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
+    JSON.stringify(normalizeMemoryModules(next.memoryModules)), next.diskGb, JSON.stringify(normalizeOpenPorts(next.openPorts)), JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
     next.instanceType, JSON.stringify([...manualFields]), JSON.stringify(pending), next.updatedAt, id,
   );
   return getAsset(id);

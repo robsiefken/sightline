@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, PortInfo } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -35,6 +35,12 @@ interface PortEditRow {
   exposed: boolean;
 }
 
+interface MemoryModuleEditRow {
+  slot: string;
+  capacityGb: string;
+  inUse: boolean;
+}
+
 interface DeviceEditForm {
   hostname: string;
   externalId: string;
@@ -61,6 +67,7 @@ interface DeviceEditForm {
   cpuModel: string;
   cpuCores: string;
   memoryGb: string;
+  memoryModules: MemoryModuleEditRow[];
   diskGb: string;
   cloudProvider: string;
   cloudRegion: string;
@@ -107,6 +114,11 @@ function toDeviceEditForm(asset: Asset): DeviceEditForm {
     cpuModel: asset.cpuModel ?? '',
     cpuCores: numberText(asset.cpuCores),
     memoryGb: numberText(asset.memoryGb),
+    memoryModules: (asset.memoryModules ?? []).map((module) => ({
+      slot: module.slot,
+      capacityGb: numberText(module.capacityGb),
+      inUse: module.inUse,
+    })),
     diskGb: numberText(asset.diskGb),
     cloudProvider: asset.cloudProvider ?? '',
     cloudRegion: asset.cloudRegion ?? '',
@@ -146,7 +158,7 @@ const PENDING_FIELD_LABELS: Record<string, string> = {
   loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Business criticality',
   location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
   gateway: 'Default gateway', uptimeHours: 'Uptime (hours)', cpuModel: 'Processor', cpuCores: 'CPU threads',
-  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes', cloudProvider: 'Cloud provider',
+  memoryGb: 'Memory (GB)', memoryModules: 'Memory modules', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes', cloudProvider: 'Cloud provider',
   cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
 };
 
@@ -156,6 +168,12 @@ function formatPendingValue(field: string, value: AssetPendingChange['currentVal
     if (field === 'openPorts') {
       const ports = value as PortInfo[];
       return ports.length ? ports.map((port) => `${port.port}/${port.protocol} ${port.service}`).join(', ') : 'None';
+    }
+    if (field === 'memoryModules') {
+      const modules = value as MemoryModule[];
+      return modules.length
+        ? modules.map((module) => `${module.slot}: ${module.inUse ? (module.capacityGb ? `${module.capacityGb} GB` : 'in use') : 'free'}`).join(', ')
+        : 'None';
     }
     return value.length ? (value as string[]).join(', ') : 'None';
   }
@@ -225,6 +243,8 @@ export function AssetDetail() {
   const iconColor = TYPE_COLORS[asset.type];
   const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
   const installedApps = asset.installedApps ?? [];
+  const memoryModules = asset.memoryModules ?? [];
+  const usedMemoryModules = memoryModules.filter((module) => module.inUse).length;
   const additionalIpConfigurations = (asset.ipConfigurations ?? []).filter((config) => config.ip !== asset.ip);
   const openFindings = findings.filter((f) => f.status === 'open');
   const resolvedFindings = findings.filter((f) => f.status === 'resolved');
@@ -440,6 +460,23 @@ export function AssetDetail() {
               <Fact label="Asset ID" value={asset.id} mono />
               {computeFacts.map((f) => <Fact key={f.label} label={f.label} value={f.value} />)}
             </div>
+            {memoryModules.length > 0 && (
+              <>
+                <div className="ports-head">
+                  <h3>Memory modules</h3>
+                  <span className="muted">{usedMemoryModules} in use · {memoryModules.length - usedMemoryModules} free · {pluralize(memoryModules.length, 'slot')}</span>
+                </div>
+                <div className="ip-config-list">
+                  {memoryModules.map((module, index) => (
+                    <div className={cx('ip-config-row', !module.inUse && 'memory-row--free')} key={`${module.slot}-${index}`}>
+                      <span className="ip-config-row__ip mono">{module.slot}</span>
+                      <span className="ip-config-row__detail">{module.inUse ? (module.capacityGb ? `${module.capacityGb} GB` : 'Physical memory module') : 'Available slot'}</span>
+                      <span className={cx('pill', module.inUse ? 'pill--ok' : 'pill--neutral')}>{module.inUse ? 'In use' : 'Free'}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </section>
 
           {(isWindowsAsset || installedApps.length > 0) && (
@@ -771,6 +808,17 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
     setForm((prev) => ({ ...prev, ports: prev.ports.filter((_, rowIndex) => rowIndex !== index) }));
   }
 
+  function updateMemoryModule(index: number, patch: Partial<MemoryModuleEditRow>) {
+    setForm((prev) => ({
+      ...prev,
+      memoryModules: prev.memoryModules.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row),
+    }));
+  }
+
+  function removeMemoryModule(index: number) {
+    setForm((prev) => ({ ...prev, memoryModules: prev.memoryModules.filter((_, rowIndex) => rowIndex !== index) }));
+  }
+
   function addTag() {
     const clean = newTag(tagInput);
     if (!clean) return;
@@ -812,6 +860,21 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
         }
         seenPorts.add(key);
       }
+      const memoryModules: MemoryModule[] = form.memoryModules.map((row, index) => {
+        const slot = row.slot.trim();
+        if (!slot) throw new Error(`Memory module ${index + 1}: enter a slot name or number.`);
+        return {
+          slot,
+          capacityGb: optionalNumber(row.capacityGb, `Memory module ${index + 1} capacity`),
+          inUse: row.inUse,
+        };
+      });
+      const seenSlots = new Set<string>();
+      for (const module of memoryModules) {
+        const key = module.slot.toLowerCase();
+        if (seenSlots.has(key)) throw new Error(`Duplicate memory slot ${module.slot}. Use one row for each slot.`);
+        seenSlots.add(key);
+      }
       payload = {
         hostname,
         externalId: form.externalId.trim() || null,
@@ -838,6 +901,7 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
         cpuModel: form.cpuModel.trim() || null,
         cpuCores: optionalNumber(form.cpuCores, 'CPU threads', true),
         memoryGb: optionalNumber(form.memoryGb, 'Memory'),
+        memoryModules,
         diskGb: optionalNumber(form.diskGb, 'Storage'),
         cloudProvider: form.cloudProvider.trim() || null,
         cloudRegion: form.cloudRegion.trim() || null,
@@ -929,6 +993,51 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
             <Field label="Memory (GB)"><input className="input" type="number" min={0} step="any" value={form.memoryGb} onChange={(e) => setField('memoryGb', e.target.value)} /></Field>
             <Field label="Storage (GB)"><input className="input" type="number" min={0} step="any" value={form.diskGb} onChange={(e) => setField('diskGb', e.target.value)} /></Field>
             <Field label="Uptime (hours)"><input className="input" type="number" min={0} step={1} value={form.uptimeHours} onChange={(e) => setField('uptimeHours', e.target.value)} /></Field>
+          </div>
+          <div className="field">
+            <span className="field__label">Memory modules</span>
+            {form.memoryModules.length === 0 ? (
+              <div className="empty-inline">No memory slots recorded. Use Add memory module to add one.</div>
+            ) : (
+              <div className="memory-edit-list">
+                {form.memoryModules.map((row, index) => (
+                  <div className="memory-edit-row" key={index}>
+                    <input
+                      className="input mono"
+                      value={row.slot}
+                      onChange={(e) => updateMemoryModule(index, { slot: e.target.value })}
+                      placeholder="Slot (e.g. DIMM_A1)"
+                      maxLength={120}
+                      aria-label={`Memory module ${index + 1} slot`}
+                    />
+                    <input
+                      className="input"
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={row.capacityGb}
+                      onChange={(e) => updateMemoryModule(index, { capacityGb: e.target.value })}
+                      placeholder="Capacity GB"
+                      aria-label={`Memory module ${index + 1} capacity in GB`}
+                    />
+                    <label className="service-edit-check">
+                      <input type="checkbox" checked={row.inUse} onChange={(e) => updateMemoryModule(index, { inUse: e.target.checked })} />
+                      In use
+                    </label>
+                    <button type="button" className="icon-btn icon-btn--sm" onClick={() => removeMemoryModule(index)} title="Remove memory module" aria-label={`Remove memory module ${index + 1}`}><X size={14} /></button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="service-edit-add">
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={() => setField('memoryModules', [...form.memoryModules, { slot: '', capacityGb: '', inUse: true }])}
+              >
+                <Plus size={14} /> Add memory module
+              </button>
+            </div>
           </div>
         </section>
 

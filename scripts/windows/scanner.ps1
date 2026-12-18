@@ -77,6 +77,45 @@ function Get-IpConfigurations {
   return @($configs | Sort-Object -Property ip)
 }
 
+function Get-MemoryModules {
+  $array = @(Get-CimInstance -ClassName Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)
+  $chips = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction SilentlyContinue)
+  $modules = @()
+  $totalSlots = 0
+  foreach ($item in $array) {
+    $count = 0
+    try { $count = [int]$item.MemoryDevices } catch { $count = 0 }
+    if ($count -gt 0 -and $count -le 256) { $totalSlots += $count }
+  }
+  $index = 0
+  foreach ($chip in $chips) {
+    $index += 1
+    $capacityBytes = 0
+    try { $capacityBytes = [double]$chip.Capacity } catch { $capacityBytes = 0 }
+    $slot = ([string]$chip.DeviceLocator).Trim()
+    if (-not $slot) { $slot = ([string]$chip.BankLabel).Trim() }
+    if (-not $slot) { $slot = "Slot $index" }
+    $inUse = $capacityBytes -gt 0
+    $capacityGb = $null
+    if ($inUse) { $capacityGb = [math]::Round($capacityBytes / 1GB, 1) }
+    $modules += [pscustomobject]@{
+      slot = $slot
+      capacityGb = $capacityGb
+      inUse = $inUse
+    }
+  }
+  if ($totalSlots -gt $modules.Count) {
+    for ($i = $modules.Count + 1; $i -le $totalSlots; $i++) {
+      $modules += [pscustomobject]@{
+        slot = "Slot $i"
+        capacityGb = $null
+        inUse = $false
+      }
+    }
+  }
+  return @($modules)
+}
+
 function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -85,6 +124,7 @@ function Invoke-LocalScan {
   $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3"
   $nic = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
   $ipConfigurations = @(Get-IpConfigurations)
+  $memoryModules = @(Get-MemoryModules)
   return [pscustomobject]@{
     hostname = $cs.Name
     manufacturer = $cs.Manufacturer
@@ -101,6 +141,7 @@ function Invoke-LocalScan {
     mac = $nic.MACAddress
     ipAddresses = @($nic.IPAddress)
     ipConfigurations = $ipConfigurations
+    memoryModules = $memoryModules
     installedApps = @(Get-InstalledAppList)
   }
 }

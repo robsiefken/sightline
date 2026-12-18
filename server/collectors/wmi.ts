@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, InstalledApp, IpConfiguration, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, IpConfiguration, MemoryModule, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -188,12 +188,62 @@ function ipConfigurationsPowerShell(): string {
 }`;
 }
 
+function memoryModulesPowerShell(): string {
+  return `function Get-MemoryModules {
+  param($Session)
+  $array = @()
+  $chips = @()
+  if ($Session) {
+    $array = @(Get-CimInstance -CimSession $Session -ClassName Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)
+    $chips = @(Get-CimInstance -CimSession $Session -ClassName Win32_PhysicalMemory -ErrorAction SilentlyContinue)
+  } else {
+    $array = @(Get-CimInstance -ClassName Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)
+    $chips = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction SilentlyContinue)
+  }
+  $modules = @()
+  $totalSlots = 0
+  foreach ($item in $array) {
+    $count = 0
+    try { $count = [int]$item.MemoryDevices } catch { $count = 0 }
+    if ($count -gt 0 -and $count -le 256) { $totalSlots += $count }
+  }
+  $index = 0
+  foreach ($chip in $chips) {
+    $index += 1
+    $capacityBytes = 0
+    try { $capacityBytes = [double]$chip.Capacity } catch { $capacityBytes = 0 }
+    $slot = ([string]$chip.DeviceLocator).Trim()
+    if (-not $slot) { $slot = ([string]$chip.BankLabel).Trim() }
+    if (-not $slot) { $slot = "Slot $index" }
+    $inUse = $capacityBytes -gt 0
+    $capacityGb = $null
+    if ($inUse) { $capacityGb = [math]::Round($capacityBytes / 1GB, 1) }
+    $modules += [pscustomobject]@{
+      slot = $slot
+      capacityGb = $capacityGb
+      inUse = $inUse
+    }
+  }
+  if ($totalSlots -gt $modules.Count) {
+    for ($i = $modules.Count + 1; $i -le $totalSlots; $i++) {
+      $modules += [pscustomobject]@{
+        slot = "Slot $i"
+        capacityGb = $null
+        inUse = $false
+      }
+    }
+  }
+  return @($modules)
+}`;
+}
+
 function remoteQueryScript(): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 ${installedAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
+${memoryModulesPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
@@ -215,6 +265,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
   mac = $nic.MACAddress
   ipConfigurations = @(Get-IpConfigurations)
+  memoryModules = @(Get-MemoryModules)
   installedApps = @(Get-InstalledAppList)
 } | ConvertTo-Json -Compress -Depth 5
 `.trim();
@@ -255,6 +306,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 ${remoteInstalledAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
+${memoryModulesPowerShell()}
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
 $s = $null
@@ -271,12 +323,14 @@ try {
     $installedApps = @(Get-RemoteInstalledAppList -Session $s)
   } catch { }
   $ipConfigurations = @(Get-IpConfigurations -Session $s)
+  $memoryModules = @(Get-MemoryModules -Session $s)
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
     cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
     ipConfigurations = $ipConfigurations
+    memoryModules = $memoryModules
     installedApps = $installedApps
   } | ConvertTo-Json -Compress -Depth 5
 } finally {
@@ -449,6 +503,44 @@ export function normalizeIpConfigurations(value: unknown): IpConfiguration[] {
   return [...map.values()].sort((a, b) => ipSortValue(a.ip) - ipSortValue(b.ip));
 }
 
+export function normalizeMemoryModules(value: unknown): MemoryModule[] {
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      return [];
+    }
+  }
+  const map = new Map<string, MemoryModule>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const slot = cleanAppText(item.slot ?? item.deviceLocator ?? item.locator ?? item.bankLabel ?? item.name, 120);
+    if (!slot) continue;
+    let capacityGb: number | null = null;
+    const rawCapacity = item.capacityGb ?? item.capacity_gb ?? item.capacity;
+    if (rawCapacity !== null && rawCapacity !== undefined && rawCapacity !== '') {
+      const parsed = Number(rawCapacity);
+      if (Number.isFinite(parsed) && parsed > 0) capacityGb = Math.round(parsed * 100) / 100;
+    }
+    let inUse: boolean;
+    if (typeof item.inUse === 'boolean') inUse = item.inUse;
+    else if (typeof item.inUse === 'string') inUse = /^(true|1|yes|in use|used|installed)$/i.test(item.inUse.trim());
+    else if (typeof item.inUse === 'number') inUse = item.inUse !== 0;
+    else if (typeof item.status === 'string') inUse = /in use|used|installed/i.test(item.status);
+    else inUse = capacityGb !== null;
+    const key = slot.toLowerCase();
+    if (map.has(key)) continue;
+    map.set(key, { slot, capacityGb, inUse });
+    if (map.size >= 64) break;
+  }
+  return [...map.values()].sort((a, b) =>
+    Number(b.inUse) - Number(a.inUse) || a.slot.localeCompare(b.slot, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
@@ -480,6 +572,7 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
     cpuModel: data.cpu ? String(data.cpu).replace(/\s+/g, ' ').trim() : null,
     cpuCores: Number.isFinite(cores) && cores > 0 ? cores : null,
     memoryGb: Number.isFinite(memoryBytes) && memoryBytes > 0 ? Math.round(memoryBytes / 1024 ** 3) : null,
+    memoryModules: normalizeMemoryModules(data.memoryModules),
     diskGb: Number.isFinite(diskBytes) && diskBytes > 0 ? Math.round(diskBytes / 1024 ** 3) : null,
     uptimeHours,
     mac: data.mac ? String(data.mac) : null,

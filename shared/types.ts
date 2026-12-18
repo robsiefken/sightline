@@ -48,6 +48,12 @@ export interface IpConfiguration {
   interface: string | null;
 }
 
+export interface MemoryModule {
+  slot: string;
+  capacityGb: number | null;
+  inUse: boolean;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
@@ -76,6 +82,7 @@ export interface Asset {
   cpuModel: string | null;
   cpuCores: number | null;
   memoryGb: number | null;
+  memoryModules: MemoryModule[];
   diskGb: number | null;
   openPorts: PortInfo[];
   sources: DiscoverySource[];
@@ -101,11 +108,11 @@ export type AssetInput = Partial<Omit<Asset, 'id' | 'firstSeen' | 'lastSeen' | '
 export type AssetDetailsPatch = Partial<Pick<Asset,
   | 'externalId' | 'hostname' | 'ip' | 'mac' | 'type' | 'manufacturer' | 'model' | 'serial' | 'os' | 'osVersion'
   | 'loggedOnUser' | 'firmware' | 'status' | 'criticality' | 'location' | 'department' | 'owner' | 'subnet' | 'vlan'
-  | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'diskGb' | 'openPorts' | 'tags' | 'notes'
+  | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'memoryModules' | 'diskGb' | 'openPorts' | 'tags' | 'notes'
   | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType'
 >>;
 
-export type AssetFieldValue = string | number | string[] | PortInfo[] | null;
+export type AssetFieldValue = string | number | string[] | PortInfo[] | MemoryModule[] | null;
 
 export interface AssetPendingChange {
   field: string;

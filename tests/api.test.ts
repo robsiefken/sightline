@@ -1732,6 +1732,74 @@ console.log('CLOUD_MISSING_MANUAL_STATUS_KEPT');
   }
 });
 
+test('cloud sync keeps a dismissed manual status and reports it was not marked offline', async () => {
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const cloudUrl = pathToFileURL(path.join(ROOT, 'server', 'collectors', 'cloud.ts')).href;
+  const script = `
+import { initSchema, upsertDiscoveredAsset, updateAssetDetails, getAsset, getAssetManualState, markMissingCloudAssetOffline, resolveAssetPendingChange } from ${JSON.stringify(dbUrl)};
+import { formatMissingCloudResourceNote } from ${JSON.stringify(cloudUrl)};
+initSchema();
+const asset = upsertDiscoveredAsset({
+  hostname: 'cloud-dismissed-status', ip: '10.250.99.12', type: 'server', externalId: 'aws:i-dismissed-status',
+  status: 'online', cloudProvider: 'aws', cloudRegion: 'us-east-1', cloudAccountId: 'acct-dismissed-status',
+  tags: ['aws'], sources: ['cloud'],
+}, 'cloud', null).asset;
+const edited = updateAssetDetails(asset.id, { status: 'warning' });
+if (!edited || edited.status !== 'warning') throw new Error('Could not set the manual status.');
+const proposal = markMissingCloudAssetOffline(asset.id, '2026-12-17T00:00:00.000Z');
+if (!proposal || proposal.status !== 'warning') throw new Error('Missing-resource sync changed the manual status.');
+if (!getAssetManualState(asset.id).pendingChanges.some((change) => change.field === 'status' && change.scannedValue === 'offline')) {
+  throw new Error('Missing-resource sync did not create an offline proposal.');
+}
+const dismissed = resolveAssetPendingChange(asset.id, 'status', 'dismiss');
+if (!dismissed || dismissed.pendingChanges.some((change) => change.field === 'status')) {
+  throw new Error('Offline proposal was not dismissed.');
+}
+const detectedAt = '2026-12-18T00:00:00.000Z';
+const synced = markMissingCloudAssetOffline(asset.id, detectedAt);
+if (!synced || synced.status !== 'warning') throw new Error('Dismissed proposal did not keep the manual status.');
+if (synced.updatedAt !== detectedAt) throw new Error('Missing-resource sync did not update the asset timestamp.');
+const after = getAsset(asset.id);
+if (!after || after.status !== 'warning') throw new Error('Manual status changed after missing-resource sync.');
+const state = getAssetManualState(asset.id);
+if (!state.manualFields.includes('status')) throw new Error('Manual status marker was removed.');
+if (state.pendingChanges.some((change) => change.field === 'status')) {
+  throw new Error('Dismissed offline proposal reappeared after missing-resource sync.');
+}
+const gone = 1;
+const keptManual = after.status !== 'offline' ? 1 : 0;
+const pendingOffline = state.pendingChanges.some((change) => change.field === 'status' && change.scannedValue === 'offline') ? 1 : 0;
+const note = formatMissingCloudResourceNote({ total: gone, keptManual, pendingOffline });
+if (note !== '1 resource no longer returned · manual status kept, not marked offline') {
+  throw new Error('Unexpected missing-resource note: ' + note);
+}
+console.log('CLOUD_DISMISSED_MANUAL_STATUS_KEPT');
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-db-check-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 20000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /CLOUD_DISMISSED_MANUAL_STATUS_KEPT/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

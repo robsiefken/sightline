@@ -104,7 +104,9 @@ To check the temporary Windows scanner service, open PowerShell as Administrator
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-scanner.ps1
 ```
 
-The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` or `-WmiUsername '.\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, creates a local WMI profile, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then checks that the logged-on user and installed applications appear in the asset data and the CSV export. Finally, it waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
+The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` or `-WmiUsername '.\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, creates a local WMI profile, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then checks that the logged-on user and installed applications appear in the asset data and the CSV export. It also searches assets for an installed application and checks that the scan found the asset. Finally, it waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
+
+To find computers with a specific app, type the app name in the Assets search box or the top search box. Each app name on the asset page also links to that search. CSV export uses the same search filter.
 
 ## Automatic updates on Windows
 

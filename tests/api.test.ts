@@ -1785,6 +1785,22 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.ok(asset.tags.includes('wmi-verified'));
     assert.ok(asset.sources.includes('wmi'));
 
+    const appSearch = await call('GET', '/api/assets?search=Microsoft%20Edge&pageSize=50');
+    assert.equal(appSearch.status, 200);
+    assert.equal(appSearch.json.total, 1);
+    assert.equal(appSearch.json.items[0].id, asset.id);
+    const appSearchCase = await call('GET', '/api/assets?search=7-zip&pageSize=50');
+    assert.equal(appSearchCase.status, 200);
+    assert.equal(appSearchCase.json.items[0].id, asset.id);
+    const missingAppSearch = await call('GET', '/api/assets?search=Notepad%2B%2B&pageSize=50');
+    assert.equal(missingAppSearch.status, 200);
+    assert.equal(missingAppSearch.json.total, 0);
+    const appCsv = await call('GET', '/api/export/assets.csv?search=Microsoft%20Edge');
+    assert.equal(appCsv.status, 200);
+    const appCsvRows = parseCsv(appCsv.text.replace(/^\uFEFF/, ''));
+    assert.equal(appCsvRows.length, 2);
+    assert.equal(appCsvRows[1][0], asset.id);
+
     const csvExport = await call('GET', '/api/export/assets.csv');
     assert.equal(csvExport.status, 200);
     const csvRows = parseCsv(csvExport.text.replace(/^\uFEFF/, ''));

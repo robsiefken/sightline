@@ -493,8 +493,9 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
       hostname LIKE ? ESCAPE '\\' OR IFNULL(ip,'') LIKE ? ESCAPE '\\' OR IFNULL(manufacturer,'') LIKE ? ESCAPE '\\'
       OR IFNULL(model,'') LIKE ? ESCAPE '\\' OR IFNULL(os,'') LIKE ? ESCAPE '\\' OR IFNULL(serial,'') LIKE ? ESCAPE '\\'
       OR IFNULL(location,'') LIKE ? ESCAPE '\\' OR IFNULL(owner,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\'
+      OR installed_apps LIKE ? ESCAPE '\\'
     )`);
-    params.push(like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like);
   }
   if (query.type && query.type !== 'all') {
     const types = query.type.split(',').filter((t) => ASSET_TYPES.includes(t as AssetType));

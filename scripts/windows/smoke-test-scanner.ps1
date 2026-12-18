@@ -248,6 +248,13 @@ try {
     throw 'Installed applications from the Windows registry did not reach the asset data.'
   }
   Write-Host "OK: the scanner returned $($assetApps.Count) installed applications, including $matchedApp."
+  $encodedApp = [uri]::EscapeDataString($matchedApp)
+  $appSearch = Invoke-RestMethod -Uri "$baseUrl/api/assets?search=$encodedApp&pageSize=50" -WebSession $session -TimeoutSec 10
+  $foundByApp = @($appSearch.items | Where-Object { $_.id -eq $asset.id })
+  if ($foundByApp.Count -ne 1) {
+    throw "Searching assets for installed application '$matchedApp' did not return asset $($asset.id)."
+  }
+  Write-Host "OK: searching assets by installed application $matchedApp finds $($asset.hostname)."
 
   $csvPath = Join-Path $TempDir 'scanner-assets.csv'
   Invoke-WebRequest -Uri "$baseUrl/api/export/assets.csv" -WebSession $session -OutFile $csvPath -UseBasicParsing -TimeoutSec 20

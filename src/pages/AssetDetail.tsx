@@ -430,7 +430,7 @@ export function AssetDetail() {
                   {installedApps.map((app) => (
                     <div className="app-row" key={`${app.name}-${app.version ?? ''}-${app.publisher ?? ''}`}>
                       <div className="app-row__name">
-                        <strong>{app.name}</strong>
+                        <Link to={`/assets?search=${encodeURIComponent(app.name)}`} className="app-row__name-link" title={`Find computers with ${app.name}`}>{app.name}</Link>
                         {app.publisher && <small>{app.publisher}</small>}
                       </div>
                       {app.version && <span className="app-row__version mono">{app.version}</span>}

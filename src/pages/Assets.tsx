@@ -144,7 +144,7 @@ export function Assets() {
             <input
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search hostname, IP, serial, assigned to, tag…"
+              placeholder="Search hostname, IP, serial, installed app, assigned to, tag…"
               aria-label="Search assets"
             />
             {searchInput && <button type="button" className="filter-search__clear" onClick={() => setSearchInput('')} aria-label="Clear search"><X size={14} /></button>}

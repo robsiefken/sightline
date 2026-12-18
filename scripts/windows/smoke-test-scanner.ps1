@@ -62,6 +62,56 @@ function Get-NewScannerItems {
   return [pscustomobject]@{ Services = $newServices; Entries = $newEntries }
 }
 
+function Invoke-ScannerSmokeScan {
+  param(
+    [string]$BaseUrl,
+    $Session,
+    [string]$Name,
+    [string]$Target,
+    [string]$CredentialId,
+    [int]$TimeoutSeconds
+  )
+  $scanBody = @{
+    name = $Name
+    target = $Target
+    mode = 'live'
+    profile = 'windows-wmi'
+    protocols = @('wmi')
+    credentialIds = @($CredentialId)
+  } | ConvertTo-Json -Depth 4
+  $scanCreated = Invoke-RestMethod -Uri "$BaseUrl/api/scans" -Method Post -ContentType 'application/json' -Body $scanBody -WebSession $Session -TimeoutSec 15
+  $scanId = $scanCreated.scan.id
+  Write-Host "OK: live WMI scan $scanId started for $Target."
+
+  $scanFinished = $null
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  while ((Get-Date) -lt $deadline) {
+    $scanState = Invoke-RestMethod -Uri "$BaseUrl/api/scans/$scanId" -WebSession $Session -TimeoutSec 5
+    if ($scanState.status -eq 'completed' -or $scanState.status -eq 'failed') {
+      $scanFinished = $scanState
+      break
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $scanFinished) {
+    throw "Scanner smoke scan did not finish within $TimeoutSeconds seconds."
+  }
+  if ($scanFinished.status -ne 'completed') {
+    $lastLogs = @($scanFinished.logs | Select-Object -Last 6 | ForEach-Object { $_.message }) -join ' | '
+    throw "Scanner smoke scan failed: $($scanFinished.error) $lastLogs"
+  }
+  $fallbackLogs = @($scanFinished.logs | Where-Object { $_.message -match 'Local scanner .* failed:' })
+  if ($fallbackLogs.Count -gt 0) {
+    throw "The temporary scanner failed and Sightline fell back to direct WMI: $($fallbackLogs[0].message)"
+  }
+  $localScannerLogs = @($scanFinished.logs | Where-Object { $_.message -eq 'Windows inventory returned for 1 of 1 host (1 local scanner, 0 direct WMI)' })
+  if ($localScannerLogs.Count -lt 1) {
+    $wmiLogs = @($scanFinished.logs | Where-Object { $_.message -match 'Windows inventory returned|Deploying a temporary|Local scanner' } | ForEach-Object { $_.message }) -join ' | '
+    throw "The scan did not report one local scanner result. $wmiLogs"
+  }
+  Write-Host 'OK: the temporary scanner service returned the Windows facts.'
+}
+
 try {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -164,45 +214,7 @@ try {
   $credResult = Invoke-RestMethod -Uri "$baseUrl/api/credentials" -Method Post -ContentType 'application/json' -Body $credBody -WebSession $session -TimeoutSec 10
   Write-Host "OK: WMI test profile created for $WmiUsername."
 
-  $scanBody = @{
-    name = 'Scanner smoke test'
-    target = $Target
-    mode = 'live'
-    profile = 'windows-wmi'
-    protocols = @('wmi')
-    credentialIds = @($credResult.credential.id)
-  } | ConvertTo-Json -Depth 4
-  $scanCreated = Invoke-RestMethod -Uri "$baseUrl/api/scans" -Method Post -ContentType 'application/json' -Body $scanBody -WebSession $session -TimeoutSec 15
-  $scanId = $scanCreated.scan.id
-  Write-Host "OK: live WMI scan $scanId started for $Target."
-
-  $scanFinished = $null
-  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  while ((Get-Date) -lt $deadline) {
-    $scanState = Invoke-RestMethod -Uri "$baseUrl/api/scans/$scanId" -WebSession $session -TimeoutSec 5
-    if ($scanState.status -eq 'completed' -or $scanState.status -eq 'failed') {
-      $scanFinished = $scanState
-      break
-    }
-    Start-Sleep -Milliseconds 500
-  }
-  if (-not $scanFinished) {
-    throw "Scanner smoke scan did not finish within $TimeoutSeconds seconds."
-  }
-  if ($scanFinished.status -ne 'completed') {
-    $lastLogs = @($scanFinished.logs | Select-Object -Last 6 | ForEach-Object { $_.message }) -join ' | '
-    throw "Scanner smoke scan failed: $($scanFinished.error) $lastLogs"
-  }
-  $fallbackLogs = @($scanFinished.logs | Where-Object { $_.message -match 'Local scanner .* failed:' })
-  if ($fallbackLogs.Count -gt 0) {
-    throw "The temporary scanner failed and Sightline fell back to direct WMI: $($fallbackLogs[0].message)"
-  }
-  $localScannerLogs = @($scanFinished.logs | Where-Object { $_.message -eq 'Windows inventory returned for 1 of 1 host (1 local scanner, 0 direct WMI)' })
-  if ($localScannerLogs.Count -lt 1) {
-    $wmiLogs = @($scanFinished.logs | Where-Object { $_.message -match 'Windows inventory returned|Deploying a temporary|Local scanner' } | ForEach-Object { $_.message }) -join ' | '
-    throw "The scan did not report one local scanner result. $wmiLogs"
-  }
-  Write-Host 'OK: the temporary scanner service returned the Windows facts.'
+  $null = Invoke-ScannerSmokeScan -BaseUrl $baseUrl -Session $session -Name 'Scanner smoke test' -Target $Target -CredentialId $credResult.credential.id -TimeoutSeconds $TimeoutSeconds
 
   $inventory = Invoke-RestMethod -Uri "$baseUrl/api/assets?search=$Target&pageSize=50" -WebSession $session -TimeoutSec 10
   $asset = @($inventory.items | Where-Object { $_.ip -eq $Target }) | Select-Object -First 1
@@ -225,6 +237,42 @@ try {
     throw "The scanner returned logged-on user '$($asset.loggedOnUser)', expected '$loggedOnUser'."
   }
   Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and logged-on user $($asset.loggedOnUser)."
+
+  $localIpAddresses = @()
+  foreach ($adapter in @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=true' -ErrorAction SilentlyContinue)) {
+    foreach ($address in @($adapter.IPAddress)) {
+      $ipText = ([string]$address).Trim()
+      if ($ipText -match '^\d{1,3}(\.\d{1,3}){3}$') { $localIpAddresses += $ipText }
+    }
+  }
+  $localIpAddresses = @($localIpAddresses | Sort-Object -Unique)
+  if ($localIpAddresses.Count -eq 0) {
+    throw 'No enabled IPv4 adapter configuration was found on this Windows host.'
+  }
+  $assetIpConfigurations = @($asset.ipConfigurations | Where-Object { $_ -and $_.ip })
+  if ($assetIpConfigurations.Count -eq 0) {
+    throw "The asset does not have IP configurations. Expected: $($localIpAddresses -join ', ')"
+  }
+  $assetConfiguredIps = @($assetIpConfigurations | ForEach-Object { [string]$_.ip } | Sort-Object -Unique)
+  if (($assetConfiguredIps -join ',') -ne ($localIpAddresses -join ',')) {
+    throw "Asset IP configurations do not match the host. Asset: $($assetConfiguredIps -join ', '). Host: $($localIpAddresses -join ', ')."
+  }
+  Write-Host "OK: the asset has $($assetIpConfigurations.Count) IP configurations, including $($assetConfiguredIps -join ', ')."
+
+  $null = Invoke-ScannerSmokeScan -BaseUrl $baseUrl -Session $session -Name 'Scanner smoke test rescan' -Target $Target -CredentialId $credResult.credential.id -TimeoutSeconds $TimeoutSeconds
+  $allAssets = Invoke-RestMethod -Uri "$baseUrl/api/assets?pageSize=200" -WebSession $session -TimeoutSec 10
+  $matchingAssets = @($allAssets.items | Where-Object { $_.ip -eq $Target -or $_.hostname -eq $localComputer.Name })
+  if ([int]$allAssets.total -ne 1 -or $matchingAssets.Count -ne 1) {
+    throw "Expected one asset after two scans, found total $($allAssets.total) and $($matchingAssets.Count) for $($localComputer.Name)."
+  }
+  if ($matchingAssets[0].id -ne $asset.id) {
+    throw "The rescan created a different asset. Expected $($asset.id), found $($matchingAssets[0].id)."
+  }
+  $rescannedIpConfigurations = @($matchingAssets[0].ipConfigurations | Where-Object { $_ -and $_.ip })
+  if ($rescannedIpConfigurations.Count -eq 0) {
+    throw 'The asset lost its IP configurations after the rescan.'
+  }
+  Write-Host "OK: the rescan kept one asset ($($asset.id)) with $($rescannedIpConfigurations.Count) IP configurations."
 
   $localAppNames = @()
   foreach ($regPath in @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {

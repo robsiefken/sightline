@@ -205,7 +205,7 @@ export function Layout() {
           <div className="collector-card__foot">Manage collectors <ChevronRight size={13} /></div>
         </NavLink>)}
 
-        <div className="sidebar__version">Sightline v1.0 <span>·</span> Read-only by design</div>
+        <div className="sidebar__version">Sightline v1.0 <span>·</span> build {__SIGHTLINE_BUILD__}</div>
       </aside>
 
       {mobileOpen && <div className="sidebar-backdrop" onClick={() => setMobileOpen(false)} role="presentation" />}

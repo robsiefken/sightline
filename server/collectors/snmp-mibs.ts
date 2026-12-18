@@ -86,6 +86,35 @@ export const SNMP_VENDOR_MIBS: SnmpVendorMib[] = [
     ],
   },
   {
+    id: 'ricoh',
+    name: 'Ricoh',
+    enterpriseOids: ['1.3.6.1.4.1.367'],
+    sysDescr: /\bricoh\b|aficio|imagio|savin|lanier|gestetner|nashuatec/i,
+    reads: [
+      { field: 'model', oid: '1.3.6.1.4.1.367.3.2.1.1.1.1.0' }, // RicohPrivateMIB::ricohSysName
+      { field: 'serial', oid: '1.3.6.1.4.1.367.3.2.1.2.1.4.0' }, // RicohPrivateMIB::ricohEngSerialNumber
+      { field: 'firmware', oid: '1.3.6.1.4.1.367.3.2.1.1.1.2.0' }, // RicohPrivateMIB::ricohSysVers
+      { field: 'model', oid: '1.3.6.1.2.1.25.3.2.1.3.1' }, // HOST-RESOURCES-MIB::hrDeviceDescr
+      { field: 'serial', oid: '1.3.6.1.2.1.43.5.1.1.17.1' }, // Printer-MIB::prtGeneralSerialNumber
+      { field: 'serial', oid: '1.3.6.1.2.1.47.1.1.1.1.11.1' }, // ENTITY-MIB
+      { field: 'firmware', oid: '1.3.6.1.2.1.47.1.1.1.1.10.1' }, // ENTITY-MIB
+    ],
+  },
+  {
+    id: 'xerox',
+    name: 'Xerox',
+    enterpriseOids: ['1.3.6.1.4.1.253'],
+    sysDescr: /\bxerox\b|versalink|altalink|workcentre|workcenter|phaser|docucentre|docuprint/i,
+    reads: [
+      { field: 'serial', oid: '1.3.6.1.4.1.253.8.53.3.2.1.3.1' }, // XEROX-HOST-RESOURCES-EXT-MIB::xcmHrDevInfoSerialNumber
+      { field: 'model', oid: '1.3.6.1.2.1.25.3.2.1.3.1' }, // HOST-RESOURCES-MIB::hrDeviceDescr
+      { field: 'serial', oid: '1.3.6.1.2.1.43.5.1.1.17.1' }, // Printer-MIB::prtGeneralSerialNumber
+      { field: 'serial', oid: '1.3.6.1.2.1.47.1.1.1.1.11.1' }, // ENTITY-MIB
+      { field: 'model', oid: '1.3.6.1.2.1.47.1.1.1.1.13.1' }, // ENTITY-MIB
+      { field: 'firmware', oid: '1.3.6.1.2.1.47.1.1.1.1.10.1' }, // ENTITY-MIB
+    ],
+  },
+  {
     id: 'tp-link',
     name: 'TP-Link',
     enterpriseOids: ['1.3.6.1.4.1.11863'],

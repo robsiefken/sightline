@@ -1677,13 +1677,17 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(missingResult.status, 404);
 });
 
-test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys and TP-Link identity objects', () => {
+test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys, TP-Link, Ricoh and Xerox identity objects', () => {
   const selectedIds = (oid: string, descr = '') => selectSnmpVendorMibs(oid, descr).map((mib) => mib.id);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.9.1.1208'), ['cisco']);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.11.2.14.11.5.1'), ['hp']);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.2604.5'), ['sophos']);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.3955.1'), ['linksys']);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.11863.6'), ['tp-link']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.367.3.2.1.1.1.1.0'), ['ricoh']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.253.8.62.1.20.7.34'), ['xerox']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.8072.3.2.10', 'RICOH Aficio SP C830DN'), ['ricoh']);
+  assert.deepEqual(selectedIds('1.3.6.1.4.1.8072.3.2.10', 'Xerox VersaLink C405'), ['xerox']);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.8072.3.2.10', 'HP LaserJet MFP M480f'), ['hp']);
   assert.deepEqual(selectedIds('1.3.6.1.4.1.8072.3.2.10', 'Linux router'), []);
 
@@ -1697,6 +1701,14 @@ test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys and TP-Link identity ob
   assert.ok(linksysMib.reads.some((read) => read.field === 'model' && read.oid === '1.3.6.1.4.1.3955.1.1.0'));
   const tplinkMib = selectSnmpVendorMibs('1.3.6.1.4.1.11863.6', '')[0];
   assert.ok(tplinkMib.reads.some((read) => read.field === 'serial' && read.oid === '1.3.6.1.4.1.11863.6.1.1.8.0'));
+  const ricohMib = selectSnmpVendorMibs('1.3.6.1.4.1.367.3.2.1.1.1.1.0', '')[0];
+  assert.ok(ricohMib.reads.some((read) => read.field === 'model' && read.oid === '1.3.6.1.4.1.367.3.2.1.1.1.1.0'));
+  assert.ok(ricohMib.reads.some((read) => read.field === 'serial' && read.oid === '1.3.6.1.4.1.367.3.2.1.2.1.4.0'));
+  assert.ok(ricohMib.reads.some((read) => read.field === 'firmware' && read.oid === '1.3.6.1.4.1.367.3.2.1.1.1.2.0'));
+  const xeroxMib = selectSnmpVendorMibs('1.3.6.1.4.1.253.8.62.1.20.7.34', '')[0];
+  assert.ok(xeroxMib.reads.some((read) => read.field === 'serial' && read.oid === '1.3.6.1.4.1.253.8.53.3.2.1.3.1'));
+  assert.ok(xeroxMib.reads.some((read) => read.field === 'model' && read.oid === '1.3.6.1.2.1.25.3.2.1.3.1'));
+  assert.ok(xeroxMib.reads.some((read) => read.field === 'firmware' && read.oid === '1.3.6.1.2.1.47.1.1.1.1.10.1'));
 
   assert.equal(cleanSnmpMibValue('  ABC123\u0000 ', 'serial'), 'ABC123');
   assert.equal(cleanSnmpMibValue('Not Available', 'firmware'), null);

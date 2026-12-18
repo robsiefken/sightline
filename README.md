@@ -139,7 +139,7 @@ winget install --id Git.Git -e --source winget
 
 Download Node.js from https://nodejs.org/en/download. Open a new PowerShell window after the installs.
 
-1. In a normal PowerShell window, clone the repo once:
+1. In a normal PowerShell window, clone the repo once. If the folder already exists from an earlier install, skip this step and go to step 2.
 
 ```powershell
 git clone https://github.com/robsiefken/sightline.git "$env:USERPROFILE\Sightline"

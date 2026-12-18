@@ -154,6 +154,8 @@ Start-ScheduledTask -TaskName SightlineAutoUpdate
 
 The task then loads the new script. The database and saved data do not change.
 
+Each update check logs `Checking GitHub for updates.` before it contacts GitHub. Git network commands stop after a timeout and log the failure, so a bad connection cannot freeze the updater. If the log stops after `Updater started.` with no newer line, stop the task, run `git -C "$env:USERPROFILE\Sightline" pull --ff-only` once in PowerShell to get the current updater script, then start the task again. Change the folder path if you installed Sightline in a different folder.
+
 Logs are in the install folder: `logs\updater.log`, `logs\build.log`, `logs\app.log` and `logs\app-error.log`. Do not edit files in the install folder directly. Local changes block `git pull`. Make changes through Freebuff and the GitHub repo.
 
 If `package.json` has local edits only in `allowScripts` from `npm install-scripts approve`, the updater restores `package.json` from the current commit before it pulls. The next update then arrives without a manual Git command. Local edits outside `allowScripts` still block the pull, and the log reports the failure.

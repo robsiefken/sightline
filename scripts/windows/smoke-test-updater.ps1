@@ -214,6 +214,7 @@ fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
   $workerErrors = @($lines | Where-Object { $_ -match 'Updater worker stopped with an error' }).Count
   $builds = @($lines | Where-Object { $_ -match 'Installing packages and building commit' }).Count
   $appStarts = @($lines | Where-Object { $_ -match 'Started Sightline \(PID' }).Count
+  $updateChecks = @($lines | Where-Object { $_ -match '^\[[^\]]+\] Checking GitHub for updates\.' }).Count
 
   if ($supervisorStarts -ne 1) {
     throw "Expected one supervisor start, found $supervisorStarts."
@@ -223,6 +224,9 @@ fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
   }
   if ($pulls -lt 1) {
     throw 'The updater worker did not pull the script change.'
+  }
+  if ($updateChecks -lt 1) {
+    throw 'The updater worker did not log the start of its GitHub update check.'
   }
   if ($packageRestores -ne 1) {
     throw "Expected one package.json restore before the pull, found $packageRestores."
@@ -364,7 +368,7 @@ fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n');
 
   Write-Host 'OK: auto-update.ps1 restored package.json, pulled a script change and reloaded the worker without a task restart.'
   Write-Host 'OK: a local package.json edit outside allowScripts blocked the pull and logged the failure.'
-  Write-Host "    Supervisor starts: $supervisorStarts; worker starts: $workerStarts; package.json restores: $packageRestores; reload requests: $reloadRequests; new script loads: $newScriptStarts; blocked pull failures: $blockedFailures"
+  Write-Host "    Supervisor starts: $supervisorStarts; worker starts: $workerStarts; update checks: $updateChecks; package.json restores: $packageRestores; reload requests: $reloadRequests; new script loads: $newScriptStarts; blocked pull failures: $blockedFailures"
   Write-Host 'Updater smoke test passed.'
 } catch {
   $ExitCode = 1

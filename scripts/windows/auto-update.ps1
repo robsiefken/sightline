@@ -6,6 +6,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $env:GIT_TERMINAL_PROMPT = '0'
+$env:GCM_INTERACTIVE = 'Never'
+if (-not $env:GIT_SSH_COMMAND) {
+  $env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=15'
+}
 
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $StateDir = Join-Path $Root '.sightline'
@@ -74,6 +78,62 @@ function Repair-PackageJsonForPull {
   return $true
 }
 
+function ConvertTo-ProcessArgument {
+  param([string]$Value)
+  if ($Value -notmatch '[\s"]') { return $Value }
+  return '"' + ($Value -replace '"', '\"') + '"'
+}
+
+function Invoke-GitWithTimeout {
+  param(
+    [string[]]$Arguments,
+    [int]$TimeoutSeconds = 45
+  )
+  $git = Get-Command git.exe -ErrorAction SilentlyContinue
+  if (-not $git) { $git = Get-Command git -ErrorAction SilentlyContinue }
+  if (-not $git) {
+    return [pscustomobject]@{ ExitCode = 127; Output = ''; Error = 'git was not found on PATH.'; TimedOut = $false }
+  }
+  $allArgs = @('-c', 'credential.interactive=never', '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=15') + $Arguments
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $git.Source
+  $psi.Arguments = (@($allArgs | ForEach-Object { ConvertTo-ProcessArgument $_ })) -join ' '
+  $psi.WorkingDirectory = $Root
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $psi.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+  $psi.EnvironmentVariables['GCM_INTERACTIVE'] = 'Never'
+  if (-not $psi.EnvironmentVariables['GIT_SSH_COMMAND']) {
+    $psi.EnvironmentVariables['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=15'
+  }
+  $child = New-Object System.Diagnostics.Process
+  $child.StartInfo = $psi
+  try {
+    if (-not $child.Start()) {
+      return [pscustomobject]@{ ExitCode = 1; Output = ''; Error = 'Could not start git.'; TimedOut = $false }
+    }
+  } catch {
+    return [pscustomobject]@{ ExitCode = 1; Output = ''; Error = $_.Exception.Message; TimedOut = $false }
+  }
+  $outTask = $child.StandardOutput.ReadToEndAsync()
+  $errTask = $child.StandardError.ReadToEndAsync()
+  if (-not $child.WaitForExit($TimeoutSeconds * 1000)) {
+    try { & taskkill.exe /PID $child.Id /T /F 2>$null | Out-Null } catch { }
+    try { if (-not $child.HasExited) { $child.Kill() } } catch { }
+    try { $child.Dispose() } catch { }
+    return [pscustomobject]@{ ExitCode = 124; Output = ''; Error = "git $($Arguments -join ' ') timed out after $TimeoutSeconds seconds."; TimedOut = $true }
+  }
+  $stdout = ''
+  $stderr = ''
+  try { $stdout = $outTask.Result } catch { }
+  try { $stderr = $errTask.Result } catch { }
+  $exitCode = $child.ExitCode
+  try { $child.Dispose() } catch { }
+  return [pscustomobject]@{ ExitCode = $exitCode; Output = $stdout; Error = $stderr; TimedOut = $false }
+}
+
 # Supervisor mode. Start the worker in a new scope so a reload reads auto-update.ps1
 # from disk. The old worker returns before a reload, so its health-check loop stops.
 if (-not $Worker) {
@@ -89,7 +149,9 @@ if (-not $Worker) {
         try {
           $before = (& git -C $Root rev-parse HEAD | Out-String).Trim()
           $null = Repair-PackageJsonForPull
-          $null = & git -C $Root pull --ff-only --quiet
+          $pull = Invoke-GitWithTimeout -Arguments @('pull', '--ff-only', '--quiet') -TimeoutSeconds 60
+          if ($pull.TimedOut) { throw 'git pull timed out after 60 seconds.' }
+          if ($pull.ExitCode -ne 0) { throw 'git pull failed.' }
           $after = (& git -C $Root rev-parse HEAD | Out-String).Trim()
           if ($after -and $after -ne $before) {
             Write-Log "Pulled commit $after after the worker error."
@@ -168,14 +230,21 @@ function Get-ScriptHash {
 }
 
 function Sync-Source {
-  $null = & git -C $Root fetch --quiet origin
-  if ($LASTEXITCODE -ne 0) { throw 'git fetch failed.' }
+  Write-Log 'Checking GitHub for updates.'
+  $fetch = Invoke-GitWithTimeout -Arguments @('fetch', '--quiet', 'origin') -TimeoutSeconds 45
+  if ($fetch.TimedOut) { throw 'git fetch timed out after 45 seconds. Check the network connection to GitHub.' }
+  if ($fetch.ExitCode -ne 0) {
+    $detail = ((($fetch.Error + "`n" + $fetch.Output) -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    if (-not $detail) { $detail = "Exit code $($fetch.ExitCode)." }
+    throw "git fetch failed. $detail"
+  }
   $head = (& git -C $Root rev-parse HEAD | Out-String).Trim()
   $remote = (& git -C $Root rev-parse 'origin/main' | Out-String).Trim()
   if ($head -ne $remote) {
     $null = Repair-PackageJsonForPull
-    $null = & git -C $Root pull --ff-only --quiet
-    if ($LASTEXITCODE -ne 0) { throw 'git pull failed. Check for local file changes on the laptop.' }
+    $pull = Invoke-GitWithTimeout -Arguments @('pull', '--ff-only', '--quiet') -TimeoutSeconds 60
+    if ($pull.TimedOut) { throw 'git pull timed out after 60 seconds. Check the network connection to GitHub.' }
+    if ($pull.ExitCode -ne 0) { throw 'git pull failed. Check for local file changes on the laptop.' }
     Write-Log "Pulled commit $remote."
     return $true
   }

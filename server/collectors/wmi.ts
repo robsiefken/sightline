@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, InstalledApp, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, IpConfiguration, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -109,11 +109,46 @@ function installedAppsPowerShell(): string {
 }`;
 }
 
+function ipConfigurationsPowerShell(): string {
+  return `function Get-IpConfigurations {
+  param($Session)
+  $adapters = @()
+  if ($Session) {
+    $adapters = @(Get-CimInstance -CimSession $Session -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" -ErrorAction SilentlyContinue)
+  } else {
+    $adapters = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" -ErrorAction SilentlyContinue)
+  }
+  $configs = @()
+  foreach ($adapter in $adapters) {
+    $addresses = @($adapter.IPAddress)
+    $subnets = @($adapter.IPSubnet)
+    $gateway = @($adapter.DefaultIPGateway | Where-Object { $_ }) | Select-Object -First 1
+    $mac = ([string]$adapter.MACAddress).Trim()
+    $interface = ([string]$adapter.Description).Trim()
+    for ($i = 0; $i -lt $addresses.Count; $i++) {
+      $address = ([string]$addresses[$i]).Trim()
+      if ($address -notmatch '^\\d{1,3}(\\.\\d{1,3}){3}$') { continue }
+      $subnet = ''
+      if ($i -lt $subnets.Count) { $subnet = ([string]$subnets[$i]).Trim() }
+      $configs += [pscustomobject]@{
+        ip = $address
+        subnet = $(if ($subnet) { $subnet } else { $null })
+        gateway = $(if ($gateway) { [string]$gateway } else { $null })
+        mac = $(if ($mac) { $mac } else { $null })
+        interface = $(if ($interface) { $interface } else { $null })
+      }
+    }
+  }
+  return @($configs | Sort-Object -Property ip)
+}`;
+}
+
 function remoteQueryScript(): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 ${installedAppsPowerShell()}
+${ipConfigurationsPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
@@ -134,6 +169,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   memoryBytes = $cs.TotalPhysicalMemory
   diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
   mac = $nic.MACAddress
+  ipConfigurations = @(Get-IpConfigurations)
   installedApps = @(Get-InstalledAppList)
 } | ConvertTo-Json -Compress -Depth 5
 `.trim();
@@ -144,6 +180,7 @@ function localWindowsScript(host: string): string {
   return `
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+${ipConfigurationsPowerShell()}
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
 $s = $null
@@ -161,11 +198,13 @@ try {
       [pscustomobject]@{ name = $_.Name; version = $_.Version; publisher = $_.Vendor; installDate = $null }
     })
   } catch { }
+  $ipConfigurations = @(Get-IpConfigurations -Session $s)
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
     cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
+    ipConfigurations = $ipConfigurations
     installedApps = $installedApps
   } | ConvertTo-Json -Compress -Depth 5
 } finally {
@@ -282,6 +321,47 @@ export function normalizeInstalledApps(value: unknown): InstalledApp[] {
     a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || (a.version ?? '').localeCompare(b.version ?? ''));
 }
 
+function isValidIpv4(value: string): boolean {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+}
+
+function ipSortValue(ip: string): number {
+  return ip.split('.').reduce((acc, part) => acc * 256 + Number(part), 0);
+}
+
+export function normalizeIpConfigurations(value: unknown): IpConfiguration[] {
+  if (!Array.isArray(value)) return [];
+  const map = new Map<string, IpConfiguration>();
+  for (const raw of value) {
+    let ip = '';
+    let subnet: string | null = null;
+    let gateway: string | null = null;
+    let mac: string | null = null;
+    let iface: string | null = null;
+    if (typeof raw === 'string') {
+      ip = raw.trim();
+    } else if (raw && typeof raw === 'object') {
+      const item = raw as Record<string, unknown>;
+      ip = String(item.ip ?? item.ipAddress ?? item.address ?? '').trim();
+      subnet = cleanAppText(item.subnet ?? item.ipSubnet, 64);
+      gateway = cleanAppText(item.gateway ?? item.defaultGateway, 120);
+      mac = cleanAppText(item.mac ?? item.macAddress, 64);
+      iface = cleanAppText(item.interface ?? item.description ?? item.name, 200);
+    }
+    if (!isValidIpv4(ip)) continue;
+    const previous = map.get(ip);
+    map.set(ip, {
+      ip,
+      subnet: subnet ?? previous?.subnet ?? null,
+      gateway: gateway ?? previous?.gateway ?? null,
+      mac: mac ?? previous?.mac ?? null,
+      interface: iface ?? previous?.interface ?? null,
+    });
+  }
+  return [...map.values()].sort((a, b) => ipSortValue(a.ip) - ipSortValue(b.ip));
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
@@ -291,9 +371,17 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
   const diskBytes = Number(data.diskBytes);
   const cores = Number(data.cores);
   const hostname = String(data.hostname ?? host).trim() || host;
+  let ipConfigurations = normalizeIpConfigurations(data.ipConfigurations);
+  if (!ipConfigurations.length && Array.isArray(data.ipAddresses)) {
+    ipConfigurations = normalizeIpConfigurations(data.ipAddresses.map((ip) => ({
+      ip: String(ip ?? ''),
+      mac: data.mac ? String(data.mac) : null,
+    })));
+  }
   return {
     hostname,
     ip: host,
+    ipConfigurations,
     type: isServer ? 'server' : 'workstation',
     manufacturer: data.manufacturer ? String(data.manufacturer).replace(/ Inc\.?$| Corporation$| Corp\.?$/i, '').trim() : null,
     model: data.model ? String(data.model) : null,

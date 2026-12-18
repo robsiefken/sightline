@@ -765,6 +765,10 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .ports-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 18px 0 9px; }
 .ports-head h3 { font-size: 13px; font-weight: 650; }
 .ports-head .muted { font-size: 11px; }
+.ip-config-list { display: flex; flex-direction: column; gap: 6px; }
+.ip-config-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; min-width: 0; }
+.ip-config-row__ip { min-width: 108px; padding: 4px 7px; border-radius: 7px; background: var(--card-2); font-size: 11px; font-weight: 600; }
+.ip-config-row__detail { flex: 1; min-width: 150px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .ports-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 6px; }
 .port-row { display: flex; align-items: center; gap: 8px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: #fff; min-width: 0; }
 .port-row__num { min-width: 42px; padding: 4px 5px; border-radius: 7px; background: var(--card-2); font-size: 10.5px; font-weight: 700; text-align: center; flex-shrink: 0; }

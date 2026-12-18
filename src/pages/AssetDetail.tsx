@@ -225,6 +225,7 @@ export function AssetDetail() {
   const iconColor = TYPE_COLORS[asset.type];
   const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
   const installedApps = asset.installedApps ?? [];
+  const additionalIpConfigurations = (asset.ipConfigurations ?? []).filter((config) => config.ip !== asset.ip);
   const openFindings = findings.filter((f) => f.status === 'open');
   const resolvedFindings = findings.filter((f) => f.status === 'resolved');
 
@@ -493,6 +494,31 @@ export function AssetDetail() {
                 <Fact label="Discovery methods" value={asset.sources.map((s) => s.toUpperCase()).join(' · ')} />
               )}
             </div>
+
+            {additionalIpConfigurations.length > 0 && (
+              <>
+                <div className="ports-head">
+                  <h3>Additional IP configurations</h3>
+                  <span className="muted">Other addresses reported for this device</span>
+                </div>
+                <div className="ip-config-list">
+                  {additionalIpConfigurations.map((config) => {
+                    const details = [
+                      config.interface,
+                      config.subnet ? `Subnet ${config.subnet}` : null,
+                      config.gateway ? `Gateway ${config.gateway}` : null,
+                      config.mac ? `MAC ${config.mac}` : null,
+                    ].filter(Boolean);
+                    return (
+                      <div className="ip-config-row" key={config.ip}>
+                        <span className="ip-config-row__ip mono">{config.ip}</span>
+                        <span className="ip-config-row__detail">{details.length ? details.join(' · ') : 'No adapter details'}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             <div className="ports-head">
               <h3>Observed services</h3>

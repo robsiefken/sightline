@@ -51,6 +51,32 @@ function Get-InstalledAppList {
   return @($apps | Sort-Object -Property name)
 }
 
+function Get-IpConfigurations {
+  $adapters = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" -ErrorAction SilentlyContinue)
+  $configs = @()
+  foreach ($adapter in $adapters) {
+    $addresses = @($adapter.IPAddress)
+    $subnets = @($adapter.IPSubnet)
+    $gateway = @($adapter.DefaultIPGateway | Where-Object { $_ }) | Select-Object -First 1
+    $mac = ([string]$adapter.MACAddress).Trim()
+    $interface = ([string]$adapter.Description).Trim()
+    for ($i = 0; $i -lt $addresses.Count; $i++) {
+      $address = ([string]$addresses[$i]).Trim()
+      if ($address -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { continue }
+      $subnet = ''
+      if ($i -lt $subnets.Count) { $subnet = ([string]$subnets[$i]).Trim() }
+      $configs += [pscustomobject]@{
+        ip = $address
+        subnet = $(if ($subnet) { $subnet } else { $null })
+        gateway = $(if ($gateway) { [string]$gateway } else { $null })
+        mac = $(if ($mac) { $mac } else { $null })
+        interface = $(if ($interface) { $interface } else { $null })
+      }
+    }
+  }
+  return @($configs | Sort-Object -Property ip)
+}
+
 function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -58,6 +84,7 @@ function Invoke-LocalScan {
   $cpu = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
   $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3"
   $nic = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
+  $ipConfigurations = @(Get-IpConfigurations)
   return [pscustomobject]@{
     hostname = $cs.Name
     manufacturer = $cs.Manufacturer
@@ -73,6 +100,7 @@ function Invoke-LocalScan {
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
     mac = $nic.MACAddress
     ipAddresses = @($nic.IPAddress)
+    ipConfigurations = $ipConfigurations
     installedApps = @(Get-InstalledAppList)
   }
 }

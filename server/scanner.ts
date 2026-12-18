@@ -27,7 +27,7 @@ import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
+import { normalizeIpConfigurations, wmiDependency, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
@@ -70,6 +70,9 @@ function mergeFacts(base: NetworkFact, incoming: AssetInput, source: 'snmp' | 's
   }
   if (Array.isArray(incoming.installedApps)) {
     next.installedApps = incoming.installedApps;
+  }
+  if (Array.isArray(incoming.ipConfigurations) && incoming.ipConfigurations.length) {
+    next.ipConfigurations = normalizeIpConfigurations([...(base.ipConfigurations ?? []), ...incoming.ipConfigurations]);
   }
   const incomingHost = incoming.hostname?.trim();
   if (incomingHost && incomingHost !== base.ip) next.hostname = incomingHost;
@@ -334,11 +337,12 @@ async function runLiveScan(scan: Scan): Promise<void> {
   updateScan(scanId, { progress: 94, phase: 'Saving inventory' });
   let discovered = 0;
   let updated = 0;
-  const seenIds: string[] = [];
+  const seenIds = new Set<string>();
   for (const fact of candidates.values()) {
     if (!fact.ip) continue;
     const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId);
-    seenIds.push(asset.id);
+    if (seenIds.has(asset.id)) continue;
+    seenIds.add(asset.id);
     if (created) {
       discovered += 1;
       addActivity('discovery', 'New asset discovered', `${asset.hostname} · ${asset.ip} · ${TYPE_LABELS[asset.type]} via ${asset.sources.map((s) => s.toUpperCase()).join(', ')}`, asset.id);

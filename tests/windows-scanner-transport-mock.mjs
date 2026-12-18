@@ -36,6 +36,10 @@ function scannerData() {
     memoryBytes: 32 * 1024 ** 3,
     diskBytes: 512 * 1024 ** 3,
     mac: 'AA:BB:CC:DD:EE:FF',
+    ipConfigurations: [
+      { ip: '192.168.50.10', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
+      { ip: '10.20.0.10', subnet: '255.255.255.0', gateway: null, mac: 'AA:BB:CC:DD:EE:01', interface: 'Wi-Fi' },
+    ],
   };
 }
 
@@ -55,6 +59,10 @@ function directWmiData() {
     memoryBytes: 8 * 1024 ** 3,
     diskBytes: 256 * 1024 ** 3,
     mac: '11:22:33:44:55:66',
+    ipConfigurations: [
+      { ip: '192.168.50.20', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: '11:22:33:44:55:66', interface: 'Ethernet' },
+      { ip: '172.16.5.20', subnet: '255.255.0.0', gateway: null, mac: '11:22:33:44:55:67', interface: 'VPN adapter' },
+    ],
   };
 }
 

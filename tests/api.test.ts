@@ -1561,6 +1561,12 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     memoryBytes: 16 * 1024 ** 3,
     diskBytes: 512 * 1024 ** 3,
     mac: 'AA:BB:CC:DD:EE:FF',
+    ipConfigurations: [
+      { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
+      { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
+      { ip: '192.168.50.12', subnet: null, gateway: null, mac: null, interface: 'Ethernet' },
+      { ip: 'not-an-ip' },
+    ],
   }, '10.0.0.42');
   assert.equal(fact.hostname, 'WIN-SCANNER-01');
   assert.equal(fact.manufacturer, 'Dell');
@@ -1573,6 +1579,10 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(fact.diskGb, 512);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
   assert.deepEqual(fact.sources, ['wmi']);
+  assert.deepEqual(fact.ipConfigurations, [
+    { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
+    { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
+  ]);
 
   const missingPayload = await request('GET', '/api/windows-scanner/not-a-token/scanner.ps1', undefined, '');
   assert.equal(missingPayload.status, 404);
@@ -1815,6 +1825,10 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.equal(asset.memoryGb, 32);
     assert.equal(asset.diskGb, 512);
     assert.equal(asset.mac, 'AA:BB:CC:DD:EE:FF');
+    assert.deepEqual(asset.ipConfigurations, [
+      { ip: '10.20.0.10', subnet: '255.255.255.0', gateway: null, mac: 'AA:BB:CC:DD:EE:01', interface: 'Wi-Fi' },
+      { ip: '192.168.50.10', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
+    ]);
     assert.ok(asset.tags.includes('local-scanner'));
     assert.ok(asset.tags.includes('wmi-verified'));
     assert.ok(asset.sources.includes('wmi'));
@@ -1829,6 +1843,10 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     const missingAppSearch = await call('GET', '/api/assets?search=Notepad%2B%2B&pageSize=50');
     assert.equal(missingAppSearch.status, 200);
     assert.equal(missingAppSearch.json.total, 0);
+    const ipSearch = await call('GET', '/api/assets?search=10.20.0.10&pageSize=50');
+    assert.equal(ipSearch.status, 200);
+    assert.equal(ipSearch.json.total, 1);
+    assert.equal(ipSearch.json.items[0].id, asset.id);
     const appCsv = await call('GET', '/api/export/assets.csv?search=Microsoft%20Edge');
     assert.equal(appCsv.status, 200);
     const appCsvRows = parseCsv(appCsv.text.replace(/^\uFEFF/, ''));
@@ -2046,6 +2064,79 @@ console.log('ADMIN_SCAN_FIELDS_PROTECTED');
       );
     });
     assert.match(output, /ADMIN_SCAN_FIELDS_PROTECTED/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('a device with multiple IP addresses stays one asset and keeps all IP configurations', async () => {
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const script = `
+import { initSchema, upsertDiscoveredAsset, updateAssetDetails, getAssetByIpOrExternal, db } from ${JSON.stringify(dbUrl)};
+initSchema();
+const first = upsertDiscoveredAsset({
+  hostname: 'multi-ip-host', ip: '10.250.77.10', type: 'workstation', mac: 'AA:BB:CC:00:00:10',
+  ipConfigurations: [
+    { ip: '10.250.77.10', subnet: '255.255.255.0', gateway: '10.250.77.1', mac: 'AA:BB:CC:00:00:10', interface: 'Ethernet' },
+    { ip: '192.168.77.10', subnet: '255.255.255.0', gateway: null, mac: 'AA:BB:CC:00:00:11', interface: 'Wi-Fi' },
+  ],
+  sources: ['wmi'],
+}, 'wmi', 'scan-ip-1');
+if (!first.created) throw new Error('First scan should create the asset.');
+const second = upsertDiscoveredAsset({
+  hostname: '10.250.77.11', ip: '10.250.77.11', type: 'unknown',
+  ipConfigurations: [
+    { ip: '10.250.77.10', subnet: '255.255.255.0', interface: 'Ethernet' },
+    { ip: '10.250.77.11', subnet: '255.255.255.0', interface: 'USB Ethernet' },
+  ],
+  sources: ['network'],
+}, 'network', 'scan-ip-2');
+if (second.created) throw new Error('Second scan created a duplicate asset.');
+if (second.asset.id !== first.asset.id) throw new Error('Second scan did not match the existing asset.');
+if (second.asset.ip !== '10.250.77.10') throw new Error('Primary IP changed to ' + second.asset.ip);
+if (second.asset.hostname !== 'multi-ip-host') throw new Error('Hostname changed to ' + second.asset.hostname);
+const ips = second.asset.ipConfigurations.map((config) => config.ip);
+if (JSON.stringify(ips) !== JSON.stringify(['10.250.77.10', '10.250.77.11', '192.168.77.10'])) {
+  throw new Error('Unexpected IP configurations: ' + JSON.stringify(ips));
+}
+const wifi = second.asset.ipConfigurations.find((config) => config.ip === '192.168.77.10');
+if (!wifi || wifi.gateway !== null || wifi.interface !== 'Wi-Fi') throw new Error('Existing adapter details changed.');
+const third = upsertDiscoveredAsset({
+  hostname: 'multi-ip-host', ip: '192.168.77.10', type: 'workstation',
+  ipConfigurations: [{ ip: '192.168.77.10', subnet: '255.255.255.0', gateway: '192.168.77.1', interface: 'Wi-Fi' }],
+  sources: ['wmi'],
+}, 'wmi', 'scan-ip-3');
+if (third.created || third.asset.id !== first.asset.id) throw new Error('Third scan did not match by additional IP.');
+const mergedWifi = third.asset.ipConfigurations.find((config) => config.ip === '192.168.77.10');
+if (!mergedWifi || mergedWifi.gateway !== '192.168.77.1') throw new Error('Adapter details did not merge.');
+const lookup = getAssetByIpOrExternal('192.168.77.10', null);
+if (!lookup || lookup.id !== first.asset.id) throw new Error('Lookup by additional IP failed.');
+const count = db.prepare('SELECT COUNT(*) AS n FROM assets').get().n;
+if (count !== 1) throw new Error('Expected one asset, found ' + count);
+const edited = updateAssetDetails(first.asset.id, { notes: 'keep the IPs' });
+if (!edited || edited.ipConfigurations.length !== 3) throw new Error('Detail edit lost IP configurations.');
+console.log('MULTI_IP_ONE_ASSET');
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-db-check-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 20000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /MULTI_IP_ONE_ASSET/);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

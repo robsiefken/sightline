@@ -40,11 +40,20 @@ export interface InstalledApp {
   installDate: string | null;
 }
 
+export interface IpConfiguration {
+  ip: string;
+  subnet: string | null;
+  gateway: string | null;
+  mac: string | null;
+  interface: string | null;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
   hostname: string;
   ip: string | null;
+  ipConfigurations: IpConfiguration[];
   mac: string | null;
   type: AssetType;
   manufacturer: string | null;

@@ -17,6 +17,7 @@ import type {
   Criticality,
   DiscoverySource,
   Finding,
+  IpConfiguration,
   OverviewData,
   Paged,
   PortInfo,
@@ -29,7 +30,7 @@ import type {
 } from '../shared/types';
 import { decryptJson, encryptJson, newId } from './crypto';
 import { BUILTIN_ROLES } from '../shared/auth';
-import { normalizeInstalledApps, wmiDependency } from './collectors/wmi';
+import { normalizeInstalledApps, normalizeIpConfigurations, wmiDependency } from './collectors/wmi';
 
 const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -86,6 +87,7 @@ export function initSchema(): void {
       external_id TEXT,
       hostname TEXT NOT NULL,
       ip TEXT,
+      ip_configurations TEXT NOT NULL DEFAULT '[]',
       mac TEXT,
       type TEXT NOT NULL DEFAULT 'unknown',
       manufacturer TEXT,
@@ -270,6 +272,9 @@ export function initSchema(): void {
   }
   if (!assetColumns.some((column) => column.name === 'installed_apps')) {
     db.exec("ALTER TABLE assets ADD COLUMN installed_apps TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!assetColumns.some((column) => column.name === 'ip_configurations')) {
+    db.exec("ALTER TABLE assets ADD COLUMN ip_configurations TEXT NOT NULL DEFAULT '[]'");
   }
   if (!assetColumns.some((column) => column.name === 'manual_fields')) {
     db.exec("ALTER TABLE assets ADD COLUMN manual_fields TEXT NOT NULL DEFAULT '[]'");
@@ -456,6 +461,7 @@ function rowToAsset(row: Row): Asset {
     externalId: row.external_id ?? null,
     hostname: row.hostname,
     ip: row.ip ?? null,
+    ipConfigurations: normalizeIpConfigurations(jsonParse(row.ip_configurations, [])),
     mac: row.mac ?? null,
     type: row.type,
     manufacturer: row.manufacturer ?? null,
@@ -525,9 +531,9 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
       hostname LIKE ? ESCAPE '\\' OR IFNULL(ip,'') LIKE ? ESCAPE '\\' OR IFNULL(manufacturer,'') LIKE ? ESCAPE '\\'
       OR IFNULL(model,'') LIKE ? ESCAPE '\\' OR IFNULL(os,'') LIKE ? ESCAPE '\\' OR IFNULL(serial,'') LIKE ? ESCAPE '\\'
       OR IFNULL(location,'') LIKE ? ESCAPE '\\' OR IFNULL(owner,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\'
-      OR installed_apps LIKE ? ESCAPE '\\'
+      OR installed_apps LIKE ? ESCAPE '\\' OR ip_configurations LIKE ? ESCAPE '\\'
     )`);
-    params.push(like, like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like);
   }
   if (query.type && query.type !== 'all') {
     const types = query.type.split(',').filter((t) => ASSET_TYPES.includes(t as AssetType));
@@ -589,14 +595,21 @@ export function getAsset(id: string): Asset | null {
   return row ? rowToAsset(row) : null;
 }
 
-export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null): Asset | null {
+export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null, additionalIps: string[] = []): Asset | null {
   if (externalId) {
     const row = db.prepare('SELECT * FROM assets WHERE external_id = ?').get(externalId) as Row | undefined;
     if (row) return rowToAsset(row);
   }
-  if (ip) {
-    const row = db.prepare('SELECT * FROM assets WHERE ip = ? ORDER BY created_at ASC LIMIT 1').get(ip) as Row | undefined;
+  const ips = Array.from(new Set([...(ip ? [ip] : []), ...additionalIps].filter(Boolean)));
+  for (const candidate of ips) {
+    const row = db.prepare('SELECT * FROM assets WHERE ip = ? ORDER BY created_at ASC LIMIT 1').get(candidate) as Row | undefined;
     if (row) return rowToAsset(row);
+  }
+  if (!ips.length) return null;
+  const rows = db.prepare("SELECT * FROM assets WHERE ip_configurations != '[]' ORDER BY created_at ASC").all() as Row[];
+  for (const row of rows) {
+    const asset = rowToAsset(row);
+    if (ips.some((candidate) => asset.ipConfigurations.some((config) => config.ip === candidate))) return asset;
   }
   return null;
 }
@@ -629,7 +642,8 @@ export function upsertDiscoveredAsset(
   opts: { isDemo?: boolean } = {},
 ): { asset: Asset; created: boolean } {
   const now = nowIso();
-  const existing = getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null);
+  const incomingConfigs = normalizeIpConfigurations(input.ipConfigurations);
+  const existing = getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null, incomingConfigs.map((config) => config.ip));
 
   if (!existing) {
     const type = (input.type && ASSET_TYPES.includes(input.type) ? input.type : 'unknown') as AssetType;
@@ -639,6 +653,7 @@ export function upsertDiscoveredAsset(
       externalId: input.externalId ?? null,
       hostname: input.hostname || input.ip || 'unknown-host',
       ip: input.ip ?? null,
+      ipConfigurations: incomingConfigs,
       mac: input.mac ?? null,
       type,
       manufacturer: input.manufacturer ?? null,
@@ -683,9 +698,9 @@ export function upsertDiscoveredAsset(
         status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
         cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
         cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at,
-        logged_on_user, installed_apps
+        logged_on_user, installed_apps, ip_configurations
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
@@ -694,7 +709,7 @@ export function upsertDiscoveredAsset(
       asset.cpuCores, asset.memoryGb, asset.diskGb, JSON.stringify(asset.openPorts), JSON.stringify(asset.sources),
       JSON.stringify(asset.tags), asset.notes, asset.cloudProvider, asset.cloudRegion, asset.cloudAccountId,
       asset.instanceType, asset.firstSeen, asset.lastSeen, asset.lastScanId, asset.isDemo ? 1 : 0, asset.createdAt,
-      asset.updatedAt, asset.loggedOnUser, JSON.stringify(asset.installedApps ?? []),
+      asset.updatedAt, asset.loggedOnUser, JSON.stringify(asset.installedApps ?? []), JSON.stringify(asset.ipConfigurations ?? []),
     );
     return { asset, created: true };
   }
@@ -736,16 +751,49 @@ export function upsertDiscoveredAsset(
   };
 
   const scalarKeys: (keyof Asset)[] = [
-    'hostname', 'ip', 'mac', 'manufacturer', 'model', 'serial', 'os', 'osVersion', 'firmware', 'location',
+    'hostname', 'mac', 'manufacturer', 'model', 'serial', 'os', 'osVersion', 'firmware', 'location',
     'department', 'subnet', 'vlan', 'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb',
     'cloudProvider', 'cloudRegion', 'cloudAccountId', 'instanceType', 'externalId',
   ];
   for (const key of scalarKeys) {
     const incoming = (input as any)[key];
+    if (key === 'hostname' && input.ip && incoming === input.ip && existing.hostname && existing.hostname !== existing.ip) continue;
     if (incoming !== undefined && incoming !== null && incoming !== '') {
       protectOrApply(key, incoming);
     }
   }
+  if (input.ip) {
+    if (!existing.ip) {
+      protectOrApply('ip', input.ip);
+    } else if (input.ip !== existing.ip) {
+      // Keep the first IP as the primary address when another known IP reports the same device.
+      const sameDeviceWithMultipleIps = existing.ipConfigurations.some((config) => config.ip === input.ip)
+        || incomingConfigs.some((config) => config.ip === existing.ip);
+      if (!sameDeviceWithMultipleIps) protectOrApply('ip', input.ip);
+    }
+  }
+  const configMap = new Map<string, IpConfiguration>();
+  for (const config of existing.ipConfigurations) configMap.set(config.ip, config);
+  for (const config of incomingConfigs) {
+    const previous = configMap.get(config.ip);
+    configMap.set(config.ip, previous ? {
+      ip: config.ip,
+      subnet: config.subnet ?? previous.subnet,
+      gateway: config.gateway ?? previous.gateway,
+      mac: config.mac ?? previous.mac,
+      interface: config.interface ?? previous.interface,
+    } : config);
+  }
+  if (input.ip && input.ip !== merged.ip && !configMap.has(input.ip)) {
+    configMap.set(input.ip, {
+      ip: input.ip,
+      subnet: input.subnet ?? null,
+      gateway: input.gateway ?? null,
+      mac: input.mac ?? null,
+      interface: null,
+    });
+  }
+  merged.ipConfigurations = normalizeIpConfigurations([...configMap.values()]);
   if (Object.prototype.hasOwnProperty.call(input, 'loggedOnUser')) {
     const incoming = input.loggedOnUser ?? null;
     if (!manualFields.has('loggedOnUser') || (incoming !== null && incoming !== '')) {
@@ -774,7 +822,7 @@ export function upsertDiscoveredAsset(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
-      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
+      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
@@ -782,7 +830,7 @@ export function upsertDiscoveredAsset(
     merged.externalId, merged.hostname, merged.ip, merged.mac, merged.type, merged.manufacturer, merged.model,
     merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser,
-    JSON.stringify(merged.installedApps ?? []), merged.cpuModel, merged.cpuCores,
+    JSON.stringify(merged.installedApps ?? []), JSON.stringify(merged.ipConfigurations ?? []), merged.cpuModel, merged.cpuCores,
     merged.memoryGb, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,

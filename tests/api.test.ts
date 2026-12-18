@@ -1937,6 +1937,19 @@ test('dismissed cloud offline status change keeps manual status and reports manu
     assert.equal(after.json.asset.status, 'warning');
     assert.ok(after.json.manualFields.includes('status'));
     assert.equal(after.json.pendingChanges.some((change: any) => change.field === 'status'), false);
+
+    const manualOffline = await call('PATCH', `/api/assets/${asset.id}`, { status: 'offline' });
+    assert.equal(manualOffline.status, 200);
+    assert.equal(manualOffline.json.asset.status, 'offline');
+    assert.ok(manualOffline.json.manualFields.includes('status'));
+    const keptOfflineSync = await call('POST', `/api/cloud/${account.id}/sync`, {});
+    assert.equal(keptOfflineSync.status, 200);
+    assert.ok(keptOfflineSync.json.notes.includes('1 resource no longer returned · manual status kept, not marked offline'));
+    assert.equal(keptOfflineSync.json.notes.includes('1 resource no longer returned · marked offline'), false);
+    const offlineAfter = await call('GET', `/api/assets/${asset.id}`);
+    assert.equal(offlineAfter.status, 200);
+    assert.equal(offlineAfter.json.asset.status, 'offline');
+    assert.ok(offlineAfter.json.manualFields.includes('status'));
   } finally {
     await cloudServer.stop();
     fs.rmSync(tempDir, { recursive: true, force: true });

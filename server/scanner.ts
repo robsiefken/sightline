@@ -632,9 +632,9 @@ export async function syncCloudAccount(id: string): Promise<{ discovered: number
         const asset = markMissingCloudAssetOffline(row.id, now);
         if (asset) {
           gone += 1;
-          if (asset.status !== 'offline') {
+          const manualState = getAssetManualState(row.id);
+          if (manualState.manualFields.includes('status')) {
             keptManual += 1;
-            const manualState = getAssetManualState(row.id);
             if (manualState.pendingChanges.some((change) => change.field === 'status' && change.scannedValue === 'offline')) {
               pendingOffline += 1;
             }

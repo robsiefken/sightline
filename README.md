@@ -6,6 +6,14 @@ Sightline is an agentless IT asset inventory. It finds servers, switches, printe
 
 You need Node.js 24 or newer and npm. Download and install Node.js from https://nodejs.org/en/download. The Node.js installer includes npm.
 
+On Windows, install Git from PowerShell with this command:
+
+```powershell
+winget install --id Git.Git -e --source winget
+```
+
+Open a new PowerShell window after the install.
+
 ```bash
 npm install
 npm run build
@@ -123,7 +131,13 @@ To find computers with a specific app, type the app name in the Assets search bo
 
 Sightline can update itself from the public GitHub repo `robsiefken/sightline`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.
 
-Install Git for Windows and Node.js 24 or newer first. Download Node.js from https://nodejs.org/en/download.
+Install Git and Node.js 24 or newer first. In PowerShell, install Git with:
+
+```powershell
+winget install --id Git.Git -e --source winget
+```
+
+Download Node.js from https://nodejs.org/en/download. Open a new PowerShell window after the installs.
 
 1. In a normal PowerShell window, clone the repo once:
 

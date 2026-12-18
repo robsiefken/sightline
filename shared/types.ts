@@ -33,6 +33,13 @@ export interface PortInfo {
   exposed?: boolean;
 }
 
+export interface InstalledApp {
+  name: string;
+  version: string | null;
+  publisher: string | null;
+  installDate: string | null;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
@@ -46,6 +53,7 @@ export interface Asset {
   os: string | null;
   osVersion: string | null;
   loggedOnUser: string | null;
+  installedApps: InstalledApp[];
   firmware: string | null;
   status: AssetStatus;
   criticality: Criticality;

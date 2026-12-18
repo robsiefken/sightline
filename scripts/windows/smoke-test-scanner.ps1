@@ -226,6 +226,29 @@ try {
   }
   Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and logged-on user $($asset.loggedOnUser)."
 
+  $localAppNames = @()
+  foreach ($regPath in @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+    foreach ($item in (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue)) {
+      if ([int]$item.SystemComponent -eq 1) { continue }
+      if ($item.ParentKeyName) { continue }
+      $displayName = ([string]$item.DisplayName).Trim()
+      if ($displayName) { $localAppNames += $displayName }
+    }
+  }
+  $assetApps = @($asset.installedApps)
+  if ($assetApps.Count -eq 0) {
+    throw 'The scanner returned no installed applications.'
+  }
+  $assetAppNames = @($assetApps | ForEach-Object { [string]$_.name })
+  $matchedApp = $null
+  foreach ($candidate in $localAppNames) {
+    if ($assetAppNames -contains $candidate) { $matchedApp = $candidate; break }
+  }
+  if (-not $matchedApp) {
+    throw 'Installed applications from the Windows registry did not reach the asset data.'
+  }
+  Write-Host "OK: the scanner returned $($assetApps.Count) installed applications, including $matchedApp."
+
   $csvPath = Join-Path $TempDir 'scanner-assets.csv'
   Invoke-WebRequest -Uri "$baseUrl/api/export/assets.csv" -WebSession $session -OutFile $csvPath -UseBasicParsing -TimeoutSec 20
   $csvRow = @(Import-Csv -Path $csvPath -Encoding UTF8 | Where-Object { $_.'Asset ID' -eq $asset.id }) | Select-Object -First 1
@@ -235,7 +258,10 @@ try {
   if ($csvRow.'Logged-on user' -ne $loggedOnUser) {
     throw "CSV export logged-on user is '$($csvRow.'Logged-on user')', expected '$loggedOnUser'."
   }
-  Write-Host "OK: logged-on user $loggedOnUser appears in the asset data and CSV export."
+  if (-not ([string]$csvRow.'Installed apps').Contains($matchedApp)) {
+    throw "CSV export installed apps do not include $matchedApp."
+  }
+  Write-Host "OK: logged-on user $loggedOnUser and installed apps appear in the asset data and CSV export."
 
   $cleanedUp = $false
   $leftovers = $null

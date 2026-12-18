@@ -19,6 +19,38 @@ function Send-ScannerResult {
   }
 }
 
+function Get-InstalledAppList {
+  $paths = @(
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  $seen = @{}
+  $apps = @()
+  foreach ($path in $paths) {
+    $items = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+    foreach ($item in $items) {
+      $name = ([string]$item.DisplayName).Trim()
+      if (-not $name) { continue }
+      if ([int]$item.SystemComponent -eq 1) { continue }
+      if ($item.ParentKeyName) { continue }
+      $version = ([string]$item.DisplayVersion).Trim()
+      $publisher = ([string]$item.Publisher).Trim()
+      $installDate = ([string]$item.InstallDate).Trim()
+      $key = $name.ToLower() + '|' + $version.ToLower() + '|' + $publisher.ToLower()
+      if ($seen.ContainsKey($key)) { continue }
+      $seen[$key] = $true
+      $apps += [pscustomobject]@{
+        name = $name
+        version = $(if ($version) { $version } else { $null })
+        publisher = $(if ($publisher) { $publisher } else { $null })
+        installDate = $(if ($installDate) { $installDate } else { $null })
+      }
+    }
+  }
+  return @($apps | Sort-Object -Property name)
+}
+
 function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -41,6 +73,7 @@ function Invoke-LocalScan {
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
     mac = $nic.MACAddress
     ipAddresses = @($nic.IPAddress)
+    installedApps = @(Get-InstalledAppList)
   }
 }
 

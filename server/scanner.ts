@@ -68,6 +68,9 @@ function mergeFacts(base: NetworkFact, incoming: AssetInput, source: 'snmp' | 's
   if (Object.prototype.hasOwnProperty.call(incoming, 'loggedOnUser')) {
     next.loggedOnUser = incoming.loggedOnUser ?? null;
   }
+  if (Array.isArray(incoming.installedApps)) {
+    next.installedApps = incoming.installedApps;
+  }
   const incomingHost = incoming.hostname?.trim();
   if (incomingHost && incomingHost !== base.ip) next.hostname = incomingHost;
   if (incoming.type) {

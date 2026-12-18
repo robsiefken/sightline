@@ -26,6 +26,10 @@ function scannerData() {
     os: 'Microsoft Windows 11 Pro',
     osVersion: '10.0.22631.4169',
     loggedOnUser: 'CORP\\api-scanner',
+    installedApps: [
+      { name: '7-Zip 23.01 (x64)', version: '23.01', publisher: 'Igor Pavlov', installDate: '20260115' },
+      { name: 'Microsoft Edge', version: '131.0.2903.86', publisher: 'Microsoft Corporation', installDate: null },
+    ],
     lastBoot: '2026-12-16T10:00:00Z',
     cpu: 'Intel Core i7-12700',
     cores: 12,
@@ -44,6 +48,7 @@ function directWmiData() {
     os: 'Microsoft Windows 10 Pro',
     osVersion: '10.0.19045',
     loggedOnUser: 'CORP\\direct-user',
+    installedApps: [{ name: 'Notepad++', version: '8.7.1', publisher: 'Don Ho', installDate: null }],
     lastBoot: '2026-12-15T09:00:00Z',
     cpu: 'Intel Core i5',
     cores: 4,

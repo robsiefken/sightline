@@ -1515,6 +1515,12 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     os: 'Microsoft Windows 11 Pro',
     osVersion: '10.0.22631',
     loggedOnUser: 'CORP\\alice',
+    installedApps: [
+      { name: 'Zebra Print Studio', version: '2.0', publisher: 'Zebra', installDate: null },
+      { name: 'Google Chrome', version: '131.0', publisher: 'Google LLC', installDate: '20260102' },
+      { name: 'Google Chrome', version: '131.0', publisher: 'Google LLC', installDate: '20260102' },
+      { name: '   ' },
+    ],
     lastBoot: '2026-12-16T10:00:00Z',
     cpu: 'Intel Core i7',
     cores: 8,
@@ -1525,6 +1531,10 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(fact.hostname, 'WIN-SCANNER-01');
   assert.equal(fact.manufacturer, 'Dell');
   assert.equal(fact.loggedOnUser, 'CORP\\alice');
+  assert.deepEqual(fact.installedApps, [
+    { name: 'Google Chrome', version: '131.0', publisher: 'Google LLC', installDate: '20260102' },
+    { name: 'Zebra Print Studio', version: '2.0', publisher: 'Zebra', installDate: null },
+  ]);
   assert.equal(fact.memoryGb, 16);
   assert.equal(fact.diskGb, 512);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
@@ -1540,6 +1550,7 @@ test('Windows scanner deployment handles callbacks, cleans up on failure and fal
   const scannerData = {
     hostname: 'WIN-SCANNER-02', manufacturer: 'Dell Inc.', model: 'OptiPlex 7010', serial: 'SCAN5678',
     os: 'Microsoft Windows 11 Pro', osVersion: '10.0.22631', loggedOnUser: 'CORP\\alice',
+    installedApps: [{ name: 'Microsoft 365 Apps', version: '16.0', publisher: 'Microsoft', installDate: null }],
     lastBoot: '2026-12-16T10:00:00Z', cpu: 'Intel Core i7', cores: 8,
     memoryBytes: 16 * 1024 ** 3, diskBytes: 512 * 1024 ** 3, mac: 'AA:BB:CC:DD:EE:FF',
   };
@@ -1564,6 +1575,9 @@ test('Windows scanner deployment handles callbacks, cleans up on failure and fal
   assert.equal(fact.hostname, 'WIN-SCANNER-02');
   assert.equal(fact.manufacturer, 'Dell');
   assert.equal(fact.loggedOnUser, 'CORP\\alice');
+  assert.deepEqual(fact.installedApps, [
+    { name: 'Microsoft 365 Apps', version: '16.0', publisher: 'Microsoft', installDate: null },
+  ]);
   assert.equal(fact.memoryGb, 16);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
 
@@ -1758,6 +1772,10 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.equal(asset.os, 'Windows 11 Pro');
     assert.equal(asset.osVersion, '10.0.22631.4169');
     assert.equal(asset.loggedOnUser, 'CORP\\api-scanner');
+    assert.deepEqual(asset.installedApps, [
+      { name: '7-Zip 23.01 (x64)', version: '23.01', publisher: 'Igor Pavlov', installDate: '20260115' },
+      { name: 'Microsoft Edge', version: '131.0.2903.86', publisher: 'Microsoft Corporation', installDate: null },
+    ]);
     assert.equal(asset.cpuModel, 'Intel Core i7-12700');
     assert.equal(asset.cpuCores, 12);
     assert.equal(asset.memoryGb, 32);
@@ -1766,6 +1784,16 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.ok(asset.tags.includes('local-scanner'));
     assert.ok(asset.tags.includes('wmi-verified'));
     assert.ok(asset.sources.includes('wmi'));
+
+    const csvExport = await call('GET', '/api/export/assets.csv');
+    assert.equal(csvExport.status, 200);
+    const csvRows = parseCsv(csvExport.text.replace(/^\uFEFF/, ''));
+    const installedAppsColumn = csvRows[0].indexOf('Installed apps');
+    assert.ok(installedAppsColumn >= 0);
+    const csvAssetRow = csvRows.find((row) => row[0] === asset.id);
+    assert.ok(csvAssetRow);
+    assert.match(csvAssetRow[installedAppsColumn], /7-Zip 23\.01 \(x64\) 23\.01/);
+    assert.match(csvAssetRow[installedAppsColumn], /Microsoft Edge 131\.0\.2903\.86/);
 
     const successEvents = readEvents();
     const bootstrap = successEvents.find((event) => event.type === 'bootstrap');

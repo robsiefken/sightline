@@ -66,7 +66,7 @@ When a live scan includes Windows hosts and the WMI protocol, Sightline deploys 
 
 1. Sightline starts the bootstrap script on the target over DCOM/WMI. The WMI profile needs local administrator rights on the target.
 2. The bootstrap script downloads the scanner and service host source from Sightline. It compiles the service host and creates a temporary Windows service named `SightlineScanner_<token>` with a manual start type.
-3. The service runs the scanner as `LocalSystem`. The scanner reads Windows facts locally with CIM and sends the JSON result to Sightline over HTTP. It needs network access from the target to the Sightline port (default TCP 3000).
+3. The service runs the scanner as `LocalSystem`. The scanner reads Windows facts locally with CIM and reads installed applications from the Windows uninstall registry. It sends the JSON result to Sightline over HTTP. It needs network access from the target to the Sightline port (default TCP 3000).
 4. The scanner deletes the temporary service and schedules removal of the scanner files and service host executable. The server also runs a cleanup command if the scanner fails or times out.
 5. Sightline maps the result into the asset inventory. If the temporary scanner cannot run, the scan falls back to direct WMI queries for that host and logs a warning.
 
@@ -104,7 +104,7 @@ To check the temporary Windows scanner service, open PowerShell as Administrator
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-scanner.ps1
 ```
 
-The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` or `-WmiUsername '.\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, creates a local WMI profile, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then checks that the logged-on user appears in the asset data and the CSV export. Finally, it waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
+The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` or `-WmiUsername '.\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, creates a local WMI profile, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then checks that the logged-on user and installed applications appear in the asset data and the CSV export. Finally, it waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
 
 ## Automatic updates on Windows
 

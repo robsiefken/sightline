@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -75,10 +75,45 @@ export function wmiDependency(): WmiRuntime {
   };
 }
 
+function installedAppsPowerShell(): string {
+  return `function Get-InstalledAppList {
+  $paths = @(
+    'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',
+    'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',
+    'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'
+  )
+  $seen = @{}
+  $apps = @()
+  foreach ($path in $paths) {
+    $items = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+    foreach ($item in $items) {
+      $name = ([string]$item.DisplayName).Trim()
+      if (-not $name) { continue }
+      if ([int]$item.SystemComponent -eq 1) { continue }
+      if ($item.ParentKeyName) { continue }
+      $version = ([string]$item.DisplayVersion).Trim()
+      $publisher = ([string]$item.Publisher).Trim()
+      $installDate = ([string]$item.InstallDate).Trim()
+      $key = $name.ToLower() + '|' + $version.ToLower() + '|' + $publisher.ToLower()
+      if ($seen.ContainsKey($key)) { continue }
+      $seen[$key] = $true
+      $apps += [pscustomobject]@{
+        name = $name
+        version = $(if ($version) { $version } else { $null })
+        publisher = $(if ($publisher) { $publisher } else { $null })
+        installDate = $(if ($installDate) { $installDate } else { $null })
+      }
+    }
+  }
+  return @($apps | Sort-Object -Property name)
+}`;
+}
+
 function remoteQueryScript(): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
+${installedAppsPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
@@ -99,7 +134,8 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   memoryBytes = $cs.TotalPhysicalMemory
   diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum)
   mac = $nic.MACAddress
-} | ConvertTo-Json -Compress -Depth 3
+  installedApps = @(Get-InstalledAppList)
+} | ConvertTo-Json -Compress -Depth 5
 `.trim();
 }
 
@@ -119,12 +155,19 @@ try {
   $cpu = Get-CimInstance -CimSession $s -ClassName Win32_Processor | Select-Object -First 1
   $disk = Get-CimInstance -CimSession $s -ClassName Win32_LogicalDisk -Filter "DriveType=3"
   $nic = Get-CimInstance -CimSession $s -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
+  $installedApps = @()
+  try {
+    $installedApps = @(Get-CimInstance -CimSession $s -ClassName Win32_Product -ErrorAction SilentlyContinue | ForEach-Object {
+      [pscustomobject]@{ name = $_.Name; version = $_.Version; publisher = $_.Vendor; installDate = $null }
+    })
+  } catch { }
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
     cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
-  } | ConvertTo-Json -Compress -Depth 3
+    installedApps = $installedApps
+  } | ConvertTo-Json -Compress -Depth 5
 } finally {
   if ($s) { Remove-CimSession $s -ErrorAction SilentlyContinue }
 }
@@ -203,6 +246,42 @@ async function runWmiQuery(host: string, cfg: WmiConfig): Promise<Record<string,
   }
 }
 
+function cleanAppText(value: unknown, max: number): string | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim().slice(0, max);
+  return text || null;
+}
+
+export function normalizeInstalledApps(value: unknown): InstalledApp[] {
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (value && typeof value === 'object') items = [value];
+  const map = new Map<string, InstalledApp>();
+  for (const raw of items) {
+    let name = '';
+    let version: string | null = null;
+    let publisher: string | null = null;
+    let installDate: string | null = null;
+    if (typeof raw === 'string') {
+      name = raw.trim();
+    } else if (raw && typeof raw === 'object') {
+      const item = raw as Record<string, unknown>;
+      name = String(item.name ?? item.displayName ?? '').trim();
+      version = cleanAppText(item.version ?? item.displayVersion, 120);
+      publisher = cleanAppText(item.publisher, 200);
+      installDate = cleanAppText(item.installDate, 32);
+    }
+    if (!name) continue;
+    const displayName = name.slice(0, 240);
+    const key = `${displayName.toLowerCase()}|${(version ?? '').toLowerCase()}|${(publisher ?? '').toLowerCase()}`;
+    if (map.has(key)) continue;
+    map.set(key, { name: displayName, version, publisher, installDate });
+    if (map.size >= 500) break;
+  }
+  return [...map.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || (a.version ?? '').localeCompare(b.version ?? ''));
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
@@ -222,6 +301,7 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
     os: osCaption,
     osVersion: data.osVersion ? String(data.osVersion) : null,
     loggedOnUser: data.loggedOnUser ? String(data.loggedOnUser).trim() || null : null,
+    installedApps: normalizeInstalledApps(data.installedApps),
     cpuModel: data.cpu ? String(data.cpu).replace(/\s+/g, ' ').trim() : null,
     cpuCores: Number.isFinite(cores) && cores > 0 ? cores : null,
     memoryGb: Number.isFinite(memoryBytes) && memoryBytes > 0 ? Math.round(memoryBytes / 1024 ** 3) : null,

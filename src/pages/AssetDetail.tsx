@@ -201,6 +201,8 @@ export function AssetDetail() {
 
   const { asset, findings, activity, lastScan, pendingChanges } = data;
   const iconColor = TYPE_COLORS[asset.type];
+  const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
+  const installedApps = asset.installedApps ?? [];
   const openFindings = findings.filter((f) => f.status === 'open');
   const resolvedFindings = findings.filter((f) => f.status === 'resolved');
 
@@ -411,6 +413,33 @@ export function AssetDetail() {
               {computeFacts.map((f) => <Fact key={f.label} label={f.label} value={f.value} />)}
             </div>
           </section>
+
+          {(isWindowsAsset || installedApps.length > 0) && (
+            <section className="card">
+              <div className="card__head">
+                <div>
+                  <h2 className="card__title">Installed applications</h2>
+                  <p className="card__sub">Software found in the Windows uninstall registry</p>
+                </div>
+                <span className="card__stamp">{pluralize(installedApps.length, 'application')}</span>
+              </div>
+              {installedApps.length === 0 ? (
+                <div className="empty-inline">No installed applications were reported. Run a live Windows scan with a WMI profile to collect them.</div>
+              ) : (
+                <div className="app-list">
+                  {installedApps.map((app) => (
+                    <div className="app-row" key={`${app.name}-${app.version ?? ''}-${app.publisher ?? ''}`}>
+                      <div className="app-row__name">
+                        <strong>{app.name}</strong>
+                        {app.publisher && <small>{app.publisher}</small>}
+                      </div>
+                      {app.version && <span className="app-row__version mono">{app.version}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="card">
             <div className="card__head">

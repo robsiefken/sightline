@@ -109,6 +109,50 @@ function installedAppsPowerShell(): string {
 }`;
 }
 
+function remoteInstalledAppsPowerShell(): string {
+  return `function Get-RemoteInstalledAppList {
+  param($Session)
+  $hive = [uint32]2147483650
+  $paths = @(
+    'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
+  )
+  $seen = @{}
+  $apps = @()
+  foreach ($path in $paths) {
+    $keys = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName EnumKey -Arguments @{ hDefKey = $hive; sSubKeyName = $path } -ErrorAction SilentlyContinue
+    if ($null -eq $keys -or $keys.ReturnValue -ne 0 -or -not $keys.sNames) { continue }
+    foreach ($key in @($keys.sNames)) {
+      $subKey = $path + '\\' + [string]$key
+      $nameRes = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetStringValue -Arguments @{ hDefKey = $hive; sSubKeyName = $subKey; sValueName = 'DisplayName' } -ErrorAction SilentlyContinue
+      if ($null -eq $nameRes -or $nameRes.ReturnValue -ne 0) { continue }
+      $name = ([string]$nameRes.sValue).Trim()
+      if (-not $name) { continue }
+      $sysRes = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetDWORDValue -Arguments @{ hDefKey = $hive; sSubKeyName = $subKey; sValueName = 'SystemComponent' } -ErrorAction SilentlyContinue
+      if ($null -ne $sysRes -and $sysRes.ReturnValue -eq 0 -and [int]$sysRes.uValue -eq 1) { continue }
+      $parentRes = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetStringValue -Arguments @{ hDefKey = $hive; sSubKeyName = $subKey; sValueName = 'ParentKeyName' } -ErrorAction SilentlyContinue
+      if ($null -ne $parentRes -and $parentRes.ReturnValue -eq 0 -and ([string]$parentRes.sValue).Trim()) { continue }
+      $versionRes = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetStringValue -Arguments @{ hDefKey = $hive; sSubKeyName = $subKey; sValueName = 'DisplayVersion' } -ErrorAction SilentlyContinue
+      $pubRes = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetStringValue -Arguments @{ hDefKey = $hive; sSubKeyName = $subKey; sValueName = 'Publisher' } -ErrorAction SilentlyContinue
+      $dateRes = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetStringValue -Arguments @{ hDefKey = $hive; sSubKeyName = $subKey; sValueName = 'InstallDate' } -ErrorAction SilentlyContinue
+      $version = if ($null -ne $versionRes -and $versionRes.ReturnValue -eq 0) { ([string]$versionRes.sValue).Trim() } else { '' }
+      $publisher = if ($null -ne $pubRes -and $pubRes.ReturnValue -eq 0) { ([string]$pubRes.sValue).Trim() } else { '' }
+      $installDate = if ($null -ne $dateRes -and $dateRes.ReturnValue -eq 0) { ([string]$dateRes.sValue).Trim() } else { '' }
+      $dedupeKey = $name.ToLower() + '|' + $version.ToLower() + '|' + $publisher.ToLower()
+      if ($seen.ContainsKey($dedupeKey)) { continue }
+      $seen[$dedupeKey] = $true
+      $apps += [pscustomobject]@{
+        name = $name
+        version = $(if ($version) { $version } else { $null })
+        publisher = $(if ($publisher) { $publisher } else { $null })
+        installDate = $(if ($installDate) { $installDate } else { $null })
+      }
+    }
+  }
+  return @($apps | Sort-Object -Property name)
+}`;
+}
+
 function ipConfigurationsPowerShell(): string {
   return `function Get-IpConfigurations {
   param($Session)
@@ -175,11 +219,12 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
 `.trim();
 }
 
-function localWindowsScript(host: string): string {
+export function localWindowsScript(host: string): string {
   const safeHost = host.replace(/[^a-zA-Z0-9.:-]/g, '');
   return `
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+${remoteInstalledAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
@@ -194,9 +239,7 @@ try {
   $nic = Get-CimInstance -CimSession $s -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
   $installedApps = @()
   try {
-    $installedApps = @(Get-CimInstance -CimSession $s -ClassName Win32_Product -ErrorAction SilentlyContinue | ForEach-Object {
-      [pscustomobject]@{ name = $_.Name; version = $_.Version; publisher = $_.Vendor; installDate = $null }
-    })
+    $installedApps = @(Get-RemoteInstalledAppList -Session $s)
   } catch { }
   $ipConfigurations = @(Get-IpConfigurations -Session $s)
   [pscustomobject]@{

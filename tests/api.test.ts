@@ -14,6 +14,7 @@ import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
+import { localWindowsScript } from '../server/collectors/wmi';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -1583,6 +1584,15 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
     { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
   ]);
+
+  const directScript = localWindowsScript('10.0.0.42');
+  assert.equal(directScript.includes('Win32_Product'), false);
+  assert.match(directScript, /Get-RemoteInstalledAppList -Session \$s/);
+  assert.match(directScript, /Namespace 'root\/default' -ClassName StdRegProv/);
+  assert.match(directScript, /MethodName EnumKey/);
+  assert.match(directScript, /MethodName GetStringValue/);
+  assert.match(directScript, /Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall/);
+  assert.match(directScript, /Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall/);
 
   const missingPayload = await request('GET', '/api/windows-scanner/not-a-token/scanner.ps1', undefined, '');
   assert.equal(missingPayload.status, 404);

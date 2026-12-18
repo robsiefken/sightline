@@ -47,6 +47,10 @@ function scannerData() {
       { name: 'Data', path: 'D:\\Data', description: 'Team files', type: 0 },
       { name: 'HP-LaserJet', path: null, description: 'Printer queue', type: 1 },
     ],
+    printers: [
+      { name: 'Front Desk', kind: 'local', port: 'USB001', driver: 'HP LaserJet Pro', shared: true, shareName: 'FrontDesk', default: true, status: 3 },
+      { name: 'Office MFP', kind: 'network', port: '\\\\print01\\Office', driver: 'Ricoh IM C300', shared: false, shareName: null, default: false, status: 3 },
+    ],
     ipConfigurations: [
       { ip: '192.168.50.10', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
       { ip: '10.20.0.10', subnet: '255.255.255.0', gateway: null, mac: 'AA:BB:CC:DD:EE:01', interface: 'Wi-Fi' },
@@ -75,6 +79,9 @@ function directWmiData() {
       { slot: 'Slot 2', capacityGb: null, inUse: false },
     ],
     shares: [{ name: 'IPC$', path: null, description: 'Remote IPC', type: 3 }],
+    printers: [
+      { name: 'Reception', kind: 'local', port: 'USB002', driver: 'Canon Generic', shared: false, shareName: null, default: true, status: 7 },
+    ],
     ipConfigurations: [
       { ip: '192.168.50.20', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: '11:22:33:44:55:66', interface: 'Ethernet' },
       { ip: '172.16.5.20', subnet: '255.255.0.0', gateway: null, mac: '11:22:33:44:55:67', interface: 'VPN adapter' },

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, InstalledApp, IpConfiguration, MemoryModule, WindowsShare, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, InstalledPrinter, IpConfiguration, MemoryModule, WindowsShare, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -265,6 +265,62 @@ function windowsSharesPowerShell(): string {
 }`;
 }
 
+function installedPrintersPowerShell(): string {
+  return `function Get-InstalledPrinters {
+  param($Session)
+  $items = @()
+  if ($Session) {
+    $items = @(Get-CimInstance -CimSession $Session -ClassName Win32_Printer -ErrorAction SilentlyContinue)
+  } else {
+    $items = @(Get-CimInstance -ClassName Win32_Printer -ErrorAction SilentlyContinue)
+  }
+  $printers = @()
+  foreach ($item in $items) {
+    $name = ([string]$item.Name).Trim()
+    if (-not $name) { continue }
+    $port = ([string]$item.PortName).Trim()
+    $driver = ([string]$item.DriverName).Trim()
+    $shareName = ([string]$item.ShareName).Trim()
+    $isNetwork = $false
+    try {
+      if ($item.Network -eq $true) { $isNetwork = $true }
+      elseif ($item.Local -eq $false) { $isNetwork = $true }
+    } catch { }
+    if (-not $isNetwork) {
+      if ($port.StartsWith('\\') -or $port -match '^(IP_|WSD-|TCPPORT|Standard TCP/IP)') { $isNetwork = $true }
+    }
+    $isShared = $false
+    try { if ($item.Shared -eq $true) { $isShared = $true } } catch { }
+    $isDefault = $false
+    try { if ($item.Default -eq $true) { $isDefault = $true } } catch { }
+    $status = $null
+    try {
+      switch ([int]$item.PrinterStatus) {
+        1 { $status = 'Other' }
+        2 { $status = 'Unknown' }
+        3 { $status = 'Idle' }
+        4 { $status = 'Printing' }
+        5 { $status = 'Warmup' }
+        6 { $status = 'Stopped' }
+        7 { $status = 'Offline' }
+      }
+    } catch { }
+    if ($item.WorkOffline -eq $true) { $status = 'Offline' }
+    $printers += [pscustomobject]@{
+      name = $name
+      kind = $(if ($isNetwork) { 'network' } else { 'local' })
+      port = $(if ($port) { $port } else { $null })
+      driver = $(if ($driver) { $driver } else { $null })
+      shared = $isShared
+      shareName = $(if ($shareName) { $shareName } else { $null })
+      default = $isDefault
+      status = $status
+    }
+  }
+  return @($printers)
+}`;
+}
+
 function remoteQueryScript(): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -273,6 +329,7 @@ ${installedAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
 ${memoryModulesPowerShell()}
 ${windowsSharesPowerShell()}
+${installedPrintersPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
@@ -296,6 +353,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   ipConfigurations = @(Get-IpConfigurations)
   memoryModules = @(Get-MemoryModules)
   shares = @(Get-WindowsShares)
+  printers = @(Get-InstalledPrinters)
   installedApps = @(Get-InstalledAppList)
 } | ConvertTo-Json -Compress -Depth 5
 `.trim();
@@ -338,6 +396,7 @@ ${remoteInstalledAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
 ${memoryModulesPowerShell()}
 ${windowsSharesPowerShell()}
+${installedPrintersPowerShell()}
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
 $s = $null
@@ -356,6 +415,7 @@ try {
   $ipConfigurations = @(Get-IpConfigurations -Session $s)
   $memoryModules = @(Get-MemoryModules -Session $s)
   $shares = @(Get-WindowsShares -Session $s)
+  $printers = @(Get-InstalledPrinters -Session $s)
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
@@ -364,6 +424,7 @@ try {
     ipConfigurations = $ipConfigurations
     memoryModules = $memoryModules
     shares = $shares
+    printers = $printers
     installedApps = $installedApps
   } | ConvertTo-Json -Compress -Depth 5
 } finally {
@@ -623,6 +684,66 @@ export function normalizeWindowsShares(value: unknown): WindowsShare[] {
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 }
 
+function printerBoolean(value: unknown): boolean {
+  return value === true || value === 1 || /^true$/i.test(String(value ?? '').trim());
+}
+
+function printerStatusLabel(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const numeric = typeof value === 'number' ? value : (/^\d+$/.test(String(value).trim()) ? Number(String(value).trim()) : null);
+  if (numeric !== null && Number.isFinite(numeric)) {
+    const labels: Record<number, string> = { 1: 'Other', 2: 'Unknown', 3: 'Idle', 4: 'Printing', 5: 'Warmup', 6: 'Stopped', 7: 'Offline' };
+    return labels[numeric] ?? `Status ${numeric}`;
+  }
+  return cleanAppText(value, 60);
+}
+
+export function normalizeInstalledPrinters(value: unknown): InstalledPrinter[] {
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      return [];
+    }
+  } else if (value && typeof value === 'object') items = [value];
+  const map = new Map<string, InstalledPrinter>();
+  for (const raw of items) {
+    let name: string | null = null;
+    let kind: 'local' | 'network' = 'local';
+    let port: string | null = null;
+    let driver: string | null = null;
+    let shared = false;
+    let shareName: string | null = null;
+    let isDefault = false;
+    let status: string | null = null;
+    if (typeof raw === 'string') {
+      name = cleanAppText(raw, 200);
+    } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const item = raw as Record<string, unknown>;
+      name = cleanAppText(item.name ?? item.printerName, 200);
+      const rawKind = item.kind ?? item.printerType ?? item.type;
+      if (typeof rawKind === 'string' && /network|remote/i.test(rawKind)) kind = 'network';
+      else if (typeof rawKind === 'string' && /local/i.test(rawKind)) kind = 'local';
+      else if (item.network === true || item.local === false) kind = 'network';
+      port = cleanAppText(item.port ?? item.portName, 200);
+      driver = cleanAppText(item.driver ?? item.driverName, 200);
+      shared = printerBoolean(item.shared);
+      shareName = cleanAppText(item.shareName, 160);
+      isDefault = printerBoolean(item.default ?? item.isDefault ?? item.defaultPrinter);
+      status = printerStatusLabel(item.status ?? item.printerStatus ?? item.state);
+    }
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (map.has(key)) continue;
+    map.set(key, { name, kind, port, driver, shared, shareName, default: isDefault, status });
+    if (map.size >= 200) break;
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
@@ -656,6 +777,7 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
     memoryGb: Number.isFinite(memoryBytes) && memoryBytes > 0 ? Math.round(memoryBytes / 1024 ** 3) : null,
     memoryModules: normalizeMemoryModules(data.memoryModules),
     shares: normalizeWindowsShares(data.shares ?? data.windowsShares),
+    printers: normalizeInstalledPrinters(data.printers),
     diskGb: Number.isFinite(diskBytes) && diskBytes > 0 ? Math.round(diskBytes / 1024 ** 3) : null,
     uptimeHours,
     mac: data.mac ? String(data.mac) : null,

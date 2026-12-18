@@ -258,7 +258,19 @@ try {
       throw 'A Windows share has no name.'
     }
   }
-  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion), $($assetModules.Count) memory slots ($($usedAssetModules.Count) in use) and $($assetShares.Count) shares."
+  if ($null -eq $asset.printers) {
+    throw 'The scanner result has no printers list.'
+  }
+  $assetPrinters = @($asset.printers)
+  foreach ($printer in $assetPrinters) {
+    if (-not $printer.name) {
+      throw 'A printer has no name.'
+    }
+    if ($printer.kind -ne 'local' -and $printer.kind -ne 'network') {
+      throw "Printer $($printer.name) has an invalid kind."
+    }
+  }
+  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion), $($assetModules.Count) memory slots ($($usedAssetModules.Count) in use), $($assetShares.Count) shares and $($assetPrinters.Count) printers."
 
   $localIpAddresses = @()
   foreach ($adapter in @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=true' -ErrorAction SilentlyContinue)) {

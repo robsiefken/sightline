@@ -61,6 +61,17 @@ export interface WindowsShare {
   type: string | null;
 }
 
+export interface InstalledPrinter {
+  name: string;
+  kind: 'local' | 'network';
+  port: string | null;
+  driver: string | null;
+  shared: boolean;
+  shareName: string | null;
+  default: boolean;
+  status: string | null;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
@@ -91,6 +102,7 @@ export interface Asset {
   memoryGb: number | null;
   memoryModules: MemoryModule[];
   shares: WindowsShare[];
+  printers: InstalledPrinter[];
   diskGb: number | null;
   openPorts: PortInfo[];
   sources: DiscoverySource[];

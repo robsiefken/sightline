@@ -1562,6 +1562,8 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(script, /Remove-Item/);
   assert.match(script, /Win32_Share/);
   assert.match(script, /Get-WindowsShares/);
+  assert.match(script, /Win32_Printer/);
+  assert.match(script, /Get-InstalledPrinters/);
   const bootstrap = renderWindowsScannerBootstrap(config);
   assert.match(bootstrap, /\$ServiceName = 'SightlineScanner_0123456789ab'/);
   assert.match(bootstrap, /New-Service -Name \$ServiceName/);
@@ -1601,6 +1603,12 @@ test('Windows scanner payloads render deployment settings and map local scanner 
       { name: 'Printer', path: '', description: '', type: 1 },
       { name: '', path: 'C:\\' },
     ],
+    printers: [
+      { name: 'Front Desk', kind: 'local', port: 'USB001', driver: 'HP LaserJet', shared: true, shareName: 'FrontDesk', default: true, status: 3 },
+      { name: 'front desk', kind: 'network', port: 'X:\\Duplicate', shared: false, default: false, status: 7 },
+      { name: 'Office MFP', network: true, local: false, port: '\\\\print01\\Office', driver: 'Ricoh IM C300', shared: false, status: 7 },
+      { name: '', port: 'USB002' },
+    ],
     ipConfigurations: [
       { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
       { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
@@ -1624,6 +1632,10 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     { name: 'Printer', path: null, description: null, type: 'Print queue' },
     { name: 'Projects', path: 'D:\\Projects', description: 'Team projects', type: 'Disk drive' },
   ]);
+  assert.deepEqual(fact.printers, [
+    { name: 'Front Desk', kind: 'local', port: 'USB001', driver: 'HP LaserJet', shared: true, shareName: 'FrontDesk', default: true, status: 'Idle' },
+    { name: 'Office MFP', kind: 'network', port: '\\\\print01\\Office', driver: 'Ricoh IM C300', shared: false, shareName: null, default: false, status: 'Offline' },
+  ]);
   assert.equal(fact.diskGb, 512);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
   assert.deepEqual(fact.sources, ['wmi']);
@@ -1640,6 +1652,8 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(directScript, /Get-MemoryModules -Session \$s/);
   assert.match(directScript, /Win32_Share/);
   assert.match(directScript, /Get-WindowsShares -Session \$s/);
+  assert.match(directScript, /Win32_Printer/);
+  assert.match(directScript, /Get-InstalledPrinters -Session \$s/);
   assert.match(directScript, /Namespace 'root\/default' -ClassName StdRegProv/);
   assert.match(directScript, /MethodName EnumKey/);
   assert.match(directScript, /MethodName GetStringValue/);
@@ -1966,6 +1980,10 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
       { name: 'ADMIN$', path: 'C:\\Windows', description: 'Remote Admin', type: 'Disk drive' },
       { name: 'Data', path: 'D:\\Data', description: 'Team files', type: 'Disk drive' },
       { name: 'HP-LaserJet', path: null, description: 'Printer queue', type: 'Print queue' },
+    ]);
+    assert.deepEqual(asset.printers, [
+      { name: 'Front Desk', kind: 'local', port: 'USB001', driver: 'HP LaserJet Pro', shared: true, shareName: 'FrontDesk', default: true, status: 'Idle' },
+      { name: 'Office MFP', kind: 'network', port: '\\\\print01\\Office', driver: 'Ricoh IM C300', shared: false, shareName: null, default: false, status: 'Idle' },
     ]);
     assert.equal(asset.diskGb, 512);
     assert.equal(asset.mac, 'AA:BB:CC:DD:EE:FF');

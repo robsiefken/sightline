@@ -776,6 +776,12 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .share-row__name { font-weight: 600; overflow-wrap: anywhere; }
 .share-row__path, .share-row__desc { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 760px) { .share-row:not(.share-row--head) { grid-template-columns: 1fr 1fr; } .share-row--head { display: none; } }
+.printer-list { display: flex; flex-direction: column; gap: 6px; }
+.printer-row { display: grid; grid-template-columns: minmax(150px, 1.4fr) auto minmax(100px, 0.9fr) minmax(120px, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 11.5px; min-width: 0; }
+.printer-row--head { border: 0; background: transparent; padding: 0 10px; font-family: var(--font-mono); font-size: 8.8px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+.printer-row__name { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
+.printer-row__port, .printer-row__driver { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 760px) { .printer-row:not(.printer-row--head) { grid-template-columns: 1fr 1fr; } .printer-row--head { display: none; } }
 .memory-edit-list { display: flex; flex-direction: column; gap: 6px; }
 .memory-edit-row { display: grid; grid-template-columns: minmax(120px, 1fr) 130px auto auto; gap: 6px; align-items: center; }
 .memory-edit-row .input { min-width: 0; padding: 7px 8px; font-size: 12px; }

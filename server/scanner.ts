@@ -27,7 +27,7 @@ import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
+import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
@@ -79,6 +79,9 @@ function mergeFacts(base: NetworkFact, incoming: AssetInput, source: 'snmp' | 's
   }
   if (Array.isArray(incoming.shares)) {
     next.shares = normalizeWindowsShares(incoming.shares);
+  }
+  if (Array.isArray(incoming.printers)) {
+    next.printers = normalizeInstalledPrinters(incoming.printers);
   }
   const incomingHost = incoming.hostname?.trim();
   if (incomingHost && incomingHost !== base.ip) next.hostname = incomingHost;

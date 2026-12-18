@@ -136,6 +136,54 @@ function Get-WindowsShares {
   return @($shares)
 }
 
+function Get-InstalledPrinters {
+  $items = @(Get-CimInstance -ClassName Win32_Printer -ErrorAction SilentlyContinue)
+  $printers = @()
+  foreach ($item in $items) {
+    $name = ([string]$item.Name).Trim()
+    if (-not $name) { continue }
+    $port = ([string]$item.PortName).Trim()
+    $driver = ([string]$item.DriverName).Trim()
+    $shareName = ([string]$item.ShareName).Trim()
+    $isNetwork = $false
+    try {
+      if ($item.Network -eq $true) { $isNetwork = $true }
+      elseif ($item.Local -eq $false) { $isNetwork = $true }
+    } catch { }
+    if (-not $isNetwork) {
+      if ($port.StartsWith('\') -or $port -match '^(IP_|WSD-|TCPPORT|Standard TCP/IP)') { $isNetwork = $true }
+    }
+    $isShared = $false
+    try { if ($item.Shared -eq $true) { $isShared = $true } } catch { }
+    $isDefault = $false
+    try { if ($item.Default -eq $true) { $isDefault = $true } } catch { }
+    $status = $null
+    try {
+      switch ([int]$item.PrinterStatus) {
+        1 { $status = 'Other' }
+        2 { $status = 'Unknown' }
+        3 { $status = 'Idle' }
+        4 { $status = 'Printing' }
+        5 { $status = 'Warmup' }
+        6 { $status = 'Stopped' }
+        7 { $status = 'Offline' }
+      }
+    } catch { }
+    if ($item.WorkOffline -eq $true) { $status = 'Offline' }
+    $printers += [pscustomobject]@{
+      name = $name
+      kind = $(if ($isNetwork) { 'network' } else { 'local' })
+      port = $(if ($port) { $port } else { $null })
+      driver = $(if ($driver) { $driver } else { $null })
+      shared = $isShared
+      shareName = $(if ($shareName) { $shareName } else { $null })
+      default = $isDefault
+      status = $status
+    }
+  }
+  return @($printers)
+}
+
 function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -146,6 +194,7 @@ function Invoke-LocalScan {
   $ipConfigurations = @(Get-IpConfigurations)
   $memoryModules = @(Get-MemoryModules)
   $shares = @(Get-WindowsShares)
+  $printers = @(Get-InstalledPrinters)
   return [pscustomobject]@{
     hostname = $cs.Name
     manufacturer = $cs.Manufacturer
@@ -164,6 +213,7 @@ function Invoke-LocalScan {
     ipConfigurations = $ipConfigurations
     memoryModules = $memoryModules
     shares = $shares
+    printers = $printers
     installedApps = @(Get-InstalledAppList)
   }
 }

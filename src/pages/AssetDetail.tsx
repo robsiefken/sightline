@@ -244,6 +244,9 @@ export function AssetDetail() {
   const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
   const installedApps = asset.installedApps ?? [];
   const shares = asset.shares ?? [];
+  const printers = asset.printers ?? [];
+  const localPrinters = printers.filter((printer) => printer.kind === 'local').length;
+  const networkPrinters = printers.filter((printer) => printer.kind === 'network').length;
   const memoryModules = asset.memoryModules ?? [];
   const usedMemoryModules = memoryModules.filter((module) => module.inUse).length;
   const additionalIpConfigurations = (asset.ipConfigurations ?? []).filter((config) => config.ip !== asset.ip);
@@ -500,6 +503,44 @@ export function AssetDetail() {
                         {app.publisher && <small>{app.publisher}</small>}
                       </div>
                       {app.version && <span className="app-row__version mono">{app.version}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {(isWindowsAsset || printers.length > 0) && (
+            <section className="card">
+              <div className="card__head">
+                <div>
+                  <h2 className="card__title">Installed printers</h2>
+                  <p className="card__sub">Local and network printers installed on this computer</p>
+                </div>
+                <span className="card__stamp">{pluralize(printers.length, 'printer')} · {localPrinters} local · {networkPrinters} network</span>
+              </div>
+              {printers.length === 0 ? (
+                <div className="empty-inline">No printers were reported. Run a live Windows scan with a WMI profile to collect printers.</div>
+              ) : (
+                <div className="printer-list">
+                  <div className="printer-row printer-row--head">
+                    <span>Printer</span>
+                    <span>Type</span>
+                    <span>Port</span>
+                    <span>Driver</span>
+                    <span>Status</span>
+                  </div>
+                  {printers.map((printer) => (
+                    <div className="printer-row" key={printer.name}>
+                      <span className="printer-row__name">
+                        <span className="mono">{printer.name}</span>
+                        {printer.default && <span className="pill pill--amber">Default</span>}
+                        {printer.shared && <span className="pill pill--neutral">{printer.shareName ? `Shared: ${printer.shareName}` : 'Shared'}</span>}
+                      </span>
+                      <span><span className={`pill ${printer.kind === 'network' ? 'pill--info' : 'pill--neutral'}`}>{printer.kind === 'network' ? 'Network' : 'Local'}</span></span>
+                      <span className="printer-row__port mono">{printer.port ?? '—'}</span>
+                      <span className="printer-row__driver">{printer.driver ?? '—'}</span>
+                      <span>{printer.status ? <span className={`pill ${/offline|stopped/i.test(printer.status) ? 'pill--danger' : 'pill--neutral'}`}>{printer.status}</span> : '—'}</span>
                     </div>
                   ))}
                 </div>

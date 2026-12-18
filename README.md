@@ -46,6 +46,8 @@ Sightline uses local user accounts. Usernames are email addresses. Passwords are
 
 Safeguards: you cannot delete or disable your own account or change your own role. Sightline always keeps at least one active user who can manage users and roles. Built-in roles can be edited, but they cannot be deleted. A role cannot be deleted while users still use it.
 
+Administrators can use **Edit device** on an asset to change its system profile, network settings and network services. Technicians can change only business criticality, status, owner, location, department, tags and notes. Manual edits stay in place when later scans find different values.
+
 ## Run on Windows
 
 Download and install Node.js 24 or newer from https://nodejs.org/en/download. The Node.js installer includes npm. Open a new PowerShell or cmd window, then run these commands in the Sightline folder:

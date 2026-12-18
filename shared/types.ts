@@ -92,11 +92,11 @@ export type AssetInput = Partial<Omit<Asset, 'id' | 'firstSeen' | 'lastSeen' | '
 export type AssetDetailsPatch = Partial<Pick<Asset,
   | 'externalId' | 'hostname' | 'ip' | 'mac' | 'type' | 'manufacturer' | 'model' | 'serial' | 'os' | 'osVersion'
   | 'loggedOnUser' | 'firmware' | 'status' | 'criticality' | 'location' | 'department' | 'owner' | 'subnet' | 'vlan'
-  | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'diskGb' | 'tags' | 'notes'
+  | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'diskGb' | 'openPorts' | 'tags' | 'notes'
   | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType'
 >>;
 
-export type AssetFieldValue = string | number | string[] | null;
+export type AssetFieldValue = string | number | string[] | PortInfo[] | null;
 
 export interface AssetPendingChange {
   field: string;

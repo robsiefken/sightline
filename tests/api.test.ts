@@ -1448,6 +1448,10 @@ test('administrators can edit all device fields while technicians keep basic edi
     cloudRegion: 'us-east-1',
     cloudAccountId: 'acct-123',
     instanceType: 't3.large',
+    openPorts: [
+      { port: 443, protocol: 'udp', service: 'quic', product: 'Test HTTP/3', exposed: true },
+      { port: 22, protocol: 'tcp', service: 'ssh' },
+    ],
     tags: ['Edited', 'QA'],
     notes: 'Edited notes',
   };
@@ -1455,7 +1459,12 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.equal(saved.status, 200);
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'tags') assert.deepEqual(saved.json.asset.tags, ['edited', 'qa']);
-    else assert.equal(saved.json.asset[key], value);
+    else if (key === 'openPorts') {
+      assert.deepEqual(saved.json.asset.openPorts, [
+        { port: 22, protocol: 'tcp', service: 'ssh' },
+        { port: 443, protocol: 'udp', service: 'quic', product: 'Test HTTP/3', exposed: true },
+      ]);
+    } else assert.equal(saved.json.asset[key], value);
   }
   const reread = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
   assert.equal(reread.status, 200);
@@ -1480,6 +1489,10 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { hostname: '   ' }, adminCookie)).status, 400);
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { type: 'toaster' }, adminCookie)).status, 400);
   assert.equal((await request('PATCH', `/api/assets/${target.id}`, { uptimeHours: -1 }, adminCookie)).status, 400);
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { openPorts: 'none' }, adminCookie)).status, 400);
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { openPorts: [{ port: 70000, protocol: 'tcp', service: 'bad' }] }, adminCookie)).status, 400);
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { openPorts: [{ port: 80, protocol: 'icmp', service: 'bad' }] }, adminCookie)).status, 400);
+  assert.equal((await request('PATCH', `/api/assets/${target.id}`, { openPorts: [{ port: 80, protocol: 'tcp', service: '   ' }] }, adminCookie)).status, 400);
 
   const tech = await request('POST', '/api/users', {
     username: 'device-tech@example.com', displayName: 'Device Tech', roleId: 'role_technician', password: 'Device-Tech-Password-1!',
@@ -1498,6 +1511,9 @@ test('administrators can edit all device fields while technicians keep basic edi
   assert.match(forbiddenSerial.json.error, /Only administrators/);
   const forbiddenMixed = await request('PATCH', `/api/assets/${target.id}`, { owner: 'Denied', hostname: 'hacked' }, techCookie);
   assert.equal(forbiddenMixed.status, 403);
+  const forbiddenServices = await request('PATCH', `/api/assets/${target.id}`, { openPorts: [] }, techCookie);
+  assert.equal(forbiddenServices.status, 403);
+  assert.match(forbiddenServices.json.error, /Only administrators/);
   const unchanged = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
   assert.equal(unchanged.json.asset.owner, 'Tech Owner');
   assert.equal(unchanged.json.asset.serial, 'SECOND-SERIAL');
@@ -1965,17 +1981,20 @@ test('administrator edits to scan-collected fields stay after a later discovery 
   const scanInput = {
     hostname: 'scan-win-41', ip: '10.250.88.41', type: 'workstation', manufacturer: 'ScanMaker', model: 'ScanModel',
     serial: 'SCAN-SERIAL', os: 'Windows 11 Pro', osVersion: '23H2', loggedOnUser: 'CORP\\scanuser', firmware: '1.0.0',
-    cpuModel: 'Scan CPU', cpuCores: 8, memoryGb: 16, diskGb: 512, tags: ['scan-tag'],
+    cpuModel: 'Scan CPU', cpuCores: 8, memoryGb: 16, diskGb: 512,
+    openPorts: [{ port: 22, protocol: 'tcp', service: 'ssh' }], tags: ['scan-tag'],
   };
   const adminPatch = {
     hostname: 'admin-win-41', manufacturer: 'AdminMaker', model: 'AdminModel', serial: 'ADMIN-SERIAL',
     os: 'Windows 10 Pro', osVersion: '22H2', loggedOnUser: 'CORP\\adminuser', firmware: '9.9.9',
-    cpuModel: 'Admin CPU', cpuCores: 16, memoryGb: 32, diskGb: 1024, tags: ['admin-tag'],
+    cpuModel: 'Admin CPU', cpuCores: 16, memoryGb: 32, diskGb: 1024,
+    openPorts: [{ port: 443, protocol: 'tcp', service: 'https' }], tags: ['admin-tag'],
   };
   const laterScan = {
     ...scanInput, hostname: 'scan-win-41-new', manufacturer: 'LaterScanMaker', model: 'LaterScanModel',
     serial: 'LATER-SERIAL', os: 'Windows 12 Pro', osVersion: '24H2', loggedOnUser: 'CORP\\lateruser', firmware: '2.0.0',
-    cpuModel: 'Later CPU', cpuCores: 4, memoryGb: 8, diskGb: 256, tags: ['later-scan-tag'],
+    cpuModel: 'Later CPU', cpuCores: 4, memoryGb: 8, diskGb: 256,
+    openPorts: [{ port: 80, protocol: 'tcp', service: 'http' }], tags: ['later-scan-tag'],
   };
   const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
   const script = `

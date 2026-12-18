@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, PortInfo } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -27,6 +27,14 @@ function toForm(asset: Asset): EditForm {
   };
 }
 
+interface PortEditRow {
+  port: string;
+  protocol: 'tcp' | 'udp';
+  service: string;
+  product: string;
+  exposed: boolean;
+}
+
 interface DeviceEditForm {
   hostname: string;
   externalId: string;
@@ -48,6 +56,7 @@ interface DeviceEditForm {
   subnet: string;
   vlan: string;
   gateway: string;
+  ports: PortEditRow[];
   uptimeHours: string;
   cpuModel: string;
   cpuCores: string;
@@ -87,6 +96,13 @@ function toDeviceEditForm(asset: Asset): DeviceEditForm {
     subnet: asset.subnet ?? '',
     vlan: asset.vlan ?? '',
     gateway: asset.gateway ?? '',
+    ports: (asset.openPorts ?? []).map((port) => ({
+      port: String(port.port),
+      protocol: port.protocol,
+      service: port.service,
+      product: port.product ?? '',
+      exposed: !!port.exposed,
+    })),
     uptimeHours: numberText(asset.uptimeHours),
     cpuModel: asset.cpuModel ?? '',
     cpuCores: numberText(asset.cpuCores),
@@ -130,13 +146,19 @@ const PENDING_FIELD_LABELS: Record<string, string> = {
   loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Business criticality',
   location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
   gateway: 'Default gateway', uptimeHours: 'Uptime (hours)', cpuModel: 'Processor', cpuCores: 'CPU threads',
-  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', tags: 'Tags', notes: 'Notes', cloudProvider: 'Cloud provider',
+  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes', cloudProvider: 'Cloud provider',
   cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
 };
 
 function formatPendingValue(field: string, value: AssetPendingChange['currentValue']): string {
   if (value === null || value === undefined || value === '') return 'None';
-  if (Array.isArray(value)) return value.length ? value.join(', ') : 'None';
+  if (Array.isArray(value)) {
+    if (field === 'openPorts') {
+      const ports = value as PortInfo[];
+      return ports.length ? ports.map((port) => `${port.port}/${port.protocol} ${port.service}`).join(', ') : 'None';
+    }
+    return value.length ? (value as string[]).join(', ') : 'None';
+  }
   if (field === 'type') return ASSET_TYPE_LABELS[value as AssetType] ?? String(value);
   if (field === 'criticality' || field === 'status') return String(value).charAt(0).toUpperCase() + String(value).slice(1);
   return String(value);
@@ -398,7 +420,12 @@ export function AssetDetail() {
                 <h2 className="card__title">System profile</h2>
                 <p className="card__sub">Identity and hardware facts collected without an agent</p>
               </div>
-              <span className="card__stamp"><RefreshCw size={12} /> Updated {timeAgo(asset.updatedAt)}</span>
+              <div className="card-head-actions">
+                <span className="card__stamp"><RefreshCw size={12} /> Updated {timeAgo(asset.updatedAt)}</span>
+                {canEditAll && (
+                  <button type="button" className="btn btn--ghost btn--xs" onClick={() => setEditDeviceOpen(true)}><Pencil size={12} /> Edit</button>
+                )}
+              </div>
             </div>
             <div className="fact-grid">
               <Fact label="Operating system" value={asset.os ? `${asset.os}${asset.osVersion ? ` ${asset.osVersion}` : ''}` : 'Unknown'} />
@@ -447,7 +474,12 @@ export function AssetDetail() {
                 <h2 className="card__title">Network &amp; services</h2>
                 <p className="card__sub">Addressing, cloud placement and reachable services</p>
               </div>
-              <span className="card__stamp">{pluralize(asset.openPorts.length, 'service')} observed</span>
+              <div className="card-head-actions">
+                <span className="card__stamp">{pluralize(asset.openPorts.length, 'service')} observed</span>
+                {canEditAll && (
+                  <button type="button" className="btn btn--ghost btn--xs" onClick={() => setEditDeviceOpen(true)}><Pencil size={12} /> Edit</button>
+                )}
+              </div>
             </div>
             <div className="fact-grid fact-grid--network">
               <Fact label="IP address" value={asset.ip ?? '—'} mono />
@@ -464,10 +496,10 @@ export function AssetDetail() {
 
             <div className="ports-head">
               <h3>Observed services</h3>
-              <span className="muted">Read-only port fingerprints and protocol facts</span>
+              <span className="muted">Port fingerprints and protocol facts</span>
             </div>
             {asset.openPorts.length === 0 ? (
-              <div className="empty-inline">No open services were observed. Run a targeted scan with credentials for a deeper service inventory.</div>
+              <div className="empty-inline">No open services were observed. Run a targeted scan with credentials, or use Edit to add services.</div>
             ) : (
               <div className="ports-list">
                 {asset.openPorts.map((port) => (
@@ -702,6 +734,17 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
+  function updatePort(index: number, patch: Partial<PortEditRow>) {
+    setForm((prev) => ({
+      ...prev,
+      ports: prev.ports.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row),
+    }));
+  }
+
+  function removePort(index: number) {
+    setForm((prev) => ({ ...prev, ports: prev.ports.filter((_, rowIndex) => rowIndex !== index) }));
+  }
+
   function addTag() {
     const clean = newTag(tagInput);
     if (!clean) return;
@@ -719,6 +762,30 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
     }
     let payload: AssetDetailsPatch;
     try {
+      const openPorts: PortInfo[] = form.ports.map((row, index) => {
+        const port = Number(row.port.trim());
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(`Service ${index + 1}: enter a port from 1 to 65535.`);
+        }
+        const service = row.service.trim();
+        if (!service) throw new Error(`Service ${index + 1}: enter a service name.`);
+        const product = row.product.trim();
+        return {
+          port,
+          protocol: row.protocol,
+          service,
+          ...(product ? { product } : {}),
+          ...(row.exposed ? { exposed: true } : {}),
+        };
+      });
+      const seenPorts = new Set<string>();
+      for (const port of openPorts) {
+        const key = `${port.protocol}:${port.port}`;
+        if (seenPorts.has(key)) {
+          throw new Error(`Duplicate service ${port.protocol.toUpperCase()}/${port.port}. Use one row for each port and protocol.`);
+        }
+        seenPorts.add(key);
+      }
       payload = {
         hostname,
         externalId: form.externalId.trim() || null,
@@ -740,6 +807,7 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
         subnet: form.subnet.trim() || null,
         vlan: form.vlan.trim() || null,
         gateway: form.gateway.trim() || null,
+        openPorts,
         uptimeHours: optionalNumber(form.uptimeHours, 'Uptime hours', true),
         cpuModel: form.cpuModel.trim() || null,
         cpuCores: optionalNumber(form.cpuCores, 'CPU threads', true),
@@ -857,6 +925,73 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
             <Field label="Cloud region"><input className="input" value={form.cloudRegion} onChange={(e) => setField('cloudRegion', e.target.value)} maxLength={80} /></Field>
             <Field label="Cloud account ID"><input className="input mono" value={form.cloudAccountId} onChange={(e) => setField('cloudAccountId', e.target.value)} maxLength={200} /></Field>
             <Field label="Instance type"><input className="input" value={form.instanceType} onChange={(e) => setField('instanceType', e.target.value)} maxLength={120} /></Field>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <div className="form-section__head">
+            <h3 className="form-section__title">Network services</h3>
+            <p className="form-section__sub">Ports and service facts for this asset. Add, change or remove rows.</p>
+          </div>
+          {form.ports.length === 0 ? (
+            <div className="empty-inline">No services recorded. Use Add service to add one.</div>
+          ) : (
+            <div className="service-edit-list">
+              {form.ports.map((row, index) => (
+                <div className="service-edit-row" key={index}>
+                  <input
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    step={1}
+                    value={row.port}
+                    onChange={(e) => updatePort(index, { port: e.target.value })}
+                    placeholder="Port"
+                    aria-label={`Service ${index + 1} port`}
+                  />
+                  <select
+                    className="select"
+                    value={row.protocol}
+                    onChange={(e) => updatePort(index, { protocol: e.target.value as 'tcp' | 'udp' })}
+                    aria-label={`Service ${index + 1} protocol`}
+                  >
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
+                  </select>
+                  <input
+                    className="input"
+                    value={row.service}
+                    onChange={(e) => updatePort(index, { service: e.target.value })}
+                    placeholder="Service (e.g. https)"
+                    maxLength={80}
+                    aria-label={`Service ${index + 1} name`}
+                  />
+                  <input
+                    className="input"
+                    value={row.product}
+                    onChange={(e) => updatePort(index, { product: e.target.value })}
+                    placeholder="Product (optional)"
+                    maxLength={160}
+                    aria-label={`Service ${index + 1} product`}
+                  />
+                  <label className="service-edit-check">
+                    <input type="checkbox" checked={row.exposed} onChange={(e) => updatePort(index, { exposed: e.target.checked })} />
+                    Exposed
+                  </label>
+                  <button type="button" className="icon-btn icon-btn--sm" onClick={() => removePort(index)} title="Remove service" aria-label={`Remove service ${index + 1}`}><X size={14} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="service-edit-add">
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() => setField('ports', [...form.ports, { port: '', protocol: 'tcp', service: '', product: '', exposed: false }])}
+            >
+              <Plus size={14} /> Add service
+            </button>
           </div>
         </section>
 

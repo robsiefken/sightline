@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetDetailsPatch, AssetStatus, AssetType, CloudProvider, Criticality, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
+import type { AssetDetailsPatch, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
 import { maskSecret } from './crypto';
 import {
   AuthError,
@@ -58,6 +58,7 @@ import {
   listFindings,
   listScans,
   listSchedules,
+  normalizeOpenPorts,
   resolveAssetPendingChange,
   setFindingStatus,
   TYPE_LABELS,
@@ -312,7 +313,7 @@ const ASSET_FIELD_LABELS: Record<string, string> = {
   loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Criticality',
   location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
   gateway: 'Gateway', uptimeHours: 'Uptime hours', cpuModel: 'CPU model', cpuCores: 'CPU threads',
-  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', tags: 'Tags', notes: 'Notes',
+  memoryGb: 'Memory (GB)', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes',
   cloudProvider: 'Cloud provider', cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
 };
 
@@ -395,6 +396,29 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
   if ('notes' in body) {
     if (typeof body.notes !== 'string') throw new HttpError(400, 'Notes must be text.');
     patch.notes = body.notes.slice(0, 4000);
+  }
+  if ('openPorts' in body) {
+    if (!Array.isArray(body.openPorts)) throw new HttpError(400, 'Open services must be a list.');
+    if (body.openPorts.length > 200) throw new HttpError(400, 'Too many open services.');
+    const ports: PortInfo[] = [];
+    for (const raw of body.openPorts) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'Each open service must be an object.');
+      const item = raw as Record<string, unknown>;
+      const port = Number(item.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new HttpError(400, 'Service port must be a whole number from 1 to 65535.');
+      if (item.protocol !== 'tcp' && item.protocol !== 'udp') throw new HttpError(400, 'Service protocol must be tcp or udp.');
+      if (typeof item.service !== 'string' || !item.service.trim()) throw new HttpError(400, 'Service name is required.');
+      if (item.product !== undefined && item.product !== null && typeof item.product !== 'string') throw new HttpError(400, 'Service product must be text.');
+      if (item.exposed !== undefined && item.exposed !== null && typeof item.exposed !== 'boolean') throw new HttpError(400, 'Service exposed must be true or false.');
+      ports.push({
+        port,
+        protocol: item.protocol,
+        service: str(item.service, 80),
+        ...(typeof item.product === 'string' && item.product.trim() ? { product: str(item.product, 160) } : {}),
+        ...(item.exposed === true ? { exposed: true } : {}),
+      });
+    }
+    patch.openPorts = normalizeOpenPorts(ports);
   }
   if ('tags' in body) {
     if (!Array.isArray(body.tags) || body.tags.some((t: unknown) => typeof t !== 'string')) throw new HttpError(400, 'Tags must be a list of text values.');

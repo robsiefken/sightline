@@ -19,6 +19,7 @@ import type {
   Finding,
   OverviewData,
   Paged,
+  PortInfo,
   Protocol,
   Scan,
   ScanLogEntry,
@@ -319,7 +320,7 @@ function jsonParse<T>(value: unknown, fallback: T): T {
 const MANUAL_FIELD_SET = new Set<string>([
   'externalId', 'hostname', 'ip', 'mac', 'type', 'manufacturer', 'model', 'serial', 'os', 'osVersion',
   'loggedOnUser', 'firmware', 'status', 'criticality', 'location', 'department', 'owner', 'subnet', 'vlan',
-  'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb', 'tags', 'notes', 'cloudProvider',
+  'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'diskGb', 'openPorts', 'tags', 'notes', 'cloudProvider',
   'cloudRegion', 'cloudAccountId', 'instanceType',
 ]);
 const NUMBER_FIELDS = new Set(['uptimeHours', 'cpuCores', 'memoryGb', 'diskGb']);
@@ -339,7 +340,41 @@ interface StoredAssetProtection {
   pending: Record<string, StoredPendingChange>;
 }
 
+export function normalizeOpenPorts(value: unknown): PortInfo[] {
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      return [];
+    }
+  }
+  const map = new Map<string, PortInfo>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const port = Number(item.port);
+    const protocol = item.protocol === 'tcp' || item.protocol === 'udp' ? item.protocol : null;
+    const service = typeof item.service === 'string' ? item.service.trim().slice(0, 80) : '';
+    if (!protocol || !Number.isInteger(port) || port < 1 || port > 65535 || !service) continue;
+    const product = typeof item.product === 'string' ? item.product.trim().slice(0, 160) : '';
+    const normalized: PortInfo = {
+      port,
+      protocol,
+      service,
+      ...(product ? { product } : {}),
+      ...(item.exposed === true ? { exposed: true } : {}),
+    };
+    map.set(`${protocol}:${port}`, normalized);
+    if (map.size >= 200) break;
+  }
+  return [...map.values()].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
+}
+
 function normalizeFieldValue(field: string, value: unknown): AssetFieldValue {
+  if (field === 'openPorts') return normalizeOpenPorts(value);
   if (field === 'tags') {
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
@@ -444,7 +479,7 @@ function rowToAsset(row: Row): Asset {
     cpuCores: row.cpu_cores ?? null,
     memoryGb: row.memory_gb ?? null,
     diskGb: row.disk_gb ?? null,
-    openPorts: jsonParse(row.open_ports, []),
+    openPorts: normalizeOpenPorts(jsonParse(row.open_ports, [])),
     sources: jsonParse(row.sources, []),
     tags: jsonParse(row.tags, []),
     notes: row.notes ?? '',
@@ -627,7 +662,7 @@ export function upsertDiscoveredAsset(
       cpuCores: input.cpuCores ?? null,
       memoryGb: input.memoryGb ?? null,
       diskGb: input.diskGb ?? null,
-      openPorts: input.openPorts ?? [],
+      openPorts: normalizeOpenPorts(input.openPorts),
       sources: Array.from(new Set([...(input.sources ?? []), source])) as DiscoverySource[],
       tags: input.tags ?? [],
       notes: input.notes ?? '',
@@ -723,7 +758,9 @@ export function upsertDiscoveredAsset(
   if (input.status) protectOrApply('status', input.status);
   if (input.criticality) protectOrApply('criticality', input.criticality);
   if (Array.isArray(input.installedApps)) merged.installedApps = normalizeInstalledApps(input.installedApps);
-  if (input.openPorts?.length) merged.openPorts = input.openPorts;
+  if (Array.isArray(input.openPorts) && input.openPorts.length) {
+    protectOrApply('openPorts', normalizeOpenPorts(input.openPorts));
+  }
   if (input.tags?.length) {
     const mergedTags = Array.from(new Set([...(existing.tags ?? []), ...input.tags]));
     protectOrApply('tags', mergedTags);
@@ -796,7 +833,9 @@ export function updateAssetDetails(
 ): Asset | null {
   const existing = getAsset(id);
   if (!existing) return null;
-  const next = { ...existing, ...patch, updatedAt: nowIso() };
+  const normalizedPatch = { ...patch };
+  if ('openPorts' in patch) normalizedPatch.openPorts = normalizeOpenPorts(patch.openPorts);
+  const next = { ...existing, ...normalizedPatch, updatedAt: nowIso() };
   const protection = readAssetProtection(id);
   const manualFields = new Set(protection.manualFields);
   const pending = { ...protection.pending };
@@ -824,14 +863,14 @@ export function updateAssetDetails(
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?,
       owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?,
-      disk_gb = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
+      disk_gb = ?, open_ports = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, updated_at = ?
     WHERE id = ?
   `).run(
     next.externalId, next.hostname, next.ip, next.mac, next.type, next.manufacturer, next.model, next.serial, next.os,
     next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.department,
     next.owner, next.subnet, next.vlan, next.gateway, next.uptimeHours, next.cpuModel, next.cpuCores, next.memoryGb,
-    next.diskGb, JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
+    next.diskGb, JSON.stringify(normalizeOpenPorts(next.openPorts)), JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
     next.instanceType, JSON.stringify([...manualFields]), JSON.stringify(pending), next.updatedAt, id,
   );
   return getAsset(id);

@@ -226,6 +226,17 @@ try {
   }
   Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and logged-on user $($asset.loggedOnUser)."
 
+  $csvPath = Join-Path $TempDir 'scanner-assets.csv'
+  Invoke-WebRequest -Uri "$baseUrl/api/export/assets.csv" -WebSession $session -OutFile $csvPath -UseBasicParsing -TimeoutSec 20
+  $csvRow = @(Import-Csv -Path $csvPath -Encoding UTF8 | Where-Object { $_.'Asset ID' -eq $asset.id }) | Select-Object -First 1
+  if (-not $csvRow) {
+    throw "CSV export does not include asset $($asset.id)."
+  }
+  if ($csvRow.'Logged-on user' -ne $loggedOnUser) {
+    throw "CSV export logged-on user is '$($csvRow.'Logged-on user')', expected '$loggedOnUser'."
+  }
+  Write-Host "OK: logged-on user $loggedOnUser appears in the asset data and CSV export."
+
   $cleanedUp = $false
   $leftovers = $null
   $cleanupDeadline = (Get-Date).AddSeconds(30)

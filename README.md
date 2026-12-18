@@ -104,7 +104,7 @@ To check the temporary Windows scanner service, open PowerShell as Administrator
 powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-scanner.ps1
 ```
 
-The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
+The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` or `-WmiUsername '.\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, creates a local WMI profile, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then checks that the logged-on user appears in the asset data and the CSV export. Finally, it waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
 
 ## Automatic updates on Windows
 

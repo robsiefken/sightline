@@ -3,17 +3,24 @@ import fs from 'node:fs';
 const originalFetch = globalThis.fetch;
 const stateFile = process.env.CLOUD_MOCK_STATE_FILE;
 
-const vm = {
-  id: '/subscriptions/sub-test/resourceGroups/rg-test/providers/Microsoft.Compute/virtualMachines/cloud-dismiss-vm',
-  name: 'cloud-dismiss-vm',
-  location: 'eastus',
-  properties: {
-    vmId: 'cloud-dismiss-vm-id',
-    hardwareProfile: { vmSize: 'Standard_B1s' },
-    storageProfile: { osDisk: { osType: 'Linux', diskSizeGB: 30 } },
-    networkProfile: { networkInterfaces: [] },
-  },
-};
+function makeVm(name) {
+  return {
+    id: `/subscriptions/sub-test/resourceGroups/rg-test/providers/Microsoft.Compute/virtualMachines/${name}`,
+    name,
+    location: 'eastus',
+    properties: {
+      vmId: `${name}-id`,
+      hardwareProfile: { vmSize: 'Standard_B1s' },
+      storageProfile: { osDisk: { osType: 'Linux', diskSizeGB: 30 } },
+      networkProfile: { networkInterfaces: [] },
+    },
+  };
+}
+
+const dismissVm = makeVm('cloud-dismiss-vm');
+const vmByName = new Map(
+  ['cloud-pending-vm', 'cloud-dismissed-vm', 'cloud-auto-vm'].map((name) => [name, makeVm(name)]),
+);
 
 function cloudState() {
   try {
@@ -21,6 +28,21 @@ function cloudState() {
   } catch {
     return 'missing';
   }
+}
+
+function presentVms() {
+  const state = cloudState();
+  if (state === 'present') return [dismissVm];
+  if (!state || state === 'missing') return [];
+  try {
+    const names = JSON.parse(state);
+    if (Array.isArray(names)) {
+      return names.map((name) => vmByName.get(String(name))).filter(Boolean);
+    }
+  } catch {
+    // Treat invalid state as no resources.
+  }
+  return [];
 }
 
 function json(data, status = 200) {
@@ -37,9 +59,7 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.startsWith('https://management.azure.com/')) {
     const pathname = new URL(url).pathname;
-    if (pathname.endsWith('/virtualMachines')) {
-      return json({ value: cloudState() === 'present' ? [vm] : [] });
-    }
+    if (pathname.endsWith('/virtualMachines')) return json({ value: presentVms() });
     if (pathname.endsWith('/networkInterfaces')) return json({ value: [] });
     if (pathname.endsWith('/publicIPAddresses')) return json({ value: [] });
   }

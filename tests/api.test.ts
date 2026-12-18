@@ -1528,6 +1528,9 @@ test('administrators can edit all device fields while technicians keep basic edi
   const basic = await request('PATCH', `/api/assets/${target.id}`, { owner: 'Tech Owner' }, techCookie);
   assert.equal(basic.status, 200);
   assert.equal(basic.json.asset.owner, 'Tech Owner');
+  const basicType = await request('PATCH', `/api/assets/${target.id}`, { type: 'workstation' }, techCookie);
+  assert.equal(basicType.status, 200);
+  assert.equal(basicType.json.asset.type, 'workstation');
   const basicReread = await request('GET', `/api/assets/${target.id}`, undefined, adminCookie);
   const basicEntry = basicReread.json.activity.find((entry: any) => entry.title === `${patch.hostname} updated` && entry.detail.includes('Tech Owner'));
   assert.ok(basicEntry);

@@ -307,7 +307,7 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   res.json({ asset, findings, activity, lastScan, ...manualState });
 });
 
-const BASIC_ASSET_EDIT_FIELDS = new Set(['criticality', 'status', 'owner', 'location', 'department', 'notes', 'tags']);
+const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'criticality', 'status', 'owner', 'location', 'department', 'notes', 'tags']);
 
 const ASSET_FIELD_LABELS: Record<string, string> = {
   externalId: 'External ID', hostname: 'Hostname', ip: 'IP address', mac: 'MAC address', type: 'Type',

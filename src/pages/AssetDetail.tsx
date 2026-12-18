@@ -14,10 +14,11 @@ import {
   StatusPill, TYPE_COLORS, cx,
 } from '../components/ui';
 
-interface EditForm { criticality: Criticality; owner: string; location: string; department: string; notes: string; tags: string[] }
+interface EditForm { type: AssetType; criticality: Criticality; owner: string; location: string; department: string; notes: string; tags: string[] }
 
 function toForm(asset: Asset): EditForm {
   return {
+    type: asset.type,
     criticality: asset.criticality,
     owner: asset.owner ?? '',
     location: asset.location ?? '',
@@ -274,6 +275,7 @@ export function AssetDetail() {
     setSaving(true);
     try {
       const res = await apiPatch<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(`/api/assets/${asset.id}`, {
+        type: form.type,
         criticality: form.criticality,
         owner: form.owner.trim() || null,
         location: form.location.trim() || null,
@@ -720,6 +722,14 @@ export function AssetDetail() {
               </div>
             ) : form && (
               <form className="edit-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
+                <label className="field">
+                  <span className="field__label">Device type</span>
+                  <select className="select" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as AssetType })}>
+                    {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((type) => (
+                      <option key={type} value={type}>{ASSET_TYPE_LABELS[type]}</option>
+                    ))}
+                  </select>
+                </label>
                 <label className="field">
                   <span className="field__label">Business criticality</span>
                   <select className="select" value={form.criticality} onChange={(e) => setForm({ ...form, criticality: e.target.value as Criticality })}>

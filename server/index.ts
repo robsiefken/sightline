@@ -76,6 +76,7 @@ import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
+import { lookupTool, checkPortTool } from './network-tools';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { normalizeMemoryModules } from './collectors/wmi';
 
@@ -850,6 +851,34 @@ app.post('/api/monitors/:id/check', requirePermission('inventory.manage'), async
   if (!existing) throw new HttpError(404, 'Website monitor not found.');
   const monitor = await runWebsiteCheck(existing.id);
   res.json({ monitor });
+}));
+
+// ── Network tools ────────────────────────────────────────────
+
+app.post('/api/tools/dns', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const body = req.body ?? {};
+  const host = str(body.host, 253);
+  if (!host) throw new HttpError(400, 'Enter a host name or IP address.');
+  try {
+    res.json(await lookupTool(host));
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid host name or IP address.');
+  }
+}));
+
+app.post('/api/tools/port', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const body = req.body ?? {};
+  const host = str(body.host, 253);
+  if (!host) throw new HttpError(400, 'Enter a host name or IP address.');
+  const port = Number(body.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new HttpError(400, 'Port must be a whole number from 1 to 65535.');
+  }
+  try {
+    res.json(await checkPortTool(host, port));
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid host name or IP address.');
+  }
 }));
 
 // ── Users & roles ────────────────────────────────────────────

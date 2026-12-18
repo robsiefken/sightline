@@ -74,6 +74,10 @@ Impacket is not needed on Windows. Sightline uses PowerShell and `Get-CimInstanc
 
 SNMP profiles read the standard MIB-II system group. For Cisco, HP, Sophos, Linksys and TP-Link devices, Sightline also reads read-only vendor MIB objects. It fills the model, serial number and firmware when the device returns them. The OID list is in `server/collectors/snmp-mibs.ts`. If a vendor object is not supported, Sightline uses the system description and standard objects. For each SNMP device, the scan log shows one **SNMP MIB fields** line with the matched vendor MIB, `sysObjectID`, and if each of model, serial and firmware was READ or MISSING. The line also shows the fallback value when one exists. The SNMP connection test shows the same field result.
 
+### Network Tools
+
+The **Network Tools** page has two read-only checks that run from the Sightline server. The DNS lookup shows IPv4 and IPv6 addresses for a host name and tries a reverse lookup for an IPv4 address. The TCP port check tests if a host accepts a connection on one TCP port. Both tools use the server network connection and do not run commands on targets.
+
 ### Website monitors
 
 The **Website monitors** page lets users add website URLs and check uptime, HTTP status and response time. Each URL has its own check frequency from every minute to every day. Sightline sends one read-only GET request per check and marks a website up when it returns HTTP 200 to 399. The page shows the last status, the 24-hour uptime percent and recent check results. Users with inventory edit permission can add, edit, pause, run a check now or delete a monitor.

@@ -2680,6 +2680,43 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
   }
 });
 
+test('network tools resolve hosts and check TCP ports', async () => {
+  const target = http.createServer((_req, res) => { res.end('ok'); });
+  await new Promise<void>((resolve) => { target.listen(0, '127.0.0.1', () => resolve()); });
+  const address = target.address();
+  const openPort = typeof address === 'object' && address ? address.port : 0;
+  const closedPort = await freePort();
+  try {
+    const dns = await api('POST', '/api/tools/dns', { host: 'localhost' });
+    assert.equal(dns.status, 200);
+    assert.equal(dns.json.ok, true);
+    assert.ok(dns.json.addresses.some((item: any) => item.address === '127.0.0.1' || item.address === '::1'));
+    assert.ok(dns.json.durationMs >= 0);
+
+    const reverse = await api('POST', '/api/tools/dns', { host: '127.0.0.1' });
+    assert.equal(reverse.status, 200);
+    assert.equal(reverse.json.ok, true);
+    assert.ok(reverse.json.addresses.some((item: any) => item.address === '127.0.0.1'));
+
+    const open = await api('POST', '/api/tools/port', { host: '127.0.0.1', port: openPort });
+    assert.equal(open.status, 200);
+    assert.equal(open.json.ok, true);
+    assert.equal(open.json.open, true);
+    assert.equal(open.json.port, openPort);
+
+    const closed = await api('POST', '/api/tools/port', { host: '127.0.0.1', port: closedPort });
+    assert.equal(closed.status, 200);
+    assert.equal(closed.json.open, false);
+    assert.match(closed.json.error, /refused|timed out|not reachable/i);
+
+    assert.equal((await api('POST', '/api/tools/dns', { host: 'bad host!' })).status, 400);
+    assert.equal((await api('POST', '/api/tools/port', { host: '127.0.0.1', port: 70000 })).status, 400);
+    assert.equal((await api('POST', '/api/tools/port', { host: '', port: 80 })).status, 400);
+  } finally {
+    await new Promise<void>((resolve) => { target.close(() => resolve()); });
+  }
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

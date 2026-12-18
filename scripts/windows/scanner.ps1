@@ -116,6 +116,26 @@ function Get-MemoryModules {
   return @($modules)
 }
 
+function Get-WindowsShares {
+  $items = @(Get-CimInstance -ClassName Win32_Share -ErrorAction SilentlyContinue)
+  $shares = @()
+  foreach ($item in $items) {
+    $name = ([string]$item.Name).Trim()
+    if (-not $name) { continue }
+    $path = ([string]$item.Path).Trim()
+    $description = ([string]$item.Description).Trim()
+    $shareType = 0
+    try { $shareType = [int]$item.Type } catch { $shareType = 0 }
+    $shares += [pscustomobject]@{
+      name = $name
+      path = $(if ($path) { $path } else { $null })
+      description = $(if ($description) { $description } else { $null })
+      type = $shareType
+    }
+  }
+  return @($shares)
+}
+
 function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -125,6 +145,7 @@ function Invoke-LocalScan {
   $nic = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
   $ipConfigurations = @(Get-IpConfigurations)
   $memoryModules = @(Get-MemoryModules)
+  $shares = @(Get-WindowsShares)
   return [pscustomobject]@{
     hostname = $cs.Name
     manufacturer = $cs.Manufacturer
@@ -142,6 +163,7 @@ function Invoke-LocalScan {
     ipAddresses = @($nic.IPAddress)
     ipConfigurations = $ipConfigurations
     memoryModules = $memoryModules
+    shares = $shares
     installedApps = @(Get-InstalledAppList)
   }
 }

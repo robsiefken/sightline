@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, InstalledApp, IpConfiguration, MemoryModule, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, IpConfiguration, MemoryModule, WindowsShare, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -237,6 +237,34 @@ function memoryModulesPowerShell(): string {
 }`;
 }
 
+function windowsSharesPowerShell(): string {
+  return `function Get-WindowsShares {
+  param($Session)
+  $items = @()
+  if ($Session) {
+    $items = @(Get-CimInstance -CimSession $Session -ClassName Win32_Share -ErrorAction SilentlyContinue)
+  } else {
+    $items = @(Get-CimInstance -ClassName Win32_Share -ErrorAction SilentlyContinue)
+  }
+  $shares = @()
+  foreach ($item in $items) {
+    $name = ([string]$item.Name).Trim()
+    if (-not $name) { continue }
+    $path = ([string]$item.Path).Trim()
+    $description = ([string]$item.Description).Trim()
+    $shareType = 0
+    try { $shareType = [int]$item.Type } catch { $shareType = 0 }
+    $shares += [pscustomobject]@{
+      name = $name
+      path = $(if ($path) { $path } else { $null })
+      description = $(if ($description) { $description } else { $null })
+      type = $shareType
+    }
+  }
+  return @($shares)
+}`;
+}
+
 function remoteQueryScript(): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -244,6 +272,7 @@ $ErrorActionPreference = 'Stop'
 ${installedAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
 ${memoryModulesPowerShell()}
+${windowsSharesPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
@@ -266,6 +295,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   mac = $nic.MACAddress
   ipConfigurations = @(Get-IpConfigurations)
   memoryModules = @(Get-MemoryModules)
+  shares = @(Get-WindowsShares)
   installedApps = @(Get-InstalledAppList)
 } | ConvertTo-Json -Compress -Depth 5
 `.trim();
@@ -307,6 +337,7 @@ $ErrorActionPreference = 'Stop'
 ${remoteInstalledAppsPowerShell()}
 ${ipConfigurationsPowerShell()}
 ${memoryModulesPowerShell()}
+${windowsSharesPowerShell()}
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
 $s = $null
@@ -324,6 +355,7 @@ try {
   } catch { }
   $ipConfigurations = @(Get-IpConfigurations -Session $s)
   $memoryModules = @(Get-MemoryModules -Session $s)
+  $shares = @(Get-WindowsShares -Session $s)
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
@@ -331,6 +363,7 @@ try {
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
     ipConfigurations = $ipConfigurations
     memoryModules = $memoryModules
+    shares = $shares
     installedApps = $installedApps
   } | ConvertTo-Json -Compress -Depth 5
 } finally {
@@ -541,6 +574,55 @@ export function normalizeMemoryModules(value: unknown): MemoryModule[] {
     Number(b.inUse) - Number(a.inUse) || a.slot.localeCompare(b.slot, undefined, { numeric: true, sensitivity: 'base' }));
 }
 
+function shareTypeLabel(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const numeric = typeof value === 'number' ? value : (/^\d+$/.test(String(value).trim()) ? Number(String(value).trim()) : null);
+  if (numeric !== null && Number.isFinite(numeric)) {
+    const code = Math.trunc(numeric) & 0xffff;
+    if (code === 0) return 'Disk drive';
+    if (code === 1) return 'Print queue';
+    if (code === 2) return 'Device';
+    if (code === 3) return 'IPC';
+    return `Type ${Math.trunc(numeric)}`;
+  }
+  return cleanAppText(value, 60);
+}
+
+export function normalizeWindowsShares(value: unknown): WindowsShare[] {
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      return [];
+    }
+  } else if (value && typeof value === 'object') items = [value];
+  const map = new Map<string, WindowsShare>();
+  for (const raw of items) {
+    let name: string | null = null;
+    let path: string | null = null;
+    let description: string | null = null;
+    let type: string | null = null;
+    if (typeof raw === 'string') {
+      name = cleanAppText(raw, 160);
+    } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const item = raw as Record<string, unknown>;
+      name = cleanAppText(item.name ?? item.shareName, 160);
+      path = cleanAppText(item.path ?? item.folderPath, 260);
+      description = cleanAppText(item.description ?? item.caption, 260);
+      type = shareTypeLabel(item.type ?? item.shareType);
+    }
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (map.has(key)) continue;
+    map.set(key, { name, path, description, type });
+    if (map.size >= 200) break;
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
@@ -573,6 +655,7 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
     cpuCores: Number.isFinite(cores) && cores > 0 ? cores : null,
     memoryGb: Number.isFinite(memoryBytes) && memoryBytes > 0 ? Math.round(memoryBytes / 1024 ** 3) : null,
     memoryModules: normalizeMemoryModules(data.memoryModules),
+    shares: normalizeWindowsShares(data.shares ?? data.windowsShares),
     diskGb: Number.isFinite(diskBytes) && diskBytes > 0 ? Math.round(diskBytes / 1024 ** 3) : null,
     uptimeHours,
     mac: data.mac ? String(data.mac) : null,

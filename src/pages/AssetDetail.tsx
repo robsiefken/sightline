@@ -243,6 +243,7 @@ export function AssetDetail() {
   const iconColor = TYPE_COLORS[asset.type];
   const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
   const installedApps = asset.installedApps ?? [];
+  const shares = asset.shares ?? [];
   const memoryModules = asset.memoryModules ?? [];
   const usedMemoryModules = memoryModules.filter((module) => module.inUse).length;
   const additionalIpConfigurations = (asset.ipConfigurations ?? []).filter((config) => config.ip !== asset.ip);
@@ -499,6 +500,38 @@ export function AssetDetail() {
                         {app.publisher && <small>{app.publisher}</small>}
                       </div>
                       {app.version && <span className="app-row__version mono">{app.version}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {(isWindowsAsset || shares.length > 0) && (
+            <section className="card">
+              <div className="card__head">
+                <div>
+                  <h2 className="card__title">Windows shares</h2>
+                  <p className="card__sub">Shared folders and other shares published by this computer</p>
+                </div>
+                <span className="card__stamp">{pluralize(shares.length, 'share')}</span>
+              </div>
+              {shares.length === 0 ? (
+                <div className="empty-inline">No shares were reported. Run a live Windows scan with a WMI profile to collect shares.</div>
+              ) : (
+                <div className="share-list">
+                  <div className="share-row share-row--head">
+                    <span>Share</span>
+                    <span>Folder path</span>
+                    <span>Description</span>
+                    <span>Type</span>
+                  </div>
+                  {shares.map((share) => (
+                    <div className="share-row" key={share.name}>
+                      <span className="share-row__name mono">{share.name}</span>
+                      <span className="share-row__path mono">{share.path ?? '—'}</span>
+                      <span className="share-row__desc">{share.description ?? '—'}</span>
+                      <span className="pill pill--neutral">{share.type ?? 'Share'}</span>
                     </div>
                   ))}
                 </div>

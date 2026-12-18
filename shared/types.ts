@@ -54,6 +54,13 @@ export interface MemoryModule {
   inUse: boolean;
 }
 
+export interface WindowsShare {
+  name: string;
+  path: string | null;
+  description: string | null;
+  type: string | null;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
@@ -83,6 +90,7 @@ export interface Asset {
   cpuCores: number | null;
   memoryGb: number | null;
   memoryModules: MemoryModule[];
+  shares: WindowsShare[];
   diskGb: number | null;
   openPorts: PortInfo[];
   sources: DiscoverySource[];

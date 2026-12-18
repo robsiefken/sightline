@@ -249,7 +249,16 @@ try {
       throw 'A memory module has no slot label.'
     }
   }
-  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and $($assetModules.Count) memory slots ($($usedAssetModules.Count) in use)."
+  if ($null -eq $asset.shares) {
+    throw 'The scanner result has no shares list.'
+  }
+  $assetShares = @($asset.shares)
+  foreach ($share in $assetShares) {
+    if (-not $share.name) {
+      throw 'A Windows share has no name.'
+    }
+  }
+  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion), $($assetModules.Count) memory slots ($($usedAssetModules.Count) in use) and $($assetShares.Count) shares."
 
   $localIpAddresses = @()
   foreach ($adapter in @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=true' -ErrorAction SilentlyContinue)) {

@@ -1560,6 +1560,8 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(script.includes('__SIGHTLINE_'), false);
   assert.match(script, /sc\.exe delete/);
   assert.match(script, /Remove-Item/);
+  assert.match(script, /Win32_Share/);
+  assert.match(script, /Get-WindowsShares/);
   const bootstrap = renderWindowsScannerBootstrap(config);
   assert.match(bootstrap, /\$ServiceName = 'SightlineScanner_0123456789ab'/);
   assert.match(bootstrap, /New-Service -Name \$ServiceName/);
@@ -1593,6 +1595,12 @@ test('Windows scanner payloads render deployment settings and map local scanner 
       { slot: 'dimm_a1', capacityGb: 8, inUse: true },
       { slot: '  ', capacityGb: 16, inUse: true },
     ],
+    shares: [
+      { name: 'Projects', path: 'D:\\Projects', description: 'Team projects', type: 0 },
+      { name: 'projects', path: 'X:\\Other', description: 'Duplicate', type: 1 },
+      { name: 'Printer', path: '', description: '', type: 1 },
+      { name: '', path: 'C:\\' },
+    ],
     ipConfigurations: [
       { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
       { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
@@ -1612,6 +1620,10 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     { slot: 'DIMM_A1', capacityGb: 8, inUse: true },
     { slot: 'Slot 2', capacityGb: null, inUse: false },
   ]);
+  assert.deepEqual(fact.shares, [
+    { name: 'Printer', path: null, description: null, type: 'Print queue' },
+    { name: 'Projects', path: 'D:\\Projects', description: 'Team projects', type: 'Disk drive' },
+  ]);
   assert.equal(fact.diskGb, 512);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
   assert.deepEqual(fact.sources, ['wmi']);
@@ -1626,6 +1638,8 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(directScript, /Win32_PhysicalMemoryArray/);
   assert.match(directScript, /Win32_PhysicalMemory/);
   assert.match(directScript, /Get-MemoryModules -Session \$s/);
+  assert.match(directScript, /Win32_Share/);
+  assert.match(directScript, /Get-WindowsShares -Session \$s/);
   assert.match(directScript, /Namespace 'root\/default' -ClassName StdRegProv/);
   assert.match(directScript, /MethodName EnumKey/);
   assert.match(directScript, /MethodName GetStringValue/);
@@ -1947,6 +1961,11 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
       { slot: 'DIMM_A2', capacityGb: 16, inUse: true },
       { slot: 'Slot 3', capacityGb: null, inUse: false },
       { slot: 'Slot 4', capacityGb: null, inUse: false },
+    ]);
+    assert.deepEqual(asset.shares, [
+      { name: 'ADMIN$', path: 'C:\\Windows', description: 'Remote Admin', type: 'Disk drive' },
+      { name: 'Data', path: 'D:\\Data', description: 'Team files', type: 'Disk drive' },
+      { name: 'HP-LaserJet', path: null, description: 'Printer queue', type: 'Print queue' },
     ]);
     assert.equal(asset.diskGb, 512);
     assert.equal(asset.mac, 'AA:BB:CC:DD:EE:FF');

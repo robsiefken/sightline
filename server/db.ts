@@ -30,7 +30,7 @@ import type {
 } from '../shared/types';
 import { decryptJson, encryptJson, newId } from './crypto';
 import { BUILTIN_ROLES } from '../shared/auth';
-import { normalizeInstalledApps, normalizeIpConfigurations, normalizeMemoryModules, wmiDependency } from './collectors/wmi';
+import { normalizeInstalledApps, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, wmiDependency } from './collectors/wmi';
 
 const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -111,6 +111,7 @@ export function initSchema(): void {
       cpu_cores INTEGER,
       memory_gb REAL,
       memory_modules TEXT NOT NULL DEFAULT '[]',
+      shares TEXT NOT NULL DEFAULT '[]',
       disk_gb REAL,
       open_ports TEXT NOT NULL DEFAULT '[]',
       sources TEXT NOT NULL DEFAULT '[]',
@@ -285,6 +286,9 @@ export function initSchema(): void {
   }
   if (!assetColumns.some((column) => column.name === 'memory_modules')) {
     db.exec("ALTER TABLE assets ADD COLUMN memory_modules TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!assetColumns.some((column) => column.name === 'shares')) {
+    db.exec("ALTER TABLE assets ADD COLUMN shares TEXT NOT NULL DEFAULT '[]'");
   }
 
   const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];
@@ -490,6 +494,7 @@ function rowToAsset(row: Row): Asset {
     cpuCores: row.cpu_cores ?? null,
     memoryGb: row.memory_gb ?? null,
     memoryModules: normalizeMemoryModules(jsonParse(row.memory_modules, [])),
+    shares: normalizeWindowsShares(jsonParse(row.shares, [])),
     diskGb: row.disk_gb ?? null,
     openPorts: normalizeOpenPorts(jsonParse(row.open_ports, [])),
     sources: jsonParse(row.sources, []),
@@ -683,6 +688,7 @@ export function upsertDiscoveredAsset(
       cpuCores: input.cpuCores ?? null,
       memoryGb: input.memoryGb ?? null,
       memoryModules: normalizeMemoryModules(input.memoryModules),
+      shares: normalizeWindowsShares(input.shares),
       diskGb: input.diskGb ?? null,
       openPorts: normalizeOpenPorts(input.openPorts),
       sources: Array.from(new Set([...(input.sources ?? []), source])) as DiscoverySource[],
@@ -705,9 +711,9 @@ export function upsertDiscoveredAsset(
         status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
         cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
         cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at,
-        logged_on_user, installed_apps, ip_configurations, memory_modules
+        logged_on_user, installed_apps, ip_configurations, memory_modules, shares
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
@@ -717,7 +723,7 @@ export function upsertDiscoveredAsset(
       JSON.stringify(asset.tags), asset.notes, asset.cloudProvider, asset.cloudRegion, asset.cloudAccountId,
       asset.instanceType, asset.firstSeen, asset.lastSeen, asset.lastScanId, asset.isDemo ? 1 : 0, asset.createdAt,
       asset.updatedAt, asset.loggedOnUser, JSON.stringify(asset.installedApps ?? []), JSON.stringify(asset.ipConfigurations ?? []),
-      JSON.stringify(asset.memoryModules ?? []),
+      JSON.stringify(asset.memoryModules ?? []), JSON.stringify(asset.shares ?? []),
     );
     return { asset, created: true };
   }
@@ -817,6 +823,7 @@ export function upsertDiscoveredAsset(
   if (Array.isArray(input.memoryModules) && input.memoryModules.length) {
     protectOrApply('memoryModules', normalizeMemoryModules(input.memoryModules));
   }
+  if (Array.isArray(input.shares)) merged.shares = normalizeWindowsShares(input.shares);
   if (Array.isArray(input.openPorts) && input.openPorts.length) {
     protectOrApply('openPorts', normalizeOpenPorts(input.openPorts));
   }
@@ -833,7 +840,7 @@ export function upsertDiscoveredAsset(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
-      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, disk_gb = ?, open_ports = ?,
+      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, shares = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
@@ -842,7 +849,7 @@ export function upsertDiscoveredAsset(
     merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser,
     JSON.stringify(merged.installedApps ?? []), JSON.stringify(merged.ipConfigurations ?? []), merged.cpuModel, merged.cpuCores,
-    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
+    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), JSON.stringify(merged.shares ?? []), merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
   );

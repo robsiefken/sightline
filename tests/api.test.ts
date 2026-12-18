@@ -1927,6 +1927,99 @@ test('dismissed cloud offline status change keeps manual status and reports manu
   }
 });
 
+test('cloud sync account note keeps a manual status after a dismissed offline proposal', async () => {
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const scannerUrl = pathToFileURL(path.join(ROOT, 'server', 'scanner.ts')).href;
+  const script = `
+import http from 'node:http';
+const fakeEc2 = http.createServer((req, res) => {
+  req.resume();
+  req.on('end', () => {
+    res.setHeader('Content-Type', 'text/xml');
+    res.end('<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>test</requestId><reservationSet/></DescribeInstancesResponse>');
+  });
+});
+await new Promise((resolve, reject) => {
+  fakeEc2.once('error', reject);
+  fakeEc2.listen(0, '127.0.0.1', resolve);
+});
+try {
+  const address = fakeEc2.address();
+  if (!address || typeof address === 'string') throw new Error('Fake EC2 server has no port.');
+  const endpoint = 'http://127.0.0.1:' + address.port;
+  process.env.AWS_ENDPOINT_URL = endpoint;
+  process.env.AWS_ENDPOINT_URL_EC2 = endpoint;
+  const { initSchema, createCloudAccount, upsertDiscoveredAsset, updateAssetDetails, resolveAssetPendingChange, getAsset, getAssetManualState } = await import(${JSON.stringify(dbUrl)});
+  const { syncCloudAccount } = await import(${JSON.stringify(scannerUrl)});
+  initSchema();
+  const account = createCloudAccount({
+    provider: 'aws',
+    name: 'Dismissed status note account',
+    accountId: '123456789012',
+    regions: ['us-east-1'],
+    secret: { accessKeyId: 'AKIADISMISSEDNOTE1234', secretAccessKey: 'test-secret-key' },
+  });
+  const asset = upsertDiscoveredAsset({
+    hostname: 'cloud-dismissed-note', ip: '10.250.99.13', type: 'server', externalId: 'aws:i-dismissed-note',
+    status: 'online', cloudProvider: 'aws', cloudRegion: 'us-east-1', cloudAccountId: account.id,
+    tags: ['aws'], sources: ['cloud'],
+  }, 'cloud', null).asset;
+  const edited = updateAssetDetails(asset.id, { status: 'warning' });
+  if (!edited || edited.status !== 'warning') throw new Error('Could not set the manual status.');
+  const first = await syncCloudAccount(account.id);
+  if (!first.notes.includes('1 resource no longer returned · offline change pending')) {
+    throw new Error('Missing pending offline note: ' + JSON.stringify(first.notes));
+  }
+  if (getAsset(asset.id)?.status !== 'warning') throw new Error('First missing-resource sync changed the manual status.');
+  const dismissed = resolveAssetPendingChange(asset.id, 'status', 'dismiss');
+  if (!dismissed || dismissed.pendingChanges.some((change) => change.field === 'status')) {
+    throw new Error('Offline proposal was not dismissed.');
+  }
+  const second = await syncCloudAccount(account.id);
+  const expectedNote = '1 resource no longer returned · manual status kept, not marked offline';
+  if (!second.notes.includes(expectedNote)) {
+    throw new Error('Missing kept manual status note: ' + JSON.stringify(second.notes));
+  }
+  if (second.notes.includes('1 resource no longer returned · marked offline')) {
+    throw new Error('Cloud sync note regressed to marked offline: ' + JSON.stringify(second.notes));
+  }
+  const after = getAsset(asset.id);
+  if (!after || after.status !== 'warning') throw new Error('Dismissed proposal did not keep the manual status.');
+  const state = getAssetManualState(asset.id);
+  if (!state.manualFields.includes('status')) throw new Error('Manual status marker was removed.');
+  if (state.pendingChanges.some((change) => change.field === 'status')) {
+    throw new Error('Dismissed offline proposal reappeared after cloud sync.');
+  }
+  console.log('CLOUD_SYNC_DISMISSED_NOTE_KEPT');
+} finally {
+  await new Promise((resolve, reject) => fakeEc2.close((error) => (error ? reject(error) : resolve())));
+}
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-db-check-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 30000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /CLOUD_SYNC_DISMISSED_NOTE_KEPT/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

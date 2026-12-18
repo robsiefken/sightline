@@ -44,7 +44,7 @@ Sightline uses local user accounts. Usernames are email addresses. Passwords are
 - **Permissions:** View inventory, edit assets, manage findings, view discovery, run discovery, view integrations, manage integrations, and manage users and roles.
 - **Checks:** The server checks your permissions on every API request. Hidden buttons and pages in the UI are a convenience; they do not replace the server checks.
 
-Safeguards: you cannot delete or disable your own account or change your own role. Sightline always keeps at least one active user who can manage users and roles. Built-in roles cannot be changed or deleted, and a role cannot be deleted while users still use it.
+Safeguards: you cannot delete or disable your own account or change your own role. Sightline always keeps at least one active user who can manage users and roles. Built-in roles can be edited, but they cannot be deleted. A role cannot be deleted while users still use it.
 
 ## Run on Windows
 

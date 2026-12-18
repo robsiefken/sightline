@@ -349,7 +349,6 @@ export function createRole(input: { name: unknown; description?: unknown; permis
 export function updateRole(id: string, input: { name?: unknown; description?: unknown; permissions?: unknown }): Role {
   const existing = getRole(id);
   if (!existing) throw new AuthError(404, 'Role not found.');
-  if (existing.isBuiltIn) throw new AuthError(400, 'Built-in roles cannot be changed.');
   const name = input.name !== undefined ? normalizeRoleName(input.name) : existing.name;
   const description = input.description !== undefined
     ? (typeof input.description === 'string' ? input.description.trim().slice(0, 240) : '')

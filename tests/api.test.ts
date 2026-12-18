@@ -1062,11 +1062,29 @@ test('users, custom roles and permissions are enforced across the API', async ()
   assert.ok(viewerRole?.isBuiltIn);
   assert.equal(adminRole.permissions.length, 8);
 
-  const builtinPatch = await api('PATCH', '/api/roles/role_viewer', { permissions: ['inventory.view', 'users.manage'] });
-  assert.equal(builtinPatch.status, 400);
-  assert.match(builtinPatch.json.error, /Built-in roles cannot be changed/);
+  const builtinPatch = await api('PATCH', '/api/roles/role_viewer', {
+    name: 'Viewer',
+    description: 'Read-only access plus discovery visibility.',
+    permissions: ['inventory.view', 'discovery.view'],
+  });
+  assert.equal(builtinPatch.status, 200);
+  assert.equal(builtinPatch.json.role.isBuiltIn, true);
+  assert.deepEqual(builtinPatch.json.role.permissions, ['inventory.view', 'discovery.view']);
+  const builtinRestore = await api('PATCH', '/api/roles/role_viewer', {
+    name: 'Viewer',
+    description: 'Read-only access to the overview, assets, findings and reports.',
+    permissions: ['inventory.view'],
+  });
+  assert.equal(builtinRestore.status, 200);
+  assert.deepEqual(builtinRestore.json.role.permissions, ['inventory.view']);
+  const lastManagerStrip = await api('PATCH', '/api/roles/role_admin', {
+    permissions: ['inventory.view', 'inventory.manage', 'findings.manage', 'discovery.view', 'discovery.run', 'integrations.view', 'integrations.manage'],
+  });
+  assert.equal(lastManagerStrip.status, 400);
+  assert.match(lastManagerStrip.json.error, /at least one active user who can manage users and roles/);
   const builtinDelete = await api('DELETE', '/api/roles/role_viewer');
   assert.equal(builtinDelete.status, 400);
+  assert.match(builtinDelete.json.error, /Built-in roles cannot be deleted/);
 
   const invalidPerms = await api('POST', '/api/roles', { name: 'Bad role', permissions: ['root.everything'] });
   assert.equal(invalidPerms.status, 400);
@@ -2242,6 +2260,46 @@ test('cloud sync missing resource note reports kept manual and dismissed statuse
     assert.equal(pendingKept.json.pendingChanges.some((change: any) => change.field === 'status'), false);
   } finally {
     await cloudServer.stop();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('built-in role edits persist after the schema initializes again', async () => {
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const authUrl = pathToFileURL(path.join(ROOT, 'server', 'auth.ts')).href;
+  const script = `
+import { initSchema } from ${JSON.stringify(dbUrl)};
+import { updateRole, listRoles } from ${JSON.stringify(authUrl)};
+initSchema();
+const edited = updateRole('role_viewer', { name: 'Auditor', description: 'Read-only auditor', permissions: ['inventory.view', 'discovery.view'] });
+if (edited.name !== 'Auditor') throw new Error('Built-in role was not updated.');
+initSchema();
+const role = listRoles().find((item) => item.id === 'role_viewer');
+if (!role || role.name !== 'Auditor' || role.description !== 'Read-only auditor') throw new Error('Built-in role edit was overwritten on init.');
+if (JSON.stringify(role.permissions) !== JSON.stringify(['inventory.view', 'discovery.view'])) throw new Error('Built-in role permissions were overwritten on init.');
+console.log('BUILTIN_ROLE_EDIT_PERSISTED');
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-role-check-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 20000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /BUILTIN_ROLE_EDIT_PERSISTED/);
+  } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

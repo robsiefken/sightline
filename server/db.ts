@@ -292,14 +292,11 @@ export function initSchema(): void {
   }
 
   const now = nowIso();
+  // Seed built-in roles only when they are missing. Keep later edits made by administrators.
   const upsertBuiltin = db.prepare(`
     INSERT INTO roles (id, name, description, permissions, is_builtin, created_at, updated_at)
     VALUES (?, ?, ?, ?, 1, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      name = excluded.name,
-      description = excluded.description,
-      permissions = excluded.permissions,
-      is_builtin = 1
+    ON CONFLICT(id) DO UPDATE SET is_builtin = 1
   `);
   for (const role of BUILTIN_ROLES) {
     upsertBuiltin.run(role.id, role.name, role.description, JSON.stringify(role.permissions), now, now);

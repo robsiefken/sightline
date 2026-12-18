@@ -169,7 +169,7 @@ export function UsersRoles() {
         <div className="section-head">
           <div>
             <h2 className="section-title">Roles &amp; permissions</h2>
-            <p className="page-sub">Built-in roles cover common duties. Create custom roles to grant only the permissions a user needs.</p>
+            <p className="page-sub">Edit any role to change its permissions, or create a custom role. Built-in roles cannot be deleted.</p>
           </div>
         </div>
         <div className="role-grid">
@@ -190,10 +190,10 @@ export function UsersRoles() {
                 ))}
               </div>
               <div className="role-card__foot">
-                <span className="role-card__note">{role.isBuiltIn ? 'Permissions are fixed.' : role.userCount > 0 ? 'Assigned to users.' : 'Not assigned yet.'}</span>
-                {!role.isBuiltIn && (
-                  <div className="role-card__actions">
-                    <button type="button" className="btn btn--ghost btn--xs" onClick={() => setRoleModal((prev) => ({ open: true, existing: role, key: prev.key + 1 }))}><Pencil size={12} /> Edit</button>
+                <span className="role-card__note">{role.isBuiltIn ? 'Built-in role. Edit to change its permissions.' : role.userCount > 0 ? 'Assigned to users.' : 'Not assigned yet.'}</span>
+                <div className="role-card__actions">
+                  <button type="button" className="btn btn--ghost btn--xs" onClick={() => setRoleModal((prev) => ({ open: true, existing: role, key: prev.key + 1 }))}><Pencil size={12} /> Edit</button>
+                  {!role.isBuiltIn && (
                     <button
                       type="button"
                       className="btn btn--ghost btn--xs btn--danger-text"
@@ -203,8 +203,8 @@ export function UsersRoles() {
                     >
                       {deletingRole === role.id ? <Spinner size={12} /> : <Trash2 size={12} />} Delete
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </article>
           ))}
@@ -237,6 +237,8 @@ export function UsersRoles() {
           onSaved={() => {
             setRoleModal((prev) => ({ ...prev, open: false }));
             toast(roleModal.existing ? 'Role updated.' : 'Role created.', 'success');
+            // Pick up role name or permission changes for the signed-in user.
+            window.dispatchEvent(new Event('sightline:refresh-auth'));
             load();
           }}
         />
@@ -510,7 +512,7 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
       open
       onClose={() => { if (!saving) onClose(); }}
       title={existing ? 'Edit role' : 'Create role'}
-      subtitle="Choose the actions this role can perform in Sightline."
+      subtitle={existing?.isBuiltIn ? 'Change the name, description or permissions for this built-in role. It cannot be deleted.' : 'Choose the actions this role can perform in Sightline.'}
       icon={<ShieldCheck size={20} />}
       size="lg"
     >

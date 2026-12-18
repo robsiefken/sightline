@@ -1,0 +1,292 @@
+param(
+  [string]$WmiUsername = '',
+  [string]$Target = '127.0.0.1',
+  [int]$TimeoutSeconds = 120
+)
+
+$ErrorActionPreference = 'Stop'
+
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$TempDir = Join-Path $env:TEMP ("sightline-scanner-smoke-" + [guid]::NewGuid().ToString('N'))
+$Stdout = $null
+$Stderr = $null
+$Proc = $null
+$OldPort = $env:PORT
+$OldDataDir = $env:SIGHTLINE_DATA_DIR
+$OldScannerCallback = $env:SIGHTLINE_SCANNER_CALLBACK_URL
+$OldScannerTimeout = $env:SIGHTLINE_SCANNER_TIMEOUT_MS
+$ExitCode = 0
+$ScannerRoot = Join-Path $env:ProgramData 'Sightline\Scanner'
+$BaselineServices = @()
+$BaselineScannerEntries = @()
+$BaselineCaptured = $false
+
+function Get-ScannerServiceNames {
+  $names = @()
+  $services = Get-Service -Name 'SightlineScanner_*' -ErrorAction SilentlyContinue
+  foreach ($service in $services) {
+    $names += $service.Name
+  }
+  return $names
+}
+
+function Get-ScannerWorkEntries {
+  $entries = @()
+  if (-not (Test-Path -LiteralPath $ScannerRoot)) {
+    return $entries
+  }
+  $items = Get-ChildItem -LiteralPath $ScannerRoot -Force -ErrorAction SilentlyContinue
+  foreach ($item in $items) {
+    $entries += $item.FullName
+  }
+  return $entries
+}
+
+function Get-NewScannerItems {
+  param(
+    [string[]]$BaseServices,
+    [string[]]$BaseEntries
+  )
+  $newServices = @()
+  foreach ($name in (Get-ScannerServiceNames)) {
+    if ($BaseServices -notcontains $name) {
+      $newServices += $name
+    }
+  }
+  $newEntries = @()
+  foreach ($entry in (Get-ScannerWorkEntries)) {
+    if ($BaseEntries -notcontains $entry) {
+      $newEntries += $entry
+    }
+  }
+  return [pscustomobject]@{ Services = $newServices; Entries = $newEntries }
+}
+
+try {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+  if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this smoke test from an elevated PowerShell window (Run as Administrator). The temporary scanner service needs administrator rights.'
+  }
+  if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+    throw 'npm.cmd was not found on PATH. Install Node.js 24 or newer from https://nodejs.org/en/download.'
+  }
+  if (-not (Test-Path (Join-Path $Root 'dist\index.html'))) {
+    throw 'The UI build is missing. Run npm install and npm run build first.'
+  }
+  foreach ($file in @('scanner.ps1', 'scanner-bootstrap.ps1', 'scanner-service.cs')) {
+    if (-not (Test-Path (Join-Path $PSScriptRoot $file))) {
+      throw "Scanner file $file was not found in $PSScriptRoot."
+    }
+  }
+
+  if (-not $WmiUsername) {
+    $WmiUsername = $identity.Name
+  }
+  $securePassword = Read-Host -AsSecureString -Prompt "Windows password for $WmiUsername (used once for the WMI profile, not saved)"
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+  try {
+    $WmiPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+  } finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+  }
+  if (-not $WmiPassword) {
+    throw 'A Windows password is required to run the live WMI scan.'
+  }
+
+  $localComputer = Get-CimInstance -ClassName Win32_ComputerSystem
+  $localOs = Get-CimInstance -ClassName Win32_OperatingSystem
+  $loggedOnUser = ([string]$localComputer.UserName).Trim()
+  if (-not $loggedOnUser) {
+    throw 'Win32_ComputerSystem.UserName is empty. Sign in to Windows with a desktop session and run the smoke test again.'
+  }
+
+  $BaselineServices = @(Get-ScannerServiceNames)
+  $BaselineScannerEntries = @(Get-ScannerWorkEntries)
+  $BaselineCaptured = $true
+
+  Set-Location $Root
+
+  $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+  $listener.Stop()
+
+  New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+  $env:PORT = [string]$port
+  $env:SIGHTLINE_DATA_DIR = $TempDir
+  $env:SIGHTLINE_SCANNER_CALLBACK_URL = "http://127.0.0.1:$port"
+  $env:SIGHTLINE_SCANNER_TIMEOUT_MS = '60000'
+  $Stdout = Join-Path $TempDir 'app.log'
+  $Stderr = Join-Path $TempDir 'app-error.log'
+  $Proc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'npm start') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr -PassThru
+  $env:PORT = $OldPort
+  $env:SIGHTLINE_DATA_DIR = $OldDataDir
+  $env:SIGHTLINE_SCANNER_CALLBACK_URL = $OldScannerCallback
+  $env:SIGHTLINE_SCANNER_TIMEOUT_MS = $OldScannerTimeout
+
+  $baseUrl = "http://127.0.0.1:$port"
+  $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+  $ready = $null
+  for ($attempt = 0; $attempt -lt 60; $attempt++) {
+    if ($Proc.HasExited) {
+      throw "npm start exited with code $($Proc.ExitCode)."
+    }
+    try {
+      $ready = Invoke-RestMethod -Uri "$baseUrl/api/auth/status" -TimeoutSec 2
+      break
+    } catch {
+      Start-Sleep -Milliseconds 500
+    }
+  }
+  if (-not $ready) {
+    throw 'npm start did not answer /api/auth/status within 30 seconds.'
+  }
+  if (-not $ready.needsSetup) {
+    throw 'Expected a new database to need first-run setup.'
+  }
+  $setupBody = @{
+    username = 'smoke-admin@example.com'
+    displayName = 'Smoke Test Admin'
+    password = 'SmokeTestPass123!'
+  } | ConvertTo-Json
+  $null = Invoke-RestMethod -Uri "$baseUrl/api/auth/setup" -Method Post -ContentType 'application/json' -Body $setupBody -WebSession $session -TimeoutSec 10
+  Write-Host 'OK: Sightline is running with a temporary database.'
+
+  $credBody = @{
+    name = 'Scanner smoke test WMI profile'
+    kind = 'wmi'
+    hostHint = $Target
+    username = $WmiUsername
+    fields = @{}
+    secret = @{ password = $WmiPassword }
+  } | ConvertTo-Json -Depth 4
+  $credResult = Invoke-RestMethod -Uri "$baseUrl/api/credentials" -Method Post -ContentType 'application/json' -Body $credBody -WebSession $session -TimeoutSec 10
+  Write-Host "OK: WMI test profile created for $WmiUsername."
+
+  $scanBody = @{
+    name = 'Scanner smoke test'
+    target = $Target
+    mode = 'live'
+    profile = 'windows-wmi'
+    protocols = @('wmi')
+    credentialIds = @($credResult.credential.id)
+  } | ConvertTo-Json -Depth 4
+  $scanCreated = Invoke-RestMethod -Uri "$baseUrl/api/scans" -Method Post -ContentType 'application/json' -Body $scanBody -WebSession $session -TimeoutSec 15
+  $scanId = $scanCreated.scan.id
+  Write-Host "OK: live WMI scan $scanId started for $Target."
+
+  $scanFinished = $null
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  while ((Get-Date) -lt $deadline) {
+    $scanState = Invoke-RestMethod -Uri "$baseUrl/api/scans/$scanId" -WebSession $session -TimeoutSec 5
+    if ($scanState.status -eq 'completed' -or $scanState.status -eq 'failed') {
+      $scanFinished = $scanState
+      break
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $scanFinished) {
+    throw "Scanner smoke scan did not finish within $TimeoutSeconds seconds."
+  }
+  if ($scanFinished.status -ne 'completed') {
+    $lastLogs = @($scanFinished.logs | Select-Object -Last 6 | ForEach-Object { $_.message }) -join ' | '
+    throw "Scanner smoke scan failed: $($scanFinished.error) $lastLogs"
+  }
+  $fallbackLogs = @($scanFinished.logs | Where-Object { $_.message -match 'Local scanner .* failed:' })
+  if ($fallbackLogs.Count -gt 0) {
+    throw "The temporary scanner failed and Sightline fell back to direct WMI: $($fallbackLogs[0].message)"
+  }
+  $localScannerLogs = @($scanFinished.logs | Where-Object { $_.message -eq 'Windows inventory returned for 1 of 1 host (1 local scanner, 0 direct WMI)' })
+  if ($localScannerLogs.Count -lt 1) {
+    $wmiLogs = @($scanFinished.logs | Where-Object { $_.message -match 'Windows inventory returned|Deploying a temporary|Local scanner' } | ForEach-Object { $_.message }) -join ' | '
+    throw "The scan did not report one local scanner result. $wmiLogs"
+  }
+  Write-Host 'OK: the temporary scanner service returned the Windows facts.'
+
+  $inventory = Invoke-RestMethod -Uri "$baseUrl/api/assets?search=$Target&pageSize=50" -WebSession $session -TimeoutSec 10
+  $asset = @($inventory.items | Where-Object { $_.ip -eq $Target }) | Select-Object -First 1
+  if (-not $asset) {
+    throw "The scan did not create an asset for $Target."
+  }
+  if (@($asset.tags) -notcontains 'local-scanner') {
+    throw "The asset does not have the local-scanner tag. Tags: $(@($asset.tags) -join ', ')"
+  }
+  if (@($asset.tags) -notcontains 'wmi-verified') {
+    throw "The asset does not have the wmi-verified tag. Tags: $(@($asset.tags) -join ', ')"
+  }
+  if ($asset.hostname -ne $localComputer.Name) {
+    throw "The scanner returned hostname '$($asset.hostname)', expected '$($localComputer.Name)'."
+  }
+  if ($asset.osVersion -ne $localOs.Version) {
+    throw "The scanner returned OS version '$($asset.osVersion)', expected '$($localOs.Version)'."
+  }
+  if ($asset.loggedOnUser -ne $loggedOnUser) {
+    throw "The scanner returned logged-on user '$($asset.loggedOnUser)', expected '$loggedOnUser'."
+  }
+  Write-Host "OK: the scanner result reached asset $($asset.hostname) with OS $($asset.os) $($asset.osVersion) and logged-on user $($asset.loggedOnUser)."
+
+  $cleanedUp = $false
+  $leftovers = $null
+  $cleanupDeadline = (Get-Date).AddSeconds(30)
+  while ((Get-Date) -lt $cleanupDeadline) {
+    $leftovers = Get-NewScannerItems -BaseServices $BaselineServices -BaseEntries $BaselineScannerEntries
+    if (@($leftovers.Services).Count -eq 0 -and @($leftovers.Entries).Count -eq 0) {
+      $cleanedUp = $true
+      break
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $cleanedUp) {
+    $leftServices = @($leftovers.Services) -join ', '
+    $leftEntries = @($leftovers.Entries) -join ', '
+    throw "Temporary scanner cleanup left items behind. Services: [$leftServices]. Files: [$leftEntries]."
+  }
+  Write-Host 'OK: the temporary scanner service and its files were removed.'
+  Write-Host 'Scanner smoke test passed.'
+} catch {
+  $ExitCode = 1
+  Write-Host "FAIL: $($_.Exception.Message)" -ForegroundColor Red
+  if ($Stdout -and (Test-Path $Stdout)) {
+    Write-Host '--- app log (last 10 lines) ---'
+    Get-Content -Path $Stdout -Tail 10
+  }
+  if ($Stderr -and (Test-Path $Stderr)) {
+    $errLines = Get-Content -Path $Stderr -Tail 10
+    if ($errLines) {
+      Write-Host '--- app error log (last 10 lines) ---'
+      $errLines
+    }
+  }
+} finally {
+  if ($Proc -and -not $Proc.HasExited) {
+    & taskkill.exe /PID $Proc.Id /T /F 2>$null | Out-Null
+    Start-Sleep -Milliseconds 500
+  }
+  $env:PORT = $OldPort
+  $env:SIGHTLINE_DATA_DIR = $OldDataDir
+  $env:SIGHTLINE_SCANNER_CALLBACK_URL = $OldScannerCallback
+  $env:SIGHTLINE_SCANNER_TIMEOUT_MS = $OldScannerTimeout
+  if ($ExitCode -ne 0 -and $BaselineCaptured) {
+    try {
+      $remaining = Get-NewScannerItems -BaseServices $BaselineServices -BaseEntries $BaselineScannerEntries
+      foreach ($name in @($remaining.Services)) {
+        & sc.exe stop $name 2>$null | Out-Null
+        & sc.exe delete $name 2>$null | Out-Null
+      }
+      Start-Sleep -Milliseconds 500
+      foreach ($entry in @($remaining.Entries)) {
+        Remove-Item -LiteralPath $entry -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      if (@($remaining.Services).Count -gt 0 -or @($remaining.Entries).Count -gt 0) {
+        Write-Host 'Removed leftover scanner services and files from the failed smoke test.'
+      }
+    } catch {
+    }
+  }
+  if (Test-Path $TempDir) {
+    Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+exit $ExitCode

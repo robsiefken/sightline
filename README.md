@@ -98,6 +98,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-updater.ps
 
 The updater smoke test creates a temporary Git repository and remote, copies `auto-update.ps1` into it, and pushes a commit that changes only `auto-update.ps1`. It makes a local `package.json` edit in `allowScripts` and checks that the updater restores the file, pulls the change, logs the reload, and starts a new worker from disk. Then it makes a local `package.json` edit outside `allowScripts` and pushes a remote `package.json` change. It checks that the updater does not pull the new commit and logs the failed update check. The test checks that the supervisor starts only once and stays alive. A successful run prints `Updater smoke test passed.`
 
+To check the temporary Windows scanner service, open PowerShell as Administrator and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\smoke-test-scanner.ps1
+```
+
+The script prompts for the password of the current Windows account. Pass `-WmiUsername 'DOMAIN\user'` to use another local administrator account. It starts Sightline on a free port with a temporary database, runs a live WMI scan against `127.0.0.1`, and checks that the temporary scanner service returns local Windows facts with the `local-scanner` tag. It then waits and checks that the new `SightlineScanner_*` service and the new folder in `C:\ProgramData\Sightline\Scanner` are gone. A successful run prints `Scanner smoke test passed.`
+
 ## Automatic updates on Windows
 
 Sightline can update itself from the public GitHub repo `robsiefken/sightline`. Freebuff pushes changes to the repo. A Windows scheduled task on the laptop checks the repo every 5 minutes. When a new commit arrives, it runs `npm ci`, builds the UI and restarts Sightline.

@@ -2444,6 +2444,48 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     const replay = await call('POST', `/api/windows-scanner/${bootstrap.token}/result`, { ok: true, data: {} });
     assert.equal(replay.status, 404);
 
+    const badAction = await call('POST', `/api/assets/${asset.id}/power`, { action: 'explode' });
+    assert.equal(badAction.status, 400);
+    assert.match(badAction.json.error, /Action must be logoff, shutdown or restart/);
+    const badCredential = await call('POST', `/api/assets/${asset.id}/power`, { action: 'restart', credentialId: 'missing-profile' });
+    assert.equal(badCredential.status, 400);
+    assert.match(badCredential.json.error, /valid WMI credential profile/);
+
+    const powerChecks = [
+      { action: 'logoff', flags: 0, message: 'Log out request sent to WIN-SCANNER-API.', title: 'Log out request sent to WIN-SCANNER-API' },
+      { action: 'shutdown', flags: 1, message: 'Shut down request sent to WIN-SCANNER-API.', title: 'Shut down request sent to WIN-SCANNER-API' },
+      { action: 'restart', flags: 2, message: 'Restart request sent to WIN-SCANNER-API.', title: 'Restart request sent to WIN-SCANNER-API' },
+    ];
+    for (const [index, check] of powerChecks.entries()) {
+      const result = await call('POST', `/api/assets/${asset.id}/power`, {
+        action: check.action,
+        ...(index === 0 ? { credentialId } : {}),
+      });
+      assert.equal(result.status, 200);
+      assert.equal(result.json.ok, true);
+      assert.equal(result.json.action, check.action);
+      assert.equal(result.json.message, check.message);
+    }
+    const successfulPowerEvents = readEvents().filter((event) => event.type === 'power');
+    assert.equal(successfulPowerEvents.length, 3);
+    assert.deepEqual(successfulPowerEvents.map((event) => event.flags), [0, 1, 2]);
+    assert.ok(successfulPowerEvents.every((event) => event.target === '127.0.0.1'));
+    const poweredDetail = await call('GET', `/api/assets/${asset.id}`);
+    for (const check of powerChecks) {
+      const entry = poweredDetail.json.activity.find((item: any) => item.title === check.title);
+      assert.ok(entry);
+      assert.match(entry.detail, /WMI profile: Scanner API flow profile · 127\.0\.0\.1 · Requested by Scanner Admin$/);
+    }
+
+    fs.writeFileSync(stateFile, 'power-fail');
+    const failedPower = await call('POST', `/api/assets/${asset.id}/power`, { action: 'restart' });
+    assert.equal(failedPower.status, 502);
+    assert.match(failedPower.json.error, /Windows could not restart \(Win32Shutdown returned 3\)/);
+    const failedDetail = await call('GET', `/api/assets/${asset.id}`);
+    const failedEntry = failedDetail.json.activity.find((item: any) => item.title === 'Restart request failed for WIN-SCANNER-API');
+    assert.ok(failedEntry);
+    assert.match(failedEntry.detail, /Win32Shutdown returned 3.* · Requested by Scanner Admin$/);
+
     fs.writeFileSync(stateFile, 'timeout');
     const timeoutScan = await runScan('Scanner API flow timeout');
     assert.equal(timeoutScan.status, 'completed');
@@ -2469,6 +2511,18 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     await fingerprintServer.stop();
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('Windows power action scripts use Win32Shutdown flags and sanitize the remote host', async () => {
+  const { windowsPowerActionScript, WINDOWS_POWER_ACTION_FLAGS } = await import('../server/collectors/wmi');
+  assert.deepEqual(WINDOWS_POWER_ACTION_FLAGS, { logoff: 0, shutdown: 1, restart: 2 });
+  const local = windowsPowerActionScript('restart');
+  assert.match(local, /Get-CimInstance -ClassName Win32_OperatingSystem/);
+  assert.ok(local.includes('Invoke-CimMethod -InputObject $os -MethodName Win32Shutdown -Arguments @{ Flags = 2 }'));
+  const remote = windowsPowerActionScript('logoff', "10.0.0.9'; Remove-Item C:\\temp");
+  assert.ok(remote.includes("New-CimSession -ComputerName '10.0.0.9Remove-ItemC:temp'"));
+  assert.ok(remote.includes('Win32Shutdown -Arguments @{ Flags = 0 }'));
+  assert.throws(() => windowsPowerActionScript('explode' as any), /Unknown Windows power action/);
 });
 
 test('later scans keep manual device edits and wait for approval before replacing them', async () => {

@@ -14,6 +14,7 @@ export type Criticality = 'critical' | 'high' | 'medium' | 'low';
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export type DiscoverySource = 'snmp' | 'ssh' | 'wmi' | 'cloud' | 'network' | 'manual';
 export type Protocol = 'snmp' | 'ssh' | 'wmi' | 'cloud';
+export type WindowsPowerAction = 'logoff' | 'shutdown' | 'restart';
 export type ScanMode = 'live' | 'demo';
 
 export interface WmiRuntime {

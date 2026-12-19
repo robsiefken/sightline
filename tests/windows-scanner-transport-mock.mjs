@@ -11,10 +11,20 @@ function appendEvent(event) {
 
 function scenario() {
   try {
-    return fs.readFileSync(stateFile, 'utf8').trim() === 'timeout' ? 'timeout' : 'success';
+    const value = fs.readFileSync(stateFile, 'utf8').trim();
+    return value === 'timeout' || value === 'power-fail' ? value : 'success';
   } catch {
     return 'success';
   }
+}
+
+function isPowerAction(script) {
+  return !!script && script.includes('Win32Shutdown');
+}
+
+function powerFlags(script) {
+  const match = /Win32Shutdown[^\n]*Flags = (\d+)/.exec(String(script ?? ''));
+  return match ? Number(match[1]) : null;
 }
 
 function scannerData() {
@@ -192,6 +202,12 @@ cp.execFile = function patchedExecFile(file, args, options, callback) {
   if (isImpacket) {
     const encodedArg = argList.find((arg) => arg.includes('-EncodedCommand')) ?? argList[argList.length - 1];
     const remoteScript = decodeEncodedCommand(encodedArg);
+    if (isPowerAction(remoteScript)) {
+      const flags = powerFlags(remoteScript);
+      appendEvent({ type: 'power', target: targetFromArgs(argList), flags, scenario: scenario() });
+      setImmediate(() => callback(null, JSON.stringify({ returnValue: scenario() === 'power-fail' ? 3 : 0, flags }), ''));
+      return;
+    }
     if (isDirectQuery(remoteScript)) {
       setImmediate(() => callback(null, JSON.stringify(directWmiData()), ''));
       return;
@@ -204,7 +220,14 @@ cp.execFile = function patchedExecFile(file, args, options, callback) {
 
   if (isPowerShell) {
     const remoteCommand = options?.env?.SIGHTLINE_REMOTE_COMMAND;
-    if (argList.join(' ').includes('Win32_Process') && remoteCommand) {
+    const commandText = argList.join(' ');
+    if (isPowerAction(commandText)) {
+      const flags = powerFlags(commandText);
+      appendEvent({ type: 'power', target: '127.0.0.1', flags, scenario: scenario() });
+      setImmediate(() => callback(null, JSON.stringify({ returnValue: scenario() === 'power-fail' ? 3 : 0, flags }), ''));
+      return;
+    }
+    if (commandText.includes('Win32_Process') && remoteCommand) {
       const remoteScript = decodeEncodedCommand(remoteCommand);
       Promise.resolve(runRemoteScript(remoteScript, '127.0.0.1'))
         .then(() => callback(null, JSON.stringify({ returnValue: 0, processId: 4321 }), ''))

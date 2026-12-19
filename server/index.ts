@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetDetailsPatch, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity } from '../shared/types';
+import type { AssetDetailsPatch, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity, WindowsPowerAction } from '../shared/types';
 import { maskSecret } from './crypto';
 import {
   AuthError,
@@ -76,7 +76,7 @@ import {
   type AssetQuery,
 } from './db';
 import { resolveTargets } from './collectors/network';
-import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
+import { runAssetPowerAction, runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime, WindowsPowerActionError } from './scanner';
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
 import { lookupTool, checkPortTool, pingTool, tracerouteTool, urlStatusTool, whoisTool } from './network-tools';
@@ -482,6 +482,53 @@ app.post('/api/assets/:id/pending-changes/:field/:action', requirePermission('in
   } else addActivity('asset', `${asset.hostname} manual value kept`, withActivityActor(`Kept manual value for ${field}`, req), asset.id);
   res.json({ asset, ...state });
 });
+
+const POWER_ACTION_NAMES: Record<WindowsPowerAction, string> = { logoff: 'Log out', shutdown: 'Shut down', restart: 'Restart' };
+const POWER_ACTIONS: WindowsPowerAction[] = ['logoff', 'shutdown', 'restart'];
+
+app.post('/api/assets/:id/power', requirePermission('inventory.manage'), asyncRoute(async (req, res) => {
+  const existing = getAsset(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Asset not found.');
+  const action = str(req.body?.action, 20) as WindowsPowerAction;
+  if (!POWER_ACTIONS.includes(action)) throw new HttpError(400, 'Action must be logoff, shutdown or restart.');
+  if (!/windows/i.test(`${existing.os ?? ''} ${existing.osVersion ?? ''}`)) {
+    throw new HttpError(400, 'Power actions are only available for Windows computers.');
+  }
+  if (existing.isDemo) throw new HttpError(400, 'Sample assets cannot run power actions. Scan a real Windows computer first.');
+  const targetInput = (existing.ip || existing.hostname || '').trim();
+  if (!targetInput) throw new HttpError(400, 'This asset has no IP address or hostname to connect to.');
+  let target: string;
+  try {
+    const resolved = await resolveTargets(targetInput, {
+      privateOnly: true,
+      privateMessage: 'Power actions are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
+    });
+    if (resolved.kind === 'cidr' || resolved.kind === 'range') {
+      throw new Error('Enter a single target IPv4 address or hostname for this power action.');
+    }
+    target = resolved.targets[0];
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Could not resolve the asset address.');
+  }
+  const credentialId = str(req.body?.credentialId, 80) || undefined;
+  const label = POWER_ACTION_NAMES[action];
+  try {
+    const result = await runAssetPowerAction(existing, target, action, credentialId);
+    addActivity(
+      'asset',
+      `${label} request sent to ${existing.hostname}`,
+      withActivityActor(`WMI profile: ${result.credentialName}${existing.ip ? ` · ${existing.ip}` : ''}`, req, 'Requested by'),
+      existing.id,
+    );
+    res.json({ ok: true, action, message: result.message });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof WindowsPowerActionError && err.status === 502) {
+      addActivity('asset', `${label} request failed for ${existing.hostname}`, withActivityActor(message.slice(0, 240), req, 'Requested by'), existing.id);
+    }
+    throw new HttpError(err instanceof WindowsPowerActionError ? err.status : 502, message);
+  }
+}));
 
 app.delete('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {
   const existing = getAsset(String(req.params.id));

@@ -1,4 +1,4 @@
-import type { Asset, AssetType, DiscoverySource, PortInfo, Protocol, Scan, Severity, WmiRuntime } from '../shared/types';
+import type { Asset, AssetType, DiscoverySource, PortInfo, Protocol, Scan, Severity, WindowsPowerAction, WmiRuntime } from '../shared/types';
 import {
   type AssetInput,
   addActivity,
@@ -27,7 +27,7 @@ import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpCollectResult, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
+import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, runWindowsPowerAction, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
@@ -618,6 +618,55 @@ export function startScan(scanId: string): void {
   runner(scan)
     .catch((err) => failScan(scanId, err))
     .finally(() => activeJobs.delete(scanId));
+}
+
+export class WindowsPowerActionError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const POWER_REQUEST_LABELS: Record<WindowsPowerAction, string> = { logoff: 'Log out request', shutdown: 'Shut down request', restart: 'Restart request' };
+
+/** Pick a saved WMI profile and run one power action on a Windows target. */
+export async function runAssetPowerAction(
+  asset: Asset,
+  host: string,
+  action: WindowsPowerAction,
+  credentialId?: string,
+): Promise<{ message: string; credentialName: string }> {
+  const profiles = listCredentials().filter((c) => c.protocol === 'wmi' && !c.isDemo);
+  let selected = credentialId ? profiles.find((p) => p.id === credentialId) : undefined;
+  if (credentialId && !selected) throw new WindowsPowerActionError('Choose a valid WMI credential profile.');
+  if (!selected) {
+    const lastScan = asset.lastScanId ? getScan(asset.lastScanId) : null;
+    const scanProfileId = lastScan?.credentialIds.find((id) => profiles.some((p) => p.id === id));
+    if (scanProfileId) selected = profiles.find((p) => p.id === scanProfileId);
+  }
+  if (!selected) {
+    const keys = [asset.ip, asset.hostname, host]
+      .filter((value): value is string => !!value && !!value.trim())
+      .map((value) => value.trim().toLowerCase());
+    selected = profiles.find((p) => p.hostHint && keys.includes(p.hostHint.trim().toLowerCase()));
+  }
+  if (!selected && profiles.length === 1) selected = profiles[0];
+  if (!selected) {
+    throw new WindowsPowerActionError(profiles.length === 0
+      ? 'No real WMI credential profile is saved. Add a WMI profile in Integrations first.'
+      : 'More than one WMI credential profile is saved. Choose one or add a host hint that matches this asset.');
+  }
+  const entry = getCredentialSecret(selected.id);
+  if (!entry) throw new WindowsPowerActionError('The selected WMI credential profile no longer exists.');
+  if (!entry.credential.username) throw new WindowsPowerActionError('The selected WMI credential profile needs a username.');
+  try {
+    await runWindowsPowerAction(host, credWmiConfig(entry), action);
+  } catch (err) {
+    throw new WindowsPowerActionError(err instanceof Error ? err.message : String(err), 502);
+  }
+  touchCredential(selected.id);
+  return { message: `${POWER_REQUEST_LABELS[action]} sent to ${asset.hostname}.`, credentialName: selected.name };
 }
 
 export async function runCredentialTest(id: string, hostOverride?: string): Promise<{ ok: boolean; message: string }> {

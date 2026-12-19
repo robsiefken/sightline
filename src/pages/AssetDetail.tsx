@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
+  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, WindowsPowerAction } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, assetWebUrl, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -15,6 +15,24 @@ import {
 } from '../components/ui';
 
 interface EditForm { type: AssetType; criticality: Criticality; owner: string; location: string; department: string; notes: string; tags: string[] }
+
+const POWER_ACTION_COPY: Record<WindowsPowerAction, { title: string; confirm: string; warning: string }> = {
+  logoff: {
+    title: 'Log out the current user',
+    confirm: 'Log out user',
+    warning: 'Windows closes the desktop session for the logged-in user. Open apps may close. Save your work first.',
+  },
+  shutdown: {
+    title: 'Shut down this computer',
+    confirm: 'Shut down',
+    warning: 'Windows shuts down now. The computer stops answering until someone turns it on. Save open work first.',
+  },
+  restart: {
+    title: 'Restart this computer',
+    confirm: 'Restart',
+    warning: 'Windows restarts now. The computer is offline for a short time. Save open work first.',
+  },
+};
 
 function toForm(asset: Asset): EditForm {
   return {
@@ -276,6 +294,13 @@ export function AssetDetail() {
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
   const [busyPending, setBusyPending] = useState<string | null>(null);
   const [editDeviceOpen, setEditDeviceOpen] = useState(false);
+  const [powerAction, setPowerAction] = useState<WindowsPowerAction | null>(null);
+  const [powerProfiles, setPowerProfiles] = useState<Credential[]>([]);
+  const [powerCredentialId, setPowerCredentialId] = useState('');
+  const [powerProfilesLoading, setPowerProfilesLoading] = useState(false);
+  const [powerProfilesLoaded, setPowerProfilesLoaded] = useState(false);
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [powerError, setPowerError] = useState<string | null>(null);
 
   function load(showSpinner = false) {
     if (!id) return;
@@ -413,6 +438,51 @@ export function AssetDetail() {
 
   const tags = form?.tags ?? asset.tags;
   const canEditAll = can('inventory.manage') && can('users.manage');
+  const canViewPowerProfiles = can('integrations.view') || can('integrations.manage') || can('discovery.run');
+  const showPowerActions = isWindowsAsset && !asset.isDemo && can('inventory.manage');
+
+  function openPowerAction(action: WindowsPowerAction) {
+    setPowerAction(action);
+    setPowerError(null);
+    setPowerCredentialId('');
+    setPowerProfiles([]);
+    setPowerProfilesLoaded(false);
+    if (!canViewPowerProfiles) return;
+    setPowerProfilesLoading(true);
+    apiGet<{ items: Credential[] }>('/api/credentials')
+      .then((res) => setPowerProfiles(res.items.filter((item) => item.protocol === 'wmi' && !item.isDemo)))
+      .catch(() => setPowerProfiles([]))
+      .finally(() => {
+        setPowerProfilesLoading(false);
+        setPowerProfilesLoaded(true);
+      });
+  }
+
+  function closePowerAction() {
+    if (powerBusy) return;
+    setPowerAction(null);
+    setPowerError(null);
+  }
+
+  async function runPowerAction() {
+    if (!powerAction || powerBusy) return;
+    setPowerBusy(true);
+    setPowerError(null);
+    try {
+      const res = await apiPost<{ ok: boolean; message: string }>(`/api/assets/${asset.id}/power`, {
+        action: powerAction,
+        ...(powerCredentialId ? { credentialId: powerCredentialId } : {}),
+      });
+      toast(res.message, 'success');
+      setPowerAction(null);
+      setPowerProfiles([]);
+      bumpRefresh();
+    } catch (err) {
+      setPowerError(err instanceof Error ? err.message : 'Could not send the power action.');
+    } finally {
+      setPowerBusy(false);
+    }
+  }
 
   return (
     <div className="page-stack asset-detail">
@@ -447,6 +517,19 @@ export function AssetDetail() {
             <a className="btn btn--lime" href={webUrl} target="_blank" rel="noopener noreferrer" title={`Open ${webUrl}`}>
               <ExternalLink size={15} /> Open web page
             </a>
+          )}
+          {showPowerActions && (
+            <>
+              <button type="button" className="btn btn--dark-ghost" onClick={() => openPowerAction('logoff')} title={`Log out the current user on ${asset.hostname}`}>
+                <LogOut size={15} /> Log out user
+              </button>
+              <button type="button" className="btn btn--dark-ghost" onClick={() => openPowerAction('shutdown')} title={`Shut down ${asset.hostname}`}>
+                <Power size={15} /> Shut down
+              </button>
+              <button type="button" className="btn btn--dark-ghost" onClick={() => openPowerAction('restart')} title={`Restart ${asset.hostname}`}>
+                <RefreshCw size={15} /> Restart
+              </button>
+            </>
           )}
           {can('discovery.run') && !asset.cloudProvider && asset.ip && (
             <button type="button" className="btn btn--lime" onClick={() => openScan({ target: asset.ip ?? undefined, profile: 'deep', mode: 'live', name: `${asset.hostname} — targeted scan` })}>
@@ -1048,6 +1131,51 @@ export function AssetDetail() {
           </section>
         </aside>
       </div>
+
+      {powerAction && (
+        <Modal
+          open
+          onClose={closePowerAction}
+          title={POWER_ACTION_COPY[powerAction].title}
+          subtitle={`${asset.hostname}${asset.ip ? ` · ${asset.ip}` : ''}`}
+          icon={powerAction === 'logoff' ? <LogOut size={20} /> : powerAction === 'shutdown' ? <Power size={20} /> : <RefreshCw size={20} />}
+          size="sm"
+          footer={(
+            <>
+              <button type="button" className="btn btn--ghost" onClick={closePowerAction} disabled={powerBusy}>Cancel</button>
+              <button
+                type="button"
+                className={cx('btn', powerAction === 'logoff' ? 'btn--primary' : 'btn--ghost btn--danger-text')}
+                onClick={runPowerAction}
+                disabled={powerBusy || powerProfilesLoading || (canViewPowerProfiles && powerProfilesLoaded && powerProfiles.length === 0)}
+              >
+                {powerBusy ? <><Spinner size={15} /> Sending…</> : POWER_ACTION_COPY[powerAction].confirm}
+              </button>
+            </>
+          )}
+        >
+          <div className="scan-form">
+            <InlineNotice tone="warn">{POWER_ACTION_COPY[powerAction].warning}</InlineNotice>
+            {powerProfilesLoading ? (
+              <div className="empty-inline"><Spinner size={14} /> Loading WMI profiles…</div>
+            ) : powerProfiles.length > 0 ? (
+              <Field label="WMI credential profile" hint="Use a saved WMI account with local administrator rights on this computer.">
+                <select className="select" value={powerCredentialId} onChange={(e) => setPowerCredentialId(e.target.value)} disabled={powerBusy}>
+                  <option value="">Automatic — match the last scan or host hint</option>
+                  {powerProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name}{profile.hostHint ? ` · ${profile.hostHint}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ) : canViewPowerProfiles && powerProfilesLoaded ? (
+              <InlineNotice tone="warn">No real WMI credential profile is saved. Add a WMI profile in Integrations first.</InlineNotice>
+            ) : null}
+            {powerError && <InlineNotice tone="error">{powerError}</InlineNotice>}
+          </div>
+        </Modal>
+      )}
 
       {editDeviceOpen && canEditAll && (
         <DeviceEditModal

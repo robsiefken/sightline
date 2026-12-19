@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, InstalledApp, InstalledPrinter, IpConfiguration, MemoryModule, WindowsShare, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, InstalledPrinter, IpConfiguration, MemoryModule, WindowsPowerAction, WindowsShare, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -789,6 +789,123 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
 export async function wmiCollect(host: string, cfg: WmiConfig): Promise<WmiFact> {
   const data = await runWmiQuery(host, cfg);
   return wmiFactFromData(data, host);
+}
+
+// Win32_OperatingSystem.Win32Shutdown flags: 0 log off, 1 shut down, 2 restart.
+export const WINDOWS_POWER_ACTION_FLAGS: Record<WindowsPowerAction, number> = { logoff: 0, shutdown: 1, restart: 2 };
+export const WINDOWS_POWER_ACTION_LABELS: Record<WindowsPowerAction, string> = { logoff: 'Log out user', shutdown: 'Shut down', restart: 'Restart' };
+
+function windowsPowerActionVerb(action: WindowsPowerAction): string {
+  if (action === 'logoff') return 'log out the current user';
+  if (action === 'shutdown') return 'shut down';
+  return 'restart';
+}
+
+/** Build the PowerShell script that calls Win32Shutdown. A remote host uses a DCOM CimSession with saved credentials. */
+export function windowsPowerActionScript(action: WindowsPowerAction, remoteHost?: string): string {
+  const flags = WINDOWS_POWER_ACTION_FLAGS[action];
+  if (flags === undefined) throw new Error('Unknown Windows power action.');
+  if (!remoteHost) {
+    return `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$os = Get-CimInstance -ClassName Win32_OperatingSystem
+$r = Invoke-CimMethod -InputObject $os -MethodName Win32Shutdown -Arguments @{ Flags = ${flags} }
+[pscustomobject]@{ returnValue = [int]$r.ReturnValue; flags = ${flags} } | ConvertTo-Json -Compress
+`.trim();
+  }
+  const safeHost = remoteHost.replace(/[^a-zA-Z0-9.:-]/g, '');
+  return `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
+$cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
+$s = $null
+try {
+  $s = New-CimSession -ComputerName '${safeHost}' -Credential $cred -SessionOption (New-CimSessionOption -Protocol Dcom)
+  $os = Get-CimInstance -CimSession $s -ClassName Win32_OperatingSystem
+  $r = Invoke-CimMethod -InputObject $os -MethodName Win32Shutdown -Arguments @{ Flags = ${flags} }
+  [pscustomobject]@{ returnValue = [int]$r.ReturnValue; flags = ${flags} } | ConvertTo-Json -Compress
+} finally {
+  if ($s) { Remove-CimSession $s -ErrorAction SilentlyContinue }
+}
+`.trim();
+}
+
+function windowsPowerFailure(action: WindowsPowerAction, returnValue: number): string {
+  const reasons: Record<number, string> = {
+    2: 'Access was denied. Use an account that is a local administrator on the target.',
+    3: 'The account does not have the required privilege. Use a local administrator account on the target.',
+    5: 'The target rejected the request.',
+    8: 'Windows reported an unknown failure.',
+    21: 'The target rejected the action parameters.',
+    22: 'The required Windows service is not started.',
+  };
+  const reason = reasons[returnValue];
+  return `Windows could not ${windowsPowerActionVerb(action)} (Win32Shutdown returned ${returnValue}).${reason ? ` ${reason}` : ''}`;
+}
+
+/** Run a real Windows power action through WMI. This changes the state of the target computer. */
+export async function runWindowsPowerAction(
+  host: string,
+  cfg: WmiConfig,
+  action: WindowsPowerAction,
+  runner: typeof execFileAsync = execFileAsync,
+): Promise<{ backend: 'windows' | 'impacket'; flags: number }> {
+  const flags = WINDOWS_POWER_ACTION_FLAGS[action];
+  if (flags === undefined) throw new Error('Unknown Windows power action.');
+  const dependency = wmiDependency();
+  if (!dependency.backend || !dependency.command) throw new Error(dependency.note);
+  const timeout = cfg.timeoutMs ?? 30000;
+  const parse = (stdout: string) => {
+    const data = extractJson(stdout);
+    const returnValue = Number(data.returnValue);
+    if (returnValue !== 0) throw new Error(windowsPowerFailure(action, returnValue));
+  };
+  try {
+    if (process.platform === 'win32' && isLocalHost(host)) {
+      if (dependency.backend !== 'windows') throw new Error('Local Windows power actions need PowerShell on the Sightline host.');
+      const { stdout } = await runner(
+        dependency.command,
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsPowerActionScript(action)],
+        { timeout },
+      );
+      parse(stdout);
+      return { backend: 'windows', flags };
+    }
+    if (dependency.backend === 'windows') {
+      const { stdout } = await runner(
+        dependency.command,
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', windowsPowerActionScript(action, host)],
+        {
+          timeout,
+          env: {
+            ...process.env,
+            SIGHTLINE_WMI_PASSWORD: cfg.password,
+            SIGHTLINE_WMI_USER: cfg.domain ? `${cfg.domain}\\${cfg.username}` : cfg.username,
+          },
+        },
+      );
+      parse(stdout);
+      return { backend: 'windows', flags };
+    }
+    const targetUser = cfg.domain ? `${cfg.domain}/${cfg.username}` : cfg.username;
+    const target = `${targetUser}:${cfg.password}@${host}`;
+    const encoded = Buffer.from(windowsPowerActionScript(action), 'utf16le').toString('base64');
+    const cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+    const { stdout, stderr } = await runner(dependency.command, [target, cmd], { timeout });
+    try {
+      parse(stdout);
+    } catch (err) {
+      const detail = stderr ? stderr.split(/\r?\n/).slice(-1)[0].slice(0, 160) : '';
+      throw new Error(`${err instanceof Error ? err.message : String(err)} ${detail}`.trim());
+    }
+    return { backend: 'impacket', flags };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const hint = wmiErrorHint(message);
+    throw new Error(hint && !message.includes(hint) ? `${message} ${hint}` : message);
+  }
 }
 
 /** Launch a PowerShell script on the target through WMI. Use this for fire-and-forget commands. */

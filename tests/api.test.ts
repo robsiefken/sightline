@@ -2839,6 +2839,43 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
   }
 });
 
+test('first failed check of a new website monitor records a down alert', async () => {
+  const target = http.createServer((_req, res) => {
+    res.writeHead(503, { 'Content-Type': 'text/plain' });
+    res.end('down');
+  });
+  await new Promise<void>((resolve) => { target.listen(0, '127.0.0.1', () => resolve()); });
+  const address = target.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  try {
+    const created = await api('POST', '/api/monitors', {
+      name: 'First check failure', url: `http://127.0.0.1:${port}`, frequencyMinutes: 5, enabled: false,
+    });
+    assert.equal(created.status, 201);
+    const monitor = created.json.monitor;
+    assert.equal(monitor.status, 'pending');
+    try {
+      const failed = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+      assert.equal(failed.status, 200);
+      assert.equal(failed.json.monitor.status, 'down');
+      assert.match(failed.json.monitor.lastError, /HTTP 503/);
+
+      const alerts = await api('GET', '/api/monitors/alerts');
+      assert.equal(alerts.status, 200);
+      const downAlert = alerts.json.alerts.find((alert: any) => alert.monitorId === monitor.id);
+      assert.ok(downAlert);
+      assert.equal(downAlert.kind, 'down');
+      assert.equal(downAlert.name, 'First check failure');
+      assert.match(downAlert.detail, /HTTP 503/);
+      assert.equal(alerts.json.alerts.some((alert: any) => alert.monitorId === monitor.id && alert.kind === 'recovered'), false);
+    } finally {
+      await api('DELETE', `/api/monitors/${monitor.id}`);
+    }
+  } finally {
+    await new Promise<void>((resolve) => { target.close(() => resolve()); });
+  }
+});
+
 test('website alerts list active HTTPS certificate warnings from enabled monitors', async () => {
   const now = Date.now();
   const checkedAt = new Date(now).toISOString();

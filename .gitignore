@@ -9,3 +9,5 @@ data/.secret.key
 .env
 *.log
 .DS_Store
+
+.dev.vars

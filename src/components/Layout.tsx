@@ -32,6 +32,7 @@ const PAGE_NAMES: Record<string, string> = {
   discovery: 'Discovery',
   monitors: 'Website monitors',
   'network-tools': 'Network Tools',
+  'shared-contacts': 'Shared Contacts',
   findings: 'Findings',
   integrations: 'Integrations',
   reports: 'Reports',

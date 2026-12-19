@@ -4376,6 +4376,66 @@ test('WHOIS endpoint uses a local RDAP service for domain and IP lookups', async
   assert.equal(rdapMockRequests.every((item) => item.method === 'GET' && item.accept === 'application/rdap+json'), true);
 });
 
+test('shared contacts manager uses the Sightline session and stores contacts in its own database', async () => {
+  const anon = await request('GET', '/api/shared-contacts/session', undefined, '');
+  assert.equal(anon.status, 401);
+
+  const session = await api('GET', '/api/shared-contacts/session');
+  assert.equal(session.status, 200);
+  assert.equal(session.json.authenticated, true);
+  assert.equal(session.json.mustChangePassword, false);
+
+  const html = fs.readFileSync(path.join(ROOT, 'public/shared-contacts/index.html'), 'utf8');
+  assert.match(html, /\/shared-contacts\/app\.js/);
+  assert.match(html, /\/shared-contacts\/styles\.css/);
+
+  const created = await api('POST', '/api/shared-contacts/contacts', {
+    first_name: 'Ada', last_name: 'Lovelace', email: 'Ada@Example.com', department: 'Engineering',
+  });
+  assert.equal(created.status, 201);
+  const contact = created.json.contact;
+  assert.equal(contact.email, 'ada@example.com');
+  assert.equal(contact.sync_state, 'pending_create');
+  const id = contact.id;
+
+  const list = await api('GET', '/api/shared-contacts/contacts');
+  assert.equal(list.status, 200);
+  assert.ok(list.json.contacts.some((item: any) => item.id === id));
+
+  const updated = await api('PATCH', `/api/shared-contacts/contacts/${id}/status`, { active: false });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.json.contact.active, false);
+  assert.equal(updated.json.contact.sync_state, 'none');
+
+  const exported = await fetch(`${baseUrl}/api/shared-contacts/csv/export`, { headers: { Cookie: sessionCookie } });
+  assert.equal(exported.status, 200);
+  const csv = await exported.text();
+  assert.match(csv, /first_name,last_name,email,department,active/);
+  assert.match(csv, /Ada,Lovelace,ada@example\.com,Engineering,false/);
+
+  const imported = await fetch(`${baseUrl}/api/shared-contacts/csv/import`, {
+    method: 'POST',
+    headers: { Cookie: sessionCookie, 'Content-Type': 'text/csv; charset=utf-8' },
+    body: 'first_name,last_name,email,department,active\nGrace,Hopper,grace@example.com,Operations,true\n',
+  });
+  assert.equal(imported.status, 200);
+  const importedJson = await imported.json() as any;
+  assert.equal(importedJson.summary.inserted, 1);
+
+  const duplicate = await api('POST', '/api/shared-contacts/contacts', {
+    first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com', department: '',
+  });
+  assert.equal(duplicate.status, 409);
+
+  const removedLocal = await api('DELETE', `/api/shared-contacts/contacts/${id}`);
+  assert.equal(removedLocal.status, 200);
+  const listAfter = await api('GET', '/api/shared-contacts/contacts');
+  assert.equal(listAfter.json.contacts.some((item: any) => item.email === 'ada@example.com'), false);
+
+  const localLogin = await api('POST', '/api/shared-contacts/auth/local/login', { username: 'admin', password: 'password' });
+  assert.equal(localLogin.status, 404);
+});
+
 // This test runs last because it disables the first administrator.
 test('the last active manager cannot lose the ability to manage users', async () => {
   const roleRes = await api('POST', '/api/roles', { name: 'Access managers', permissions: ['users.manage'] });

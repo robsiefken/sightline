@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
 import {
-  Activity, CheckCircle2, Clock, FileText, Globe, Link, MapPin, Network, RotateCcw, Route, Search, Server, XCircle, ZoomIn, ZoomOut,
+  Activity, CheckCircle2, Clock, FileText, Globe, Link, MapPin, Network, RotateCcw, Route, Search, Server, Users, XCircle, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { apiPost, formatDateTime, pluralize } from '../lib/api';
 import { Field, InlineNotice, Spinner, cx } from '../components/ui';
@@ -394,6 +395,11 @@ export function NetworkTools() {
           <div className="eyebrow">Network Tools <span className="eyebrow__sep">/</span> Diagnostics</div>
           <h1>Network Tools</h1>
           <p className="page-sub">Run quick read-only checks on host names, URLs, domain records, TCP ports and network paths from the Sightline server.</p>
+        </div>
+        <div className="page-head__actions">
+          <RouterLink to="/shared-contacts" className="btn btn--primary btn--sm">
+            <Users size={15} /> Shared Contacts
+          </RouterLink>
         </div>
       </div>
 

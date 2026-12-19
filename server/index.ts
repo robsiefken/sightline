@@ -80,6 +80,7 @@ import { runAssetPowerAction, runCredentialTest, startScan, startScheduleRunner,
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
 import { lookupTool, checkPortTool, pingTool, tracerouteTool, urlStatusTool, whoisTool } from './network-tools';
+import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/runtime';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { normalizeMemoryModules } from './collectors/wmi';
 
@@ -91,9 +92,48 @@ initSchema();
 failStaleScans();
 startScheduleRunner();
 startWebsiteMonitorRunner();
+const sharedContactsTimer = startSharedContactsScheduler();
 
 const app = express();
 app.disable('x-powered-by');
+
+// Mount the Google Workspace Shared Contacts Manager API before express.json so raw CSV and
+// JSON bodies reach its own request handler unchanged. Sightline handles sign-in and access.
+app.use('/api/shared-contacts', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const chunks: Buffer[] = [];
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks);
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue;
+    headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+  }
+  const forwardedProto = Array.isArray(req.headers['x-forwarded-proto']) ? req.headers['x-forwarded-proto'][0] : req.headers['x-forwarded-proto'];
+  const proto = forwardedProto?.split(',')[0]?.trim() || req.protocol;
+  const host = req.get('host') || 'localhost';
+  const pathWithQuery = req.url.startsWith('/') ? req.url : `/${req.url}`;
+  const target = new URL(`/api${pathWithQuery}`, `${proto}://${host}`);
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    body = new Uint8Array(raw.byteLength);
+    body.set(raw);
+  }
+  const response = await sharedContacts.worker.fetch(new Request(target, { method: req.method, headers, body }), sharedContacts.env);
+  res.status(response.status);
+  response.headers.forEach((value, key) => {
+    if (key.toLowerCase() !== 'set-cookie') res.setHeader(key, value);
+  });
+  const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+  if (cookies.length > 0) res.setHeader('Set-Cookie', cookies);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.send(Buffer.from(await response.arrayBuffer()));
+}));
+
 app.use(express.json({ limit: '1mb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1108,7 +1148,11 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 });
 
 function shutdown() {
-  server.close(() => process.exit(0));
+  clearInterval(sharedContactsTimer);
+  server.close(() => {
+    sharedContacts.database.close();
+    process.exit(0);
+  });
   setTimeout(() => process.exit(0), 1500).unref();
 }
 process.on('SIGTERM', shutdown);

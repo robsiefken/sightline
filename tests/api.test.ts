@@ -34,6 +34,49 @@ let baseUrl = '';
 let sessionCookie = '';
 let rdapMockServer: http.Server | null = null;
 const rdapMockRequests: { method: string; url: string; accept: string }[] = [];
+let googleMockServer: http.Server | null = null;
+let googleMockBase = '';
+const googleMockRequests: { method: string; url: string; body: string }[] = [];
+let googleMockNextId = 1;
+
+type GoogleMockContact = { id: string; firstName: string; lastName: string; email: string; department: string };
+const googleMockImportedContacts: GoogleMockContact[] = [
+  { id: 'import-1', firstName: 'Ivy', lastName: 'Import', email: 'ivy.import@example.com', department: 'Finance' },
+  { id: 'import-2', firstName: 'Owen', lastName: 'Import', email: 'owen.import@example.com', department: 'Legal' },
+  { id: 'import-3', firstName: 'Maya', lastName: 'Import', email: 'maya.import@example.com', department: 'Research' },
+];
+
+function googleEntryXml(contact: GoogleMockContact): string {
+  const self = `${googleMockBase}/m8/feeds/contacts/example.com/full/${contact.id}`;
+  const edit = `${self}/1`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<entry xmlns="http://www.w3.org/2005/Atom" xmlns:gd="http://schemas.google.com/g/2005">
+  <id>${self}</id>
+  <title type="text">${contact.firstName} ${contact.lastName}</title>
+  <link rel="self" href="${self}" />
+  <link rel="edit" href="${edit}" />
+  <gd:name>
+    <gd:givenName>${contact.firstName}</gd:givenName>
+    <gd:familyName>${contact.lastName}</gd:familyName>
+    <gd:fullName>${contact.firstName} ${contact.lastName}</gd:fullName>
+  </gd:name>
+  <gd:email rel="http://schemas.google.com/g/2005#work" address="${contact.email}" primary="true" />
+  <gd:organization rel="http://schemas.google.com/g/2005#work">
+    <gd:orgName>${contact.department}</gd:orgName>
+    <gd:orgDepartment>${contact.department}</gd:orgDepartment>
+  </gd:organization>
+</entry>`;
+}
+
+function googleFeedXml(contacts: GoogleMockContact[], nextUrl: string | null): string {
+  const nextLink = nextUrl ? `<link rel="next" href="${nextUrl}" />` : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:gd="http://schemas.google.com/g/2005">
+  <title>Shared Contacts</title>
+  ${nextLink}
+  ${contacts.map(googleEntryXml).join('\n')}
+</feed>`;
+}
 
 function sendRdapJson(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/rdap+json', Connection: 'close' });
@@ -387,6 +430,77 @@ function parseCsv(input: string): string[][] {
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-api-test-'));
+  googleMockServer = http.createServer(async (req, res) => {
+    const url = req.url ?? '';
+    const method = req.method ?? '';
+    let body = '';
+    for await (const chunk of req) body += Buffer.from(chunk).toString('utf8');
+    googleMockRequests.push({ method, url, body });
+
+    const basePath = new URL(url, 'http://localhost').pathname;
+    if (basePath === '/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'mock-google-token' }));
+      return;
+    }
+
+    const feedPath = '/m8/feeds/contacts/example.com/full';
+    if (method === 'GET' && basePath === feedPath) {
+      const page = new URL(url, 'http://localhost').searchParams.get('page');
+      const xml = page === '2'
+        ? googleFeedXml([googleMockImportedContacts[2]], null)
+        : googleFeedXml(googleMockImportedContacts.slice(0, 2), `${googleMockBase}${feedPath}?page=2`);
+      res.writeHead(200, { 'Content-Type': 'application/atom+xml; charset=utf-8' });
+      res.end(xml);
+      return;
+    }
+    if (method === 'POST' && basePath === feedPath) {
+      const contact: GoogleMockContact = {
+        id: `created-${googleMockNextId}`, firstName: 'Mock', lastName: `Created ${googleMockNextId}`,
+        email: `created-${googleMockNextId}@example.com`, department: 'Operations',
+      };
+      googleMockNextId += 1;
+      res.writeHead(201, { 'Content-Type': 'application/atom+xml; charset=utf-8' });
+      res.end(googleEntryXml(contact));
+      return;
+    }
+
+    const editMatch = new RegExp(`^${feedPath}/([^/]+)/1$`).exec(basePath);
+    if (editMatch && method === 'PUT') {
+      const contact = googleMockImportedContacts.find((item) => item.id === editMatch[1]) ?? {
+        id: editMatch[1], firstName: 'Mock', lastName: 'Updated', email: 'updated@example.com', department: 'Operations',
+      };
+      res.writeHead(200, { 'Content-Type': 'application/atom+xml; charset=utf-8' });
+      res.end(googleEntryXml(contact));
+      return;
+    }
+    if (editMatch && method === 'DELETE') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const entryMatch = new RegExp(`^${feedPath}/([^/]+)$`).exec(basePath);
+    if (entryMatch && method === 'GET') {
+      const contact = googleMockImportedContacts.find((item) => item.id === entryMatch[1]);
+      if (!contact) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Contact not found' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/atom+xml; charset=utf-8' });
+      res.end(googleEntryXml(contact));
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Mock route not found' } }));
+  });
+  await new Promise<void>((resolve) => { googleMockServer!.listen(0, '127.0.0.1', () => resolve()); });
+  const googleAddress = googleMockServer.address();
+  const googlePort = typeof googleAddress === 'object' && googleAddress ? googleAddress.port : 0;
+  googleMockBase = `http://127.0.0.1:${googlePort}`;
+
   rdapMockServer = http.createServer((req, res) => {
     const url = req.url ?? '';
     rdapMockRequests.push({ method: req.method ?? '', url, accept: String(req.headers.accept ?? '') });
@@ -448,6 +562,12 @@ before(async () => {
       SIGHTLINE_DATA_DIR: dataDir,
       SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
       SIGHTLINE_RDAP_BASE_URL: `http://127.0.0.1:${rdapPort}`,
+      GOOGLE_DOMAIN: 'example.com',
+      GOOGLE_CLIENT_ID: 'mock-client-id',
+      GOOGLE_CLIENT_SECRET: 'mock-client-secret',
+      GOOGLE_REFRESH_TOKEN: 'mock-refresh-token',
+      GOOGLE_API_BASE_URL: googleMockBase,
+      GOOGLE_TOKEN_URL: `${googleMockBase}/token`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -489,6 +609,11 @@ after(async () => {
   if (rdapMockServer) {
     const mock = rdapMockServer;
     rdapMockServer = null;
+    await new Promise<void>((resolve) => { mock.close(() => resolve()); });
+  }
+  if (googleMockServer) {
+    const mock = googleMockServer;
+    googleMockServer = null;
     await new Promise<void>((resolve) => { mock.close(() => resolve()); });
   }
   if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
@@ -4498,6 +4623,127 @@ test('shared contacts read-only users can read contacts but cannot change them o
   const listAfter = await request('GET', '/api/shared-contacts/contacts', undefined, viewerCookie);
   assert.ok(listAfter.json.contacts.some((item: any) => item.email === 'grace@example.com'));
   assert.equal(listAfter.json.contacts.some((item: any) => item.email === 'ada@example.com'), false);
+});
+
+test('shared contacts Google import and sync use a local mock with pagination and write access control', async () => {
+  const viewerCookie = await loginCookie('contacts-viewer@example.com', 'Viewer-Password-1!');
+
+  const initial = await api('GET', '/api/shared-contacts/contacts');
+  for (const contact of initial.json.contacts) {
+    if (contact.email === 'grace@example.com') {
+      assert.equal((await api('DELETE', `/api/shared-contacts/contacts/${contact.id}`)).status, 200);
+    }
+  }
+
+  const requestsBeforeViewer = googleMockRequests.length;
+  const viewerImport = await request('POST', '/api/shared-contacts/import', {}, viewerCookie);
+  assert.equal(viewerImport.status, 403);
+  assert.match(viewerImport.json.error, /permission to edit inventory/);
+  const viewerSync = await request('POST', '/api/shared-contacts/sync', {}, viewerCookie);
+  assert.equal(viewerSync.status, 403);
+  assert.match(viewerSync.json.error, /permission to edit inventory/);
+  assert.equal(googleMockRequests.length, requestsBeforeViewer);
+
+  const feedPath = '/m8/feeds/contacts/example.com/full';
+  const firstImport = await api('POST', '/api/shared-contacts/import', {});
+  assert.equal(firstImport.status, 200);
+  assert.equal(firstImport.json.summary.total_from_google, 2);
+  assert.equal(firstImport.json.summary.inserted, 2);
+  assert.equal(firstImport.json.summary.updated, 0);
+  assert.equal(firstImport.json.summary.has_more, true);
+  const nextPageUrl = `${googleMockBase}${feedPath}?page=2`;
+  assert.equal(firstImport.json.summary.next_page_url, nextPageUrl);
+
+  const secondImport = await api('POST', '/api/shared-contacts/import', { page_url: nextPageUrl });
+  assert.equal(secondImport.status, 200);
+  assert.equal(secondImport.json.summary.total_from_google, 1);
+  assert.equal(secondImport.json.summary.inserted, 1);
+  assert.equal(secondImport.json.summary.updated, 0);
+  assert.equal(secondImport.json.summary.has_more, false);
+  assert.equal(secondImport.json.summary.next_page_url, null);
+
+  const feedGets = googleMockRequests.filter((item) => {
+    if (item.method !== 'GET') return false;
+    const parsed = new URL(item.url, 'http://localhost');
+    return parsed.pathname === feedPath;
+  });
+  assert.deepEqual(feedGets.map((item) => new URL(item.url, 'http://localhost').search), ['?max-results=100', '?page=2']);
+
+  let list = await api('GET', '/api/shared-contacts/contacts');
+  const importedByEmail = new Map<string, any>(list.json.contacts.map((contact: any) => [contact.email, contact]));
+  for (const email of ['ivy.import@example.com', 'owen.import@example.com', 'maya.import@example.com']) {
+    assert.equal(importedByEmail.get(email)?.sync_state, 'synced', `${email} must be linked after import`);
+  }
+
+  const ivy = importedByEmail.get('ivy.import@example.com');
+  assert.ok(ivy);
+  const editedIvy = await api('PUT', `/api/shared-contacts/contacts/${ivy.id}`, {
+    first_name: 'Ivy Updated', last_name: 'Import', email: 'ivy.import@example.com', department: 'Finance', active: true,
+  });
+  assert.equal(editedIvy.status, 200);
+  assert.equal(editedIvy.json.contact.sync_state, 'pending_update');
+
+  const owen = importedByEmail.get('owen.import@example.com');
+  assert.ok(owen);
+  const deactivatedOwen = await api('PATCH', `/api/shared-contacts/contacts/${owen.id}/status`, { active: false });
+  assert.equal(deactivatedOwen.status, 200);
+  assert.equal(deactivatedOwen.json.contact.sync_state, 'pending_delete');
+
+  for (let index = 1; index <= 12; index += 1) {
+    const created = await api('POST', '/api/shared-contacts/contacts', {
+      first_name: 'Sync', last_name: `User ${index}`, email: `sync.user.${index}@example.com`, department: 'Operations',
+    });
+    assert.equal(created.status, 201);
+  }
+
+  const firstSync = await api('POST', '/api/shared-contacts/sync', {});
+  assert.equal(firstSync.status, 200);
+  assert.equal(firstSync.json.summary.processed, 10);
+  assert.equal(firstSync.json.summary.created, 8);
+  assert.equal(firstSync.json.summary.updated, 1);
+  assert.equal(firstSync.json.summary.deleted, 1);
+  assert.equal(firstSync.json.summary.failed, 0);
+  assert.equal(firstSync.json.summary.has_more, true);
+  assert.equal(firstSync.json.summary.remaining, 4);
+  assert.equal(typeof firstSync.json.summary.next_after_id, 'number');
+
+  const secondSync = await api('POST', '/api/shared-contacts/sync', { after_id: firstSync.json.summary.next_after_id });
+  assert.equal(secondSync.status, 200);
+  assert.equal(secondSync.json.summary.processed, 4);
+  assert.equal(secondSync.json.summary.created, 4);
+  assert.equal(secondSync.json.summary.updated, 0);
+  assert.equal(secondSync.json.summary.deleted, 0);
+  assert.equal(secondSync.json.summary.failed, 0);
+  assert.equal(secondSync.json.summary.has_more, false);
+  assert.equal(secondSync.json.summary.remaining, 0);
+  assert.equal(secondSync.json.summary.next_after_id, null);
+
+  const googlePuts = googleMockRequests.filter((item) => item.method === 'PUT');
+  assert.equal(googlePuts.length, 1);
+  assert.match(googlePuts[0].url, /\/m8\/feeds\/contacts\/example.com\/full\/import-1\/1$/);
+  assert.match(googlePuts[0].body, /Ivy Updated/);
+  assert.match(googlePuts[0].body, /ivy\.import@example\.com/);
+  const googleDeletes = googleMockRequests.filter((item) => item.method === 'DELETE');
+  assert.equal(googleDeletes.length, 1);
+  assert.match(googleDeletes[0].url, /\/m8\/feeds\/contacts\/example.com\/full\/import-2\/1$/);
+  const googleCreates = googleMockRequests.filter((item) => {
+    if (item.method !== 'POST') return false;
+    return new URL(item.url, 'http://localhost').pathname === feedPath;
+  });
+  assert.equal(googleCreates.length, 12);
+
+  list = await api('GET', '/api/shared-contacts/contacts');
+  const finalByEmail = new Map<string, any>(list.json.contacts.map((contact: any) => [contact.email, contact]));
+  assert.equal(finalByEmail.get('ivy.import@example.com')?.first_name, 'Ivy Updated');
+  assert.equal(finalByEmail.get('ivy.import@example.com')?.sync_state, 'synced');
+  assert.equal(finalByEmail.get('owen.import@example.com')?.active, false);
+  assert.equal(finalByEmail.get('owen.import@example.com')?.sync_state, 'none');
+  for (let index = 1; index <= 12; index += 1) {
+    const contact = finalByEmail.get(`sync.user.${index}@example.com`);
+    assert.equal(contact?.active, true);
+    assert.equal(contact?.sync_state, 'synced', `sync.user.${index} must be linked after sync`);
+    assert.equal(typeof contact?.google_synced_at, 'string');
+  }
 });
 
 // This test runs last because it disables the first administrator.

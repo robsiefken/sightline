@@ -2635,3 +2635,14 @@ body::after {
 .tool-card .card__head { flex-wrap: nowrap; }
 .tool-card .card__head > div:first-child { flex: 1 1 0; }
 
+/* Users table fits tablet widths without a horizontal scrollbar */
+@media (min-width: 760px) and (max-width: 820px) {
+  .users-table { min-width: 0; }
+  .users-table th:nth-child(1) { width: 200px; }
+  .users-table th:nth-child(2) { width: 120px; }
+  .users-table th:nth-child(3) { width: 72px; }
+  .users-table th:nth-child(4) { width: 86px; }
+  .users-table th:nth-child(5) { width: 92px; }
+  .users-table th:nth-child(6) { width: 106px; }
+}
+

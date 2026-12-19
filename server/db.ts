@@ -236,6 +236,7 @@ export function initSchema(): void {
       last_http_status INTEGER,
       last_response_ms INTEGER,
       last_error TEXT,
+      last_cert_expires_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -249,6 +250,7 @@ export function initSchema(): void {
       http_status INTEGER,
       response_ms INTEGER,
       error TEXT,
+      cert_expires_at TEXT,
       FOREIGN KEY(monitor_id) REFERENCES website_monitors(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_website_checks_monitor ON website_checks(monitor_id, checked_at);
@@ -351,6 +353,15 @@ export function initSchema(): void {
   }
   if (!sessionColumns.some((column) => column.name === 'device_type')) {
     db.exec("ALTER TABLE sessions ADD COLUMN device_type TEXT NOT NULL DEFAULT ''");
+  }
+
+  const monitorColumns = db.prepare('PRAGMA table_info(website_monitors)').all() as Row[];
+  if (!monitorColumns.some((column) => column.name === 'last_cert_expires_at')) {
+    db.exec('ALTER TABLE website_monitors ADD COLUMN last_cert_expires_at TEXT');
+  }
+  const checkColumns = db.prepare('PRAGMA table_info(website_checks)').all() as Row[];
+  if (!checkColumns.some((column) => column.name === 'cert_expires_at')) {
+    db.exec('ALTER TABLE website_checks ADD COLUMN cert_expires_at TEXT');
   }
 
   const now = nowIso();
@@ -1423,6 +1434,7 @@ function rowToWebsiteCheck(row: Row): WebsiteCheck {
     httpStatus: row.http_status ?? null,
     responseMs: row.response_ms ?? null,
     error: row.error ?? null,
+    certExpiresAt: row.cert_expires_at ?? null,
   };
 }
 
@@ -1446,6 +1458,7 @@ function rowToWebsiteMonitor(row: Row): WebsiteMonitor {
     lastHttpStatus: row.last_http_status ?? null,
     lastResponseMs: row.last_response_ms ?? null,
     lastError: row.last_error ?? null,
+    lastCertExpiresAt: row.last_cert_expires_at ?? null,
     uptime24h: total ? Math.round((upCount / total) * 1000) / 10 : null,
     checks24h: total,
     recentChecks: recent,
@@ -1509,21 +1522,21 @@ export function listDueWebsiteMonitorIds(now = nowIso()): string[] {
 
 export function recordWebsiteCheck(
   monitorId: string,
-  result: { up: boolean; httpStatus: number | null; responseMs: number | null; error: string | null },
+  result: { up: boolean; httpStatus: number | null; responseMs: number | null; error: string | null; certExpiresAt: string | null },
 ): WebsiteMonitor | null {
   const row = db.prepare('SELECT frequency_minutes FROM website_monitors WHERE id = ?').get(monitorId) as Row | undefined;
   if (!row) return null;
   const checkedAt = nowIso();
   const nextCheckAt = new Date(Date.parse(checkedAt) + Number(row.frequency_minutes) * 60000).toISOString();
   db.prepare(`
-    INSERT INTO website_checks (id, monitor_id, checked_at, up, http_status, response_ms, error)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(newId('chk'), monitorId, checkedAt, result.up ? 1 : 0, result.httpStatus, result.responseMs, result.error);
+    INSERT INTO website_checks (id, monitor_id, checked_at, up, http_status, response_ms, error, cert_expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(newId('chk'), monitorId, checkedAt, result.up ? 1 : 0, result.httpStatus, result.responseMs, result.error, result.certExpiresAt);
   db.prepare(`
     UPDATE website_monitors
-    SET last_checked_at = ?, last_up = ?, last_http_status = ?, last_response_ms = ?, last_error = ?, next_check_at = ?
+    SET last_checked_at = ?, last_up = ?, last_http_status = ?, last_response_ms = ?, last_error = ?, last_cert_expires_at = COALESCE(?, last_cert_expires_at), next_check_at = ?
     WHERE id = ?
-  `).run(checkedAt, result.up ? 1 : 0, result.httpStatus, result.responseMs, result.error, nextCheckAt, monitorId);
+  `).run(checkedAt, result.up ? 1 : 0, result.httpStatus, result.responseMs, result.error, result.certExpiresAt, nextCheckAt, monitorId);
   db.prepare(`
     DELETE FROM website_checks
     WHERE monitor_id = ? AND id NOT IN (

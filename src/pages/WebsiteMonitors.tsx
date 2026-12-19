@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
-  CheckCircle2, Clock, ExternalLink, Globe, History, Pause, Pencil, Play, Plus, RefreshCw, Trash2, TriangleAlert, XCircle,
+  CheckCircle2, Clock, ExternalLink, Globe, History, Pause, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
 import type { WebsiteMonitor } from '../../shared/types';
-import { apiDelete, apiGet, apiPatch, apiPost, formatDateTime, pluralize, timeAgo } from '../lib/api';
+import { apiDelete, apiGet, apiPatch, apiPost, certificateStatus, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, Toggle, cx } from '../components/ui';
 
@@ -98,7 +98,7 @@ function MonitorFormModal({
           </div>
         </div>
         <InlineNotice tone="neutral">
-          Sightline sends one GET request per check. It marks a website <strong>Up</strong> when it returns HTTP 200 to 399 and records the status code and response time.
+          During each check, Sightline sends one GET request. It marks a website <strong>Up</strong> when it returns HTTP 200 to 399 and records the status code and response time. For <strong>https://</strong> URLs, it also reads the SSL certificate expiry date. A certificate that expires within 30 days shows a warning.
         </InlineNotice>
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
@@ -263,6 +263,7 @@ export function WebsiteMonitors() {
                     ? 'pill--danger'
                     : 'pill--amber';
               const checks = monitor.recentChecks;
+              const cert = /^https:/i.test(monitor.url) ? certificateStatus(monitor.lastCertExpiresAt) : null;
               return (
                 <article className={cx('card monitor-card', !paused && monitor.status === 'down' && 'monitor-card--down')} key={monitor.id}>
                   <div className="monitor-card__head">
@@ -295,6 +296,22 @@ export function WebsiteMonitors() {
 
                   {monitor.lastError && (
                     <div className="monitor-card__error"><TriangleAlert size={14} /><span>{monitor.lastError}</span></div>
+                  )}
+
+                  {cert && (
+                    <div className={cx(
+                      'monitor-cert',
+                      cert.tone === 'warn' && 'monitor-cert--warn',
+                      cert.tone === 'danger' && 'monitor-cert--danger',
+                      cert.tone === 'unknown' && 'monitor-cert--neutral',
+                    )}>
+                      <span className="monitor-cert__icon"><ShieldCheck size={14} /></span>
+                      <div className="monitor-cert__main">
+                        <strong>{cert.title}</strong>
+                        <span>{cert.detail}</span>
+                      </div>
+                      <span className={cx('pill', cert.pillClass)}>{cert.pill}</span>
+                    </div>
                   )}
 
                   <div className="monitor-card__meta">

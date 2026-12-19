@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import tls from 'node:tls';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
+import { certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
@@ -17,7 +18,7 @@ import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScan
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
-import { normalizeWebsiteUrl } from '../server/collectors/uptime';
+import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
 import { parsePingOutput, parseTracerouteOutput } from '../server/network-tools';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -2663,6 +2664,8 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
     assert.equal(up.json.monitor.recentChecks.length, 1);
     assert.equal(up.json.monitor.recentChecks[0].up, true);
     assert.ok(up.json.monitor.lastResponseMs >= 0);
+    assert.equal(up.json.monitor.lastCertExpiresAt, null);
+    assert.equal(up.json.monitor.recentChecks[0].certExpiresAt, null);
 
     statusCode = 503;
     const firstAlerts = await api('GET', '/api/monitors/alerts');
@@ -2731,6 +2734,127 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
     assert.equal(afterDeleteAlerts.json.alerts.some((alert: any) => alert.monitorId === monitor.id), false);
   } finally {
     await new Promise<void>((resolve) => { target.close(() => resolve()); });
+  }
+});
+
+test('website checks read HTTPS certificate expiry, store it and warn near expiry', async () => {
+  const now = Date.parse('2026-12-19T00:00:00Z');
+  assert.equal(certificateStatus('2027-03-01T00:00:00Z', now).tone, 'ok');
+  assert.equal(certificateStatus('2027-01-10T00:00:00Z', now).tone, 'warn');
+  assert.equal(certificateStatus('2026-12-25T00:00:00Z', now).tone, 'danger');
+  assert.equal(certificateStatus('2026-12-18T00:00:00Z', now).tone, 'danger');
+  assert.equal(certificateStatus(null, now).tone, 'unknown');
+  assert.match(certificateStatus('2026-12-20T00:00:00Z', now).detail, /1 day left/);
+
+  const testCert = `-----BEGIN CERTIFICATE-----
+MIIDJTCCAg2gAwIBAgIUQV8jn7TPU+suyLydSXGSJz4V1akwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxOTA5MzAyNloXDTM2MTIx
+NjA5MzAyNlowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEAgxQC6f6C+JBo6DuJLF4DSJUxiB2getWJNtk0MMdgy4J4
+dusWnqylGimFuomgitn7a4mI1Cy9+nMKLAUiDY4664yK6sE+anGSQi5BfWxJgZFH
+baK51XP36QNTMUORR6OlHLAzPby2THihOV261Eo4vO+Qn5HH3UOipPDUFzueXNvf
+FidA0qNFaz4+TuNDtjbif8qtpQjJel/aR07mgxhJssyEe+BArTLnU26L5h4xHpK9
+n2ogNNx0miMF2Ppq8RlFDKD6WSLZaIZOAvP1TT8fsDLfzKjZYeLFqx2x+m7uxvnX
+Imq7MdMgVP+eCF7Bkm+jorEaN2+u87UlGn8sw5c07wIDAQABo28wbTAdBgNVHQ4E
+FgQUujnkRMxyPLW0hiS+8u9grQK8qS0wHwYDVR0jBBgwFoAUujnkRMxyPLW0hiS+
+8u9grQK8qS0wDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SH
+BH8AAAEwDQYJKoZIhvcNAQELBQADggEBADnFrhNfaaAIboBwt10r/MQ/IYAmZ8Ut
+SzQZ2bNfjRw/21MxEwTl4gtFviQbMzNl20/xBSm0hoSTZ2yX3NK9ZnkkBgbWzEGP
+uJ5ibxq0JSOmqbAbVR+rh958Okr5PkCIHy4aRgRoXnvjJk5UElYOWlNw97MlRuJH
+RA591s/j3SYu+74Cb0ZNzorMKmhjmPdRKiw+M6OnXTM4LAid8BkdlYtDCqJT5ZkO
+7seuLpqZ9iXH7ZqFh0y965YvNSpvDgH1UnTbCQDDUxMqjB3616REX2Xc9xMKKEoh
+MZjB23DQSBzZLIbFpxIBHTURqGv5iomcoPpZYv6SxEBJc95e3Us+7vM=
+-----END CERTIFICATE-----`;
+  const testKey = `-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCDFALp/oL4kGjo
+O4ksXgNIlTGIHaB61Yk22TQwx2DLgnh26xaerKUaKYW6iaCK2ftriYjULL36cwos
+BSINjjrrjIrqwT5qcZJCLkF9bEmBkUdtornVc/fpA1MxQ5FHo6UcsDM9vLZMeKE5
+XbrUSji875CfkcfdQ6Kk8NQXO55c298WJ0DSo0VrPj5O40O2NuJ/yq2lCMl6X9pH
+TuaDGEmyzIR74ECtMudTbovmHjEekr2faiA03HSaIwXY+mrxGUUMoPpZItlohk4C
+8/VNPx+wMt/MqNlh4sWrHbH6bu7G+dciarsx0yBU/54IXsGSb6OisRo3b67ztSUa
+fyzDlzTvAgMBAAECggEAHcwExZCX0U1yq6gtDKrqcCuKMPkbLBEyugcyOAx60oh8
+Pfw/Dh8NAR+DSN5UYnwfDVkcg68QGMjh/RPFo/M7LaSrR6ZaO/RJXUYKmSpuo0eV
+RzUAradJKe0Zkk9bzT9EH3tmiphFkKizbckC2ZNtxnVnGP8YwhHH/VrJu+ZPn6gA
+i8uJhrseEdKt+HrzcQN+Y+kZuFjsM0bt7NBoQXCksnHCbszLdhq028actlCkM+4P
+f8MoWSxQEJHvejR5+vsdSfqVqyHZNlaoyoD6ZqQ3heiywrogmaZzeHYo6fiXHyDP
+fX5Ma/p8CZWseQpzY/4wX0hDK1EMhvBhW+Cn0ucsQQKBgQC3W4zX2L2zJ7x9wJ2W
+JayS9ok6+DqdlV8fBi2FJkejw0ZEeAeLoZ/9ULEzFvwL47XWWRs540fbBVvKgHxX
+VFAIzbzVBbuK0A7FLRk5FJ3/WAkKwBfLdtABw/23lV7fTNVnjAbOJ2VvaL23syLV
+Xk3kJqMz2ck119hVvCPSm9tqXwKBgQC3AjAxeANALde99VK0VeTgyA2PYYfQD/oC
+XTymPJkBb7ShZs1uKjn0p/xDuefZnNa6J13Y8bgu0m7FMH10bwZV1I/Qr0ZgopKz
+DW4NF+bASVAj1ASBOTSzW0q1AWgoo3yuBvIsKw/EB55Yl05WAxjozYcR/BznkI6w
+S938gzxfcQKBgC1NMT8jDbt11dw7+rNeG4Uz5DPtoI3OmfHQVO7QxmJvnKzN+w9E
+n4K2rREyXJOTbxnGajOjM92pNUSS+iWZbyy9qCn5gJyLSxrsSY8QyPiNh65gR4C9
+mibVhZoWDZqeIRu0PPoyQZ2FA1qfp7uP0S7NXQUyicQD0C9ejHs8hrmBAoGAU7+N
+nGXGXw1biFOG2H3iMrd59R51z1IwX/qY8Z4TiuO6ro3j/sEWKo7hU4D0x9INNb0k
+Jk5fshWcmWKaVrkkFg0jDyXWuAxNw+Cmdxl0AJTMNskkkppCMr3ZT0Hoj4hZWy5U
+jr/aBCRUY0hCkfvy3z6GzEUqWRH/KlBdstu/uhECgYBz1Rn6b+Q7JChwlrBeQ7Mn
+TMWcIuetrjIoRPPO/Jt4MxeAGwC22aU36520CpjcRo0F+i5POg7PAoux1kw3pdJH
+jTLIZgq35j6w/OmdcpMdr+zFQ+ggOE5lwtzPEhj48IMvry7sxGNKNsuEPZ5z4bEw
+Fm4ivfmHDxkn+Zzy5k/Gbg==
+-----END PRIVATE KEY-----`;
+
+  const secure = tls.createServer({ key: testKey, cert: testCert }, (socket) => {
+    socket.on('error', () => undefined);
+    socket.once('data', () => {
+      socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+    });
+  });
+  await new Promise<void>((resolve) => { secure.listen(0, '127.0.0.1', () => resolve()); });
+  const address = secure.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const previousTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  try {
+    const certExpiry = await getCertificateExpiry(`https://127.0.0.1:${port}/`, 3000);
+    assert.ok(certExpiry);
+    assert.ok(Date.parse(certExpiry) > Date.now());
+    const check = await checkWebsiteUrl(`https://127.0.0.1:${port}/`, 5000);
+    assert.equal(check.up, true);
+    assert.equal(check.certExpiresAt, certExpiry);
+    assert.equal(await getCertificateExpiry('http://127.0.0.1:1/', 1000), null);
+
+    const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+    const script = `
+import { initSchema, createWebsiteMonitor, recordWebsiteCheck, listWebsiteMonitors } from ${JSON.stringify(dbUrl)};
+initSchema();
+const monitor = createWebsiteMonitor({ name: 'Secure site', url: 'https://example.com/', frequencyMinutes: 5 });
+recordWebsiteCheck(monitor.id, { up: true, httpStatus: 200, responseMs: 12, error: null, certExpiresAt: ${JSON.stringify(certExpiry)} });
+const stored = listWebsiteMonitors().find((item) => item.id === monitor.id);
+if (!stored || stored.lastCertExpiresAt !== ${JSON.stringify(certExpiry)}) throw new Error('Certificate expiry was not stored.');
+if (stored.recentChecks[0].certExpiresAt !== ${JSON.stringify(certExpiry)}) throw new Error('Check certificate expiry was not stored.');
+recordWebsiteCheck(monitor.id, { up: false, httpStatus: null, responseMs: 10, error: 'Connection failed', certExpiresAt: null });
+const failed = listWebsiteMonitors().find((item) => item.id === monitor.id);
+if (!failed || failed.lastCertExpiresAt !== ${JSON.stringify(certExpiry)}) throw new Error('Last certificate expiry was cleared after a failed check.');
+console.log('CERT_EXPIRY_STORED');
+`;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-cert-check-'));
+    const scriptFile = path.join(tempDir, 'check.mjs');
+    fs.writeFileSync(scriptFile, script);
+    try {
+      const output = await new Promise<string>((resolve, reject) => {
+        execFile(
+          process.execPath,
+          ['--import', 'tsx', scriptFile],
+          {
+            cwd: ROOT,
+            env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+            timeout: 20000,
+          },
+          (error, stdout, stderr) => {
+            if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+            else resolve(String(stdout));
+          },
+        );
+      });
+      assert.match(output, /CERT_EXPIRY_STORED/);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  } finally {
+    if (previousTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previousTls;
+    await new Promise<void>((resolve) => { secure.close(() => resolve()); });
   }
 });
 

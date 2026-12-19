@@ -1723,6 +1723,19 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .monitor-card__stats small { font-size: 9.5px; color: var(--muted); }
 .monitor-card__error { display: flex; align-items: flex-start; gap: 6px; padding: 8px 10px; border-radius: 9px; background: var(--danger-bg); color: var(--danger); font-size: 11px; overflow-wrap: anywhere; }
 .monitor-card__error svg { flex-shrink: 0; margin-top: 1px; }
+.monitor-cert { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 11px; line-height: 1.4; }
+.monitor-cert__icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0; background: var(--ok-bg); color: var(--ok); }
+.monitor-cert__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.monitor-cert__main strong { font-size: 11.5px; font-weight: 650; overflow-wrap: anywhere; }
+.monitor-cert__main span { font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
+.monitor-cert .pill { flex-shrink: 0; }
+.monitor-cert--neutral .monitor-cert__icon { background: var(--card-2); color: var(--muted); }
+.monitor-cert--warn { border-color: #eed8aa; background: var(--warn-bg); }
+.monitor-cert--warn .monitor-cert__icon { background: #fff; color: var(--warn); }
+.monitor-cert--warn .monitor-cert__main strong { color: var(--warn); }
+.monitor-cert--danger { border-color: #f1c7c1; background: var(--danger-bg); }
+.monitor-cert--danger .monitor-cert__icon { background: #fff; color: var(--danger); }
+.monitor-cert--danger .monitor-cert__main strong { color: var(--danger); }
 .monitor-card__meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; font-size: 10.5px; color: var(--muted); }
 .monitor-card__meta span { display: inline-flex; align-items: center; gap: 4px; }
 .monitor-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }

@@ -1,8 +1,12 @@
+import net from 'node:net';
+import tls from 'node:tls';
+
 export interface WebsiteCheckResult {
   up: boolean;
   httpStatus: number | null;
   responseMs: number | null;
   error: string | null;
+  certExpiresAt: string | null;
 }
 
 /** Validate and normalize a website URL. Missing schemes default to https://. */
@@ -26,7 +30,52 @@ export function normalizeWebsiteUrl(input: string): string {
   return parsed.toString();
 }
 
-/** Send one read-only GET request. HTTP 200-399 counts as up. */
+/** Read the leaf certificate expiry date from the TLS endpoint. Returns null when it cannot be read. */
+export function getCertificateExpiry(url: string, timeoutMs = 5000): Promise<string | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return Promise.resolve(null);
+  }
+  if (parsed.protocol !== 'https:') return Promise.resolve(null);
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!host) return Promise.resolve(null);
+  const port = parsed.port ? Number(parsed.port) : 443;
+  const servername = net.isIP(host) ? undefined : host;
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = tls.connect({
+      host,
+      port,
+      ...(servername ? { servername } : {}),
+      rejectUnauthorized: false,
+      ALPNProtocols: ['http/1.1'],
+      timeout: timeoutMs,
+    });
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.once('secureConnect', () => {
+      try {
+        const cert = socket.getPeerCertificate(false);
+        const raw = cert && typeof cert === 'object' && 'valid_to' in cert ? String(cert.valid_to ?? '') : '';
+        const expires = raw ? new Date(raw) : null;
+        finish(expires && Number.isFinite(expires.getTime()) ? expires.toISOString() : null);
+      } catch {
+        finish(null);
+      }
+    });
+    socket.once('timeout', () => finish(null));
+    socket.once('error', () => finish(null));
+    socket.once('close', () => finish(null));
+  });
+}
+
+/** Send one read-only GET request. HTTP 200-399 counts as up. HTTPS URLs also report certificate expiry. */
 export async function checkWebsiteUrl(url: string, timeoutMs = 10000): Promise<WebsiteCheckResult> {
   const started = Date.now();
   const controller = new AbortController();
@@ -40,24 +89,30 @@ export async function checkWebsiteUrl(url: string, timeoutMs = 10000): Promise<W
     });
     const responseMs = Date.now() - started;
     try { await response.body?.cancel(); } catch { /* response body already closed */ }
+    const finalUrl = response.url || url;
+    let certExpiresAt: string | null = null;
+    if (finalUrl.startsWith('https:') || url.startsWith('https:')) {
+      certExpiresAt = await getCertificateExpiry(finalUrl, Math.min(timeoutMs, 5000));
+    }
     const up = response.status >= 200 && response.status < 400;
     return {
       up,
       httpStatus: response.status,
       responseMs,
       error: up ? null : `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`,
+      certExpiresAt,
     };
   } catch (err) {
     const responseMs = Date.now() - started;
     if (controller.signal.aborted) {
-      return { up: false, httpStatus: null, responseMs, error: `Request timed out after ${Math.round(timeoutMs / 1000)} seconds` };
+      return { up: false, httpStatus: null, responseMs, error: `Request timed out after ${Math.round(timeoutMs / 1000)} seconds`, certExpiresAt: null };
     }
     const cause = (err as { cause?: { code?: string } })?.cause?.code;
     const raw = err instanceof Error ? err.message : String(err);
     const message = cause
       ? `Connection failed (${cause})`
       : (raw && !/^fetch failed$/i.test(raw) ? raw : 'Could not connect to the website');
-    return { up: false, httpStatus: null, responseMs, error: message.slice(0, 240) };
+    return { up: false, httpStatus: null, responseMs, error: message.slice(0, 240), certExpiresAt: null };
   } finally {
     clearTimeout(timer);
   }

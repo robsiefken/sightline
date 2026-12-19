@@ -249,6 +249,7 @@ export interface WebsiteCheck {
   httpStatus: number | null;
   responseMs: number | null;
   error: string | null;
+  certExpiresAt: string | null;
 }
 
 export interface WebsiteMonitor {
@@ -263,6 +264,7 @@ export interface WebsiteMonitor {
   lastHttpStatus: number | null;
   lastResponseMs: number | null;
   lastError: string | null;
+  lastCertExpiresAt: string | null;
   uptime24h: number | null;
   checks24h: number;
   recentChecks: WebsiteCheck[];

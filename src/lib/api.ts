@@ -163,6 +163,60 @@ export function formatUptime(hours?: number | null): string {
   return `${days}d ${h}h`;
 }
 
+export type CertificateTone = 'ok' | 'warn' | 'danger' | 'unknown';
+
+export interface CertificateStatus {
+  tone: CertificateTone;
+  title: string;
+  detail: string;
+  pill: string;
+  pillClass: string;
+}
+
+/** Describe an SSL certificate expiry date. Warn at 30 days or less and use danger at 7 days or less. */
+export function certificateStatus(expiresAt: string | null, now = Date.now()): CertificateStatus {
+  const unknown: CertificateStatus = {
+    tone: 'unknown',
+    title: 'SSL certificate expiry is not known',
+    detail: 'Run a check to read the certificate.',
+    pill: 'Unknown',
+    pillClass: 'pill--neutral',
+  };
+  if (!expiresAt) return unknown;
+  const end = Date.parse(expiresAt);
+  if (!Number.isFinite(end)) return unknown;
+  const day = 86400000;
+  const days = Math.ceil((end - now) / day);
+  const date = formatDate(expiresAt);
+  if (days <= 0) {
+    const ago = Math.abs(Math.floor((now - end) / day));
+    return {
+      tone: 'danger',
+      title: 'SSL certificate has expired',
+      detail: ago > 0 ? `${date} · expired ${pluralize(ago, 'day')} ago` : `${date} · expired today`,
+      pill: 'Expired',
+      pillClass: 'pill--danger',
+    };
+  }
+  if (days <= 30) {
+    const urgent = days <= 7;
+    return {
+      tone: urgent ? 'danger' : 'warn',
+      title: 'SSL certificate expires soon',
+      detail: `${date} · ${pluralize(days, 'day')} left`,
+      pill: 'Expires soon',
+      pillClass: urgent ? 'pill--danger' : 'pill--amber',
+    };
+  }
+  return {
+    tone: 'ok',
+    title: `SSL certificate expires ${date}`,
+    detail: `${pluralize(days, 'day')} left`,
+    pill: 'Valid',
+    pillClass: 'pill--ok',
+  };
+}
+
 export function hostCountHint(target: string): { count: number; hostname?: boolean; error?: string } {
   const t = target.trim();
   if (!t) return { count: 0 };

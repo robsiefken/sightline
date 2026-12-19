@@ -24,9 +24,9 @@ const PROTOCOL_META: { key: CollectorProtocol; label: string; desc: string; icon
 ];
 
 const PROTOCOL_HELP: Record<CollectorProtocol, { label: string; none: string }> = {
-  snmp: { label: 'SNMP profile', none: 'None — try read-only community "public"' },
-  wmi: { label: 'WMI profile', none: 'None — skip WMI collection' },
-  ssh: { label: 'SSH profile', none: 'None — skip SSH collection' },
+  snmp: { label: 'SNMP profile', none: 'None — public community' },
+  wmi: { label: 'WMI profile', none: 'None — skip WMI' },
+  ssh: { label: 'SSH profile', none: 'None — skip SSH' },
 };
 
 export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean; prefill?: ScanPrefill; onClose: () => void; onCreated: (scan: Scan) => void }) {

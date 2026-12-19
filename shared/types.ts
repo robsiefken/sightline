@@ -72,6 +72,60 @@ export interface InstalledPrinter {
   status: string | null;
 }
 
+export type PrinterSupplyClass = 'consumed' | 'receptacle' | 'other';
+export type PrinterSupplyStatus = 'ok' | 'low' | 'empty' | 'full' | 'unknown';
+
+export interface PrinterSupply {
+  index: string;
+  name: string;
+  type: string | null;
+  color: string | null;
+  supplyClass: PrinterSupplyClass;
+  level: number | null;
+  maxCapacity: number | null;
+  percent: number | null;
+  unit: string | null;
+  status: PrinterSupplyStatus;
+}
+
+export type PrinterAlertSeverity = 'critical' | 'warning';
+
+export interface PrinterAlert {
+  index: string;
+  severity: PrinterAlertSeverity;
+  code: number | null;
+  label: string;
+  description: string | null;
+  ageSeconds: number | null;
+}
+
+export type PrinterTrayStatus = 'ok' | 'low' | 'empty' | 'check' | 'unknown';
+
+export interface PrinterTray {
+  index: string;
+  name: string;
+  media: string | null;
+  level: number | null;
+  maxCapacity: number | null;
+  percent: number | null;
+  status: PrinterTrayStatus;
+  statusLabel: string;
+}
+
+export type PrinterState = 'ready' | 'printing' | 'warming-up' | 'busy' | 'error' | 'offline' | 'unknown';
+
+export interface PrinterHealth {
+  state: PrinterState;
+  deviceStatus: string | null;
+  pageCount: number | null;
+  supplies: PrinterSupply[];
+  alerts: PrinterAlert[];
+  trays: PrinterTray[];
+  errorStates: string[];
+  panelMessage: string[];
+  collectedAt: string;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
@@ -103,6 +157,7 @@ export interface Asset {
   memoryModules: MemoryModule[];
   shares: WindowsShare[];
   printers: InstalledPrinter[];
+  printerHealth: PrinterHealth | null;
   diskGb: number | null;
   openPorts: PortInfo[];
   sources: DiscoverySource[];

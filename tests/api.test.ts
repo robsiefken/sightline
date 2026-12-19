@@ -21,6 +21,7 @@ import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScan
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
+import { buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog } from '../server/collectors/printer-info';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
 import { parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 
@@ -817,6 +818,36 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.equal(finished.status, 'completed');
   assert.ok(finished.discovered > 0);
   assert.ok(finished.logs.some((entry: any) => JSON.stringify(entry).includes('Demo lab mode')));
+
+  const demoPrinters = await api('GET', '/api/assets?type=printer&search=prn-hq-lab&pageSize=50');
+  assert.equal(demoPrinters.status, 200);
+  const demoPrinter = demoPrinters.json.items[0];
+  assert.ok(demoPrinter);
+  assert.equal(demoPrinter.printerHealth.state, 'error');
+  assert.equal(demoPrinter.printerHealth.pageCount, 48213);
+  assert.equal(demoPrinter.printerHealth.supplies.length, 5);
+  assert.equal(demoPrinter.printerHealth.supplies.find((supply: any) => supply.color === 'Cyan').status, 'low');
+  assert.equal(demoPrinter.printerHealth.alerts.length, 2);
+  assert.equal(demoPrinter.printerHealth.alerts[0].label, 'Paper jam');
+  assert.equal(demoPrinter.printerHealth.trays.find((tray: any) => tray.name === 'Tray 2').status, 'empty');
+  assert.deepEqual(demoPrinter.printerHealth.errorStates, ['Paper jam', 'Out of paper']);
+
+  const printerRescan = await api('POST', '/api/scans', {
+    name: 'API test demo printer refresh', target: demoPrinter.ip, mode: 'demo', profile: 'quick', protocols: ['snmp'],
+  });
+  assert.equal(printerRescan.status, 201);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const polled = await api('GET', `/api/scans/${printerRescan.json.scan.id}`);
+    if (polled.json.status === 'completed' || polled.json.status === 'failed') {
+      assert.equal(polled.json.status, 'completed');
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  const refreshedPrinter = await api('GET', `/api/assets/${demoPrinter.id}`);
+  assert.equal(refreshedPrinter.status, 200);
+  assert.equal(refreshedPrinter.json.asset.printerHealth.supplies.length, 5);
+  assert.equal(refreshedPrinter.json.asset.printerHealth.alerts[0].label, 'Paper jam');
 
   // A live scan can target a hostname. The server resolves it to a private IPv4 address.
   const hostCreated = await api('POST', '/api/scans', {
@@ -1787,12 +1818,20 @@ test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys, TP-Link, Ricoh and Xer
 
 interface MockSnmpScalar {
   oid: string;
-  value: string | number;
-  type?: 'string' | 'oid' | 'integer';
+  value: string | number | Buffer;
+  type?: 'string' | 'oid' | 'integer' | 'octet';
   hang?: boolean;
 }
 
-async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[]): Promise<{ close: () => Promise<void> }> {
+interface MockSnmpTable {
+  name: string;
+  oid: string;
+  indexColumn: string;
+  columns: { number: number; name: string; type?: 'string' | 'integer' | 'octet' }[];
+  rows: (string | number | Buffer)[][];
+}
+
+async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[], tables: MockSnmpTable[] = []): Promise<{ close: () => Promise<void> }> {
   const agent = snmp.createAgent(
     { port, address: '127.0.0.1', transport: 'udp4', disableAuthorization: true },
     () => undefined,
@@ -1815,6 +1854,22 @@ async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[]): Prom
       ...(scalar.hang ? { handler: () => { /* Never call done(): the vendor MIB GET must time out. */ } } : {}),
     });
     mib.setScalarValue(name, scalar.value);
+  });
+  tables.forEach((table) => {
+    mib.registerProvider({
+      name: table.name,
+      type: snmp.MibProviderType.Table,
+      oid: table.oid,
+      maxAccess: snmp.MaxAccess['not-accessible'],
+      tableColumns: table.columns.map((column) => ({
+        number: column.number,
+        name: column.name,
+        type: column.type === 'integer' ? snmp.ObjectType.Integer : snmp.ObjectType.OctetString,
+        maxAccess: snmp.MaxAccess['read-only'],
+      })),
+      tableIndex: [{ columnName: table.indexColumn }],
+    });
+    for (const row of table.rows) mib.addTableRow(table.name, row);
   });
   const socket = Object.values(agent.listener.sockets)[0];
   await new Promise<void>((resolve, reject) => {
@@ -1883,6 +1938,183 @@ test('SNMP MIB fields line reports READ, MISSING, fallback and timeout from mock
   } finally {
     await readAgent.close();
     await timeoutAgent.close();
+  }
+});
+
+test('SNMP printer health reads supplies, alerts, trays, error state and page count from mock agents', async () => {
+  const port = await freePort();
+  const agent = await startMockSnmpAgent(port, [
+    { oid: '1.3.6.1.2.1.1.1.0', type: 'string', value: 'HP LaserJet Enterprise M611dn' },
+    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.11.2.3.9.4.2.1.1.3' },
+    { oid: '1.3.6.1.2.1.1.3.0', type: 'integer', value: 360000 },
+    { oid: '1.3.6.1.2.1.1.5.0', type: 'string', value: 'mock-printer' },
+  ], [
+    {
+      name: 'mockColorant',
+      oid: '1.3.6.1.2.1.43.12.1.1',
+      indexColumn: 'prtMarkerColorantIndex',
+      columns: [
+        { number: 1, name: 'prtMarkerColorantIndex', type: 'integer' },
+        { number: 2, name: 'prtMarkerColorantMarkerIndex', type: 'integer' },
+        { number: 3, name: 'prtMarkerColorantRole', type: 'integer' },
+        { number: 4, name: 'prtMarkerColorantValue', type: 'string' },
+      ],
+      rows: [[1, 1, 3, 'black'], [2, 1, 3, 'cyan']],
+    },
+    {
+      name: 'mockSupplies',
+      oid: '1.3.6.1.2.1.43.11.1.1',
+      indexColumn: 'prtMarkerSuppliesIndex',
+      columns: [
+        { number: 1, name: 'prtMarkerSuppliesIndex', type: 'integer' },
+        { number: 2, name: 'prtMarkerSuppliesMarkerIndex', type: 'integer' },
+        { number: 3, name: 'prtMarkerSuppliesColorantIndex', type: 'integer' },
+        { number: 4, name: 'prtMarkerSuppliesClass', type: 'integer' },
+        { number: 5, name: 'prtMarkerSuppliesType', type: 'integer' },
+        { number: 6, name: 'prtMarkerSuppliesDescription', type: 'string' },
+        { number: 7, name: 'prtMarkerSuppliesSupplyUnit', type: 'integer' },
+        { number: 8, name: 'prtMarkerSuppliesMaxCapacity', type: 'integer' },
+        { number: 9, name: 'prtMarkerSuppliesLevel', type: 'integer' },
+      ],
+      rows: [
+        [1, 1, 1, 3, 21, 'Black Toner Cartridge', 19, 100, 42],
+        [2, 1, 2, 3, 21, 'Cyan Toner Cartridge', 19, 100, 7],
+        [3, 1, 0, 4, 4, 'Waste Toner Container', 19, 100, 92],
+      ],
+    },
+    {
+      name: 'mockAlerts',
+      oid: '1.3.6.1.2.1.43.18.1.1',
+      indexColumn: 'prtAlertIndex',
+      columns: [
+        { number: 1, name: 'prtAlertIndex', type: 'integer' },
+        { number: 2, name: 'prtAlertSeverityLevel', type: 'integer' },
+        { number: 3, name: 'prtAlertTrainingLevel', type: 'integer' },
+        { number: 4, name: 'prtAlertGroup', type: 'integer' },
+        { number: 5, name: 'prtAlertGroupIndex', type: 'integer' },
+        { number: 6, name: 'prtAlertLocation', type: 'integer' },
+        { number: 7, name: 'prtAlertCode', type: 'integer' },
+        { number: 8, name: 'prtAlertDescription', type: 'string' },
+        { number: 9, name: 'prtAlertTime', type: 'integer' },
+      ],
+      rows: [
+        [1, 3, 3, 9, 0, 0, 8, 'Paper jam in Tray 1', 300000],
+        [2, 4, 3, 7, 2, 0, 808, 'Tray 2 is out of paper', 354000],
+        [3, 4, 3, 9, 0, 0, 1104, 'Cyan toner is low', 350000],
+        [4, 4, 3, 9, 0, 0, 507, 'Ready to print', 355000],
+      ],
+    },
+    {
+      name: 'mockInputs',
+      oid: '1.3.6.1.2.1.43.8.2.1',
+      indexColumn: 'prtInputIndex',
+      columns: [
+        { number: 1, name: 'prtInputIndex', type: 'integer' },
+        { number: 2, name: 'prtInputType', type: 'integer' },
+        { number: 9, name: 'prtInputMaxCapacity', type: 'integer' },
+        { number: 10, name: 'prtInputCurrentLevel', type: 'integer' },
+        { number: 11, name: 'prtInputStatus', type: 'integer' },
+        { number: 12, name: 'prtInputMediaName', type: 'string' },
+        { number: 13, name: 'prtInputName', type: 'string' },
+        { number: 18, name: 'prtInputDescription', type: 'string' },
+      ],
+      rows: [
+        [1, 3, 550, 420, 0, 'A4 plain', 'Tray 1', 'Tray 1'],
+        [2, 3, 550, 0, 27, 'Letter plain', 'Tray 2', 'Tray 2'],
+      ],
+    },
+    {
+      name: 'mockMarkers',
+      oid: '1.3.6.1.2.1.43.10.2.1',
+      indexColumn: 'prtMarkerIndex',
+      columns: [
+        { number: 1, name: 'prtMarkerIndex', type: 'integer' },
+        { number: 4, name: 'prtMarkerLifeCount', type: 'integer' },
+      ],
+      rows: [[1, 48213]],
+    },
+    {
+      name: 'mockConsole',
+      oid: '1.3.6.1.2.1.43.16.5.1',
+      indexColumn: 'prtConsoleDisplayBufferIndex',
+      columns: [
+        { number: 1, name: 'prtConsoleDisplayBufferIndex', type: 'integer' },
+        { number: 2, name: 'prtConsoleDisplayBufferText', type: 'string' },
+      ],
+      rows: [[1, 'Paper Jam Tray 1'], [2, 'Open front cover']],
+    },
+    {
+      name: 'mockHrPrinter',
+      oid: '1.3.6.1.2.1.25.3.5.1',
+      indexColumn: 'hrPrinterStatus',
+      columns: [
+        { number: 1, name: 'hrPrinterStatus', type: 'integer' },
+        { number: 2, name: 'hrPrinterDetectedErrorState', type: 'octet' },
+      ],
+      rows: [[3, Buffer.from([0x44, 0x04])]],
+    },
+    {
+      name: 'mockHrDevice',
+      oid: '1.3.6.1.2.1.25.3.2.1',
+      indexColumn: 'hrDeviceIndex',
+      columns: [
+        { number: 1, name: 'hrDeviceIndex', type: 'integer' },
+        { number: 5, name: 'hrDeviceStatus', type: 'integer' },
+      ],
+      rows: [[1, 3]],
+    },
+  ]);
+  try {
+    const result = await snmpCollect('127.0.0.1', { version: 'v2c', community: 'public', port, timeoutMs: 900, retries: 0 });
+    assert.ok(result);
+    assert.equal(result.fact.type, 'printer');
+    const health = result.fact.printerHealth;
+    assert.ok(health);
+    assert.equal(health.state, 'error');
+    assert.equal(health.deviceStatus, 'warning');
+    assert.equal(health.pageCount, 48213);
+    assert.deepEqual(health.errorStates, ['Out of paper', 'Paper jam', 'Input tray empty']);
+    assert.deepEqual(health.panelMessage, ['Paper Jam Tray 1', 'Open front cover']);
+    assert.equal(health.supplies.length, 3);
+    const black = health.supplies.find((supply) => supply.color === 'Black');
+    assert.ok(black);
+    assert.equal(black.name, 'Black Toner Cartridge');
+    assert.equal(black.type, 'Toner cartridge');
+    assert.equal(black.supplyClass, 'consumed');
+    assert.equal(black.percent, 42);
+    assert.equal(black.status, 'ok');
+    const cyan = health.supplies.find((supply) => supply.color === 'Cyan');
+    assert.ok(cyan);
+    assert.equal(cyan.percent, 7);
+    assert.equal(cyan.status, 'low');
+    const waste = health.supplies.find((supply) => supply.name === 'Waste Toner Container');
+    assert.ok(waste);
+    assert.equal(waste.supplyClass, 'receptacle');
+    assert.equal(waste.percent, 92);
+    assert.equal(waste.status, 'full');
+    assert.equal(health.alerts.length, 3);
+    assert.equal(health.alerts[0].severity, 'critical');
+    assert.equal(health.alerts[0].label, 'Paper jam');
+    assert.equal(health.alerts[0].description, 'Paper jam in Tray 1');
+    assert.equal(health.alerts[0].ageSeconds, 600);
+    assert.ok(health.alerts.some((alert) => alert.label === 'Out of paper' && alert.severity === 'warning'));
+    assert.ok(health.alerts.some((alert) => alert.label === 'Toner almost empty — replace soon'));
+    assert.equal(health.alerts.some((alert) => alert.label.includes('Ready to print')), false);
+    assert.equal(health.trays.length, 2);
+    assert.deepEqual(health.trays[0], {
+      index: '1', name: 'Tray 1', media: 'A4 plain', level: 420, maxCapacity: 550, percent: 76, status: 'ok', statusLabel: 'Ready',
+    });
+    assert.equal(health.trays[1].status, 'empty');
+    assert.equal(health.trays[1].percent, 0);
+    assert.equal(result.printerLog, 'SNMP printer health for 127.0.0.1 · state error · supplies 3 (1 low, 0 empty, 1 full) · alerts 3 (1 critical, 2 warning) · trays 2 (1 empty) · pages 48213 · conditions Out of paper, Paper jam, Input tray empty');
+
+    assert.equal(decodePrinterAlertCode(30208), 'Stapler jam');
+    assert.equal(decodePrinterAlertCode(30411), 'Folder life over — replace part');
+    assert.deepEqual(decodeDetectedErrorState(Buffer.from([0x44, 0x04])), ['Out of paper', 'Paper jam', 'Input tray empty']);
+    assert.equal(buildPrinterHealth({}), null);
+    assert.equal(formatPrinterHealthLog('10.0.0.9', null), 'SNMP printer health for 10.0.0.9 · no Printer MIB or HOST-RESOURCES-MIB printer data returned');
+  } finally {
+    await agent.close();
   }
 });
 

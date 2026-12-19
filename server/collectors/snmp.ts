@@ -1,6 +1,7 @@
 import snmp from 'net-snmp';
-import type { AssetInput, AssetType, PortInfo } from '../../shared/types';
+import type { AssetInput, AssetType, PortInfo, PrinterHealth } from '../../shared/types';
 import { cleanSnmpMibValue, selectSnmpVendorMibs, type SnmpMibField, type SnmpVendorMib } from './snmp-mibs';
+import { PRINTER_WALK_OIDS, buildPrinterHealth, formatPrinterHealthLog, type PrinterWalkVarbind } from './printer-info';
 
 export interface SnmpConfig {
   version: 'v2c' | 'v3';
@@ -38,6 +39,7 @@ export interface SnmpMibDiagnostics {
 export interface SnmpCollectResult {
   fact: SnmpFact;
   mibLog: string;
+  printerLog: string | null;
 }
 
 const OIDS = {
@@ -302,6 +304,61 @@ async function readVendorMibValues(host: string, cfg: SnmpConfig, mibs: SnmpVend
   return { values: result, diagnostics };
 }
 
+function snmpWalkSubtree(host: string, cfg: SnmpConfig, baseOid: string): Promise<PrinterWalkVarbind[]> {
+  return new Promise((resolve) => {
+    let session: ReturnType<typeof createSession>;
+    try {
+      session = createSession(host, cfg);
+    } catch {
+      resolve([]);
+      return;
+    }
+    let settled = false;
+    const rows: PrinterWalkVarbind[] = [];
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      try { session.close(); } catch { /* ignore */ }
+      fn();
+    };
+    session.on('error', () => finish(() => resolve(rows)));
+    const feedCb = (varbinds: { oid: string; value: unknown }[]) => {
+      for (const vb of varbinds) {
+        if (!vb || snmp.isVarbindError(vb as any)) continue;
+        if (!vb.oid || !vb.oid.startsWith(`${baseOid}.`)) continue;
+        rows.push({ oid: vb.oid, value: vb.value });
+        if (rows.length >= 250) return true;
+      }
+      return false;
+    };
+    const doneCb = () => finish(() => resolve(rows));
+    try {
+      session.subtree(baseOid, 20, feedCb, doneCb);
+    } catch {
+      finish(() => resolve(rows));
+    }
+  });
+}
+
+async function readPrinterHealth(host: string, cfg: SnmpConfig, sysUpTime: number | null): Promise<PrinterHealth | null> {
+  const walkCfg: SnmpConfig = {
+    ...cfg,
+    timeoutMs: Math.min(cfg.timeoutMs ?? 2000, 1800),
+    retries: 0,
+  };
+  const [supplies, colorants, alerts, inputs, pageCount, console, hrPrinter, hrDeviceStatus] = await Promise.all([
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.supplies),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.colorants),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.alerts),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.inputs),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.pageCount),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.console),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.hrPrinter),
+    snmpWalkSubtree(host, walkCfg, PRINTER_WALK_OIDS.hrDeviceStatus),
+  ]);
+  return buildPrinterHealth({ supplies, colorants, alerts, inputs, pageCount, console, hrPrinter, hrDeviceStatus }, sysUpTime);
+}
+
 function shortLogValue(value: string): string {
   const clean = value.replace(/\s+/g, ' ').trim();
   return clean.length > 64 ? `${clean.slice(0, 61)}...` : clean;
@@ -348,6 +405,8 @@ export async function snmpCollect(host: string, cfg: SnmpConfig): Promise<SnmpCo
   const hostname = (sys.sysName || '').trim() || host;
   const uptimeHours = sys.sysUpTime !== null ? Math.max(0, Math.round(sys.sysUpTime / 100 / 3600)) : null;
   const ports: PortInfo[] = [{ port: cfg.port ?? 161, protocol: 'udp', service: 'snmp' }];
+  const printerHealth = classified.type === 'printer' ? await readPrinterHealth(host, cfg, sys.sysUpTime) : null;
+  const printerLog = classified.type === 'printer' ? formatPrinterHealthLog(host, printerHealth) : null;
   return {
     fact: {
       hostname,
@@ -361,11 +420,13 @@ export async function snmpCollect(host: string, cfg: SnmpConfig): Promise<SnmpCo
       firmware,
       uptimeHours,
       location: sys.sysLocation ? sys.sysLocation.trim() : null,
+      ...(printerHealth ? { printerHealth } : {}),
       openPorts: ports,
       sources: ['snmp'],
       tags: ['snmp-verified'],
     },
     mibLog: formatSnmpMibLog(host, sys.sysObjectID, vendor.diagnostics, { model, serial, firmware }),
+    printerLog,
   };
 }
 

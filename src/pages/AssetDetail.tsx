@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -189,6 +189,81 @@ function pendingSourceLabel(source: DiscoverySource): string {
   return SOURCE_DESCRIPTION[source];
 }
 
+function printerStateLabel(state: PrinterHealth['state']): string {
+  if (state === 'ready') return 'Ready';
+  if (state === 'printing') return 'Printing';
+  if (state === 'warming-up') return 'Warming up';
+  if (state === 'busy') return 'Busy';
+  if (state === 'error') return 'Error';
+  if (state === 'offline') return 'Offline';
+  return 'Unknown';
+}
+
+function printerStatePillClass(state: PrinterHealth['state']): string {
+  if (state === 'ready') return 'pill--ok';
+  if (state === 'printing') return 'pill--info';
+  if (state === 'warming-up' || state === 'busy') return 'pill--amber';
+  if (state === 'error' || state === 'offline') return 'pill--danger';
+  return 'pill--neutral';
+}
+
+function alertAgeText(seconds: number | null): string | null {
+  if (seconds === null) return null;
+  if (seconds <= 1) return 'just now';
+  if (seconds < 60) return `${Math.round(seconds)} sec ago`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} d ago`;
+}
+
+function supplyLevelText(supply: PrinterSupply): string {
+  if (supply.percent !== null) return `${supply.percent}%`;
+  if (supply.level === -3) return 'Some remaining';
+  if (supply.level === 0) return 'Empty';
+  if (supply.level !== null && supply.level > 0) {
+    return supply.unit && supply.unit !== 'percent' ? `${supply.level} ${supply.unit}` : String(supply.level);
+  }
+  return 'Unknown';
+}
+
+function supplyStatusLabel(status: PrinterSupply['status']): string {
+  if (status === 'low') return 'Low';
+  if (status === 'empty') return 'Empty';
+  if (status === 'full') return 'Full — replace';
+  return 'Unknown';
+}
+
+function supplyStatusPillClass(status: PrinterSupply['status']): string {
+  if (status === 'low') return 'pill--amber';
+  if (status === 'empty' || status === 'full') return 'pill--danger';
+  return 'pill--neutral';
+}
+
+function supplyMeterClass(supply: PrinterSupply): string {
+  if (supply.percent === null || supply.status === 'unknown') return 'printer-meter__fill--unknown';
+  if (supply.status === 'empty' || supply.status === 'full' || supply.percent <= 5) return 'printer-meter__fill--danger';
+  if (supply.status === 'low' || (supply.supplyClass === 'receptacle' && supply.percent >= 75)) return 'printer-meter__fill--amber';
+  return 'printer-meter__fill--ok';
+}
+
+function trayLevelText(tray: PrinterTray): string {
+  if (tray.percent !== null) return `${tray.percent}%`;
+  if (tray.level === 0) return 'Empty';
+  if (tray.level === -3) return 'Some paper';
+  if (tray.level !== null && tray.level > 0 && tray.maxCapacity !== null && tray.maxCapacity > 0) {
+    return `${tray.level} / ${tray.maxCapacity}`;
+  }
+  if (tray.level !== null && tray.level > 0) return String(tray.level);
+  return 'Unknown';
+}
+
+function trayStatusPillClass(status: PrinterTray['status']): string {
+  if (status === 'ok') return 'pill--ok';
+  if (status === 'empty') return 'pill--danger';
+  if (status === 'low' || status === 'check') return 'pill--amber';
+  return 'pill--neutral';
+}
+
 export function AssetDetail() {
   const { id } = useParams<{ id: string }>();
   const { openScan, toast, bumpRefresh, refreshTick, can } = useAppActions();
@@ -246,6 +321,7 @@ export function AssetDetail() {
   const installedApps = asset.installedApps ?? [];
   const shares = asset.shares ?? [];
   const printers = asset.printers ?? [];
+  const printerHealth = asset.printerHealth ?? null;
   const localPrinters = printers.filter((printer) => printer.kind === 'local').length;
   const networkPrinters = printers.filter((printer) => printer.kind === 'network').length;
   const memoryModules = asset.memoryModules ?? [];
@@ -484,6 +560,133 @@ export function AssetDetail() {
               </>
             )}
           </section>
+
+          {printerHealth && (
+            <section className="card">
+              <div className="card__head">
+                <div>
+                  <h2 className="card__title">Printer health</h2>
+                  <p className="card__sub">Toner, paper, errors and page count from SNMP Printer MIB</p>
+                </div>
+                <div className="card-head-actions">
+                  <span className={cx('pill', printerStatePillClass(printerHealth.state))}>{printerStateLabel(printerHealth.state)}</span>
+                  <span className="card__stamp"><RefreshCw size={12} /> Read {timeAgo(printerHealth.collectedAt)}</span>
+                </div>
+              </div>
+              <div className="fact-grid printer-health__summary">
+                <Fact label="Printer state" value={printerStateLabel(printerHealth.state)} />
+                <Fact label="Device status" value={printerHealth.deviceStatus ? printerHealth.deviceStatus.charAt(0).toUpperCase() + printerHealth.deviceStatus.slice(1) : 'Unknown'} />
+                <Fact label="Total pages" value={printerHealth.pageCount !== null ? printerHealth.pageCount.toLocaleString() : 'Unknown'} />
+                <Fact label="Active alerts" value={String(printerHealth.alerts.length)} />
+              </div>
+
+              {printerHealth.panelMessage.length > 0 && (
+                <div className="printer-panel-message">
+                  <span className="micro-label">Control panel</span>
+                  <div className="printer-panel-lines">
+                    {printerHealth.panelMessage.map((line, index) => <span key={`${line}-${index}`} className="mono">{line}</span>)}
+                  </div>
+                </div>
+              )}
+
+              {printerHealth.errorStates.length > 0 && (
+                <>
+                  <div className="ports-head">
+                    <h3>Detected conditions</h3>
+                    <span className="muted">From the printer error state sensor</span>
+                  </div>
+                  <div className="printer-chip-list">
+                    {printerHealth.errorStates.map((condition) => (
+                      <span
+                        key={condition}
+                        className={cx('pill', /jam|out of paper|no toner|no paper|door open|service requested|offline|missing|input tray empty|tray full/i.test(condition) ? 'pill--danger' : 'pill--amber')}
+                      >
+                        {condition}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <div className="ports-head">
+                <h3>Active alerts</h3>
+                <span className="muted">{printerHealth.alerts.length ? `${printerHealth.alerts.filter((alert) => alert.severity === 'critical').length} critical · ${printerHealth.alerts.filter((alert) => alert.severity === 'warning').length} warning` : 'No active alerts'}</span>
+              </div>
+              {printerHealth.alerts.length === 0 ? (
+                <div className="empty-inline">No active errors reported by this printer.</div>
+              ) : (
+                <div className="printer-alert-list">
+                  {printerHealth.alerts.map((alert) => (
+                    <div className={cx('printer-alert-row', alert.severity === 'critical' && 'printer-alert-row--critical')} key={`${alert.index}-${alert.code ?? 'alert'}`}>
+                      <span className={cx('pill', alert.severity === 'critical' ? 'pill--danger' : 'pill--amber')}>{alert.severity === 'critical' ? 'Critical' : 'Warning'}</span>
+                      <div className="printer-alert-row__body">
+                        <strong>{alert.label}</strong>
+                        {alert.description && <p>{alert.description}</p>}
+                      </div>
+                      {alertAgeText(alert.ageSeconds) && <span className="printer-alert-row__age">{alertAgeText(alert.ageSeconds)}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="ports-head">
+                <h3>Supplies</h3>
+                <span className="muted">{printerHealth.supplies.length ? `${pluralize(printerHealth.supplies.length, 'item')} tracked · ${printerHealth.supplies.filter((supply) => supply.status === 'low').length} low` : 'No supply data'}</span>
+              </div>
+              {printerHealth.supplies.length === 0 ? (
+                <div className="empty-inline">No supply levels were reported. This printer may not support the Printer MIB supply table.</div>
+              ) : (
+                <div className="printer-supply-list">
+                  {printerHealth.supplies.map((supply) => (
+                    <div className="printer-supply-row" key={`${supply.index}-${supply.name}`}>
+                      <div className="printer-supply-row__head">
+                        <span className="printer-supply-row__name">
+                          {supply.color && <span className={cx('printer-color-dot', `printer-color-dot--${supply.color.toLowerCase().replace(/[^a-z]/g, '')}`)} />}
+                          {supply.name}
+                          {supply.type && <small>{supply.type}</small>}
+                        </span>
+                        <span className="printer-supply-row__level">{supplyLevelText(supply)}</span>
+                        {supply.status !== 'ok' && supply.status !== 'unknown' && (
+                          <span className={cx('pill', supplyStatusPillClass(supply.status))}>{supplyStatusLabel(supply.status)}</span>
+                        )}
+                      </div>
+                      <div className="printer-meter" role="progressbar" aria-label={`${supply.name} level`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={supply.percent ?? undefined}>
+                        <span className={cx('printer-meter__fill', supplyMeterClass(supply))} style={{ width: `${supply.percent ?? 0}%` }} />
+                      </div>
+                      {supply.level !== null && supply.level >= 0 && supply.maxCapacity !== null && supply.maxCapacity > 0 && supply.unit && supply.unit !== 'percent' && (
+                        <small className="printer-supply-row__raw">{supply.level} / {supply.maxCapacity} {supply.unit}</small>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {printerHealth.trays.length > 0 && (
+                <>
+                  <div className="ports-head">
+                    <h3>Paper trays</h3>
+                    <span className="muted">{pluralize(printerHealth.trays.length, 'tray')} · {printerHealth.trays.filter((tray) => tray.status === 'empty').length} empty</span>
+                  </div>
+                  <div className="printer-tray-list">
+                    <div className="printer-tray-row printer-tray-row--head">
+                      <span>Tray</span>
+                      <span>Paper</span>
+                      <span>Level</span>
+                      <span>Status</span>
+                    </div>
+                    {printerHealth.trays.map((tray) => (
+                      <div className="printer-tray-row" key={`${tray.index}-${tray.name}`}>
+                        <span className="printer-tray-row__name">{tray.name}</span>
+                        <span>{tray.media ?? '—'}</span>
+                        <span>{trayLevelText(tray)}</span>
+                        <span><span className={cx('pill', trayStatusPillClass(tray.status))}>{tray.statusLabel}</span></span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
 
           {(isWindowsAsset || installedApps.length > 0) && (
             <section className="card">

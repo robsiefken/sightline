@@ -83,6 +83,7 @@ function mergeFacts(base: NetworkFact, incoming: AssetInput, source: 'snmp' | 's
   if (Array.isArray(incoming.printers)) {
     next.printers = normalizeInstalledPrinters(incoming.printers);
   }
+  if (incoming.printerHealth) next.printerHealth = incoming.printerHealth;
   const incomingHost = incoming.hostname?.trim();
   if (incomingHost && incomingHost !== base.ip) next.hostname = incomingHost;
   if (incoming.type) {
@@ -210,12 +211,13 @@ async function runLiveScan(scan: Scan): Promise<void> {
       } catch { /* no agent or auth failed */ }
       snmpDone += 1;
       updateScan(scanId, { progress: 40 + Math.round((snmpDone / total) * 28) });
-      return { ip, fact: result?.fact ?? null, mibLog: result?.mibLog ?? null };
+      return { ip, fact: result?.fact ?? null, mibLog: result?.mibLog ?? null, printerLog: result?.printerLog ?? null };
     });
     for (const r of snmpResponses) if (r.fact) {
       snmpFacts.set(r.ip, r.fact);
       if (!responsive.has(r.ip)) responsive.set(r.ip, []);
       if (r.mibLog) await log(scanId, r.mibLog, /\bMISSING\b/.test(r.mibLog) ? 'warn' : 'info');
+      if (r.printerLog) await log(scanId, r.printerLog, /no Printer MIB/.test(r.printerLog) ? 'warn' : 'info');
     }
     await log(scanId, snmpFacts.size ? `SNMP replied from ${snmpFacts.size} device${snmpFacts.size === 1 ? '' : 's'}` : 'No SNMP agents replied with the selected profile', snmpFacts.size ? 'info' : 'warn');
   }
@@ -417,6 +419,7 @@ interface DemoSpec {
   tags: string[];
   memoryGb?: number;
   memoryModules?: Asset['memoryModules'];
+  printerHealth?: Asset['printerHealth'];
   diskGb?: number;
   cpuModel?: string;
   cpuCores?: number;
@@ -439,6 +442,27 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
       hostname: `prn-hq-lab-${octet}`, type: 'printer', manufacturer: 'HP', model: 'LaserJet Enterprise M611dn', os: 'HP FutureSmart', osVersion: '5.7', criticality: 'low',
       protocol: 'snmp', department: 'Facilities', tags: ['demo-lab', 'printer'], memoryGb: 1, uptimeHours: 310, status: 'online',
       ports: [{ port: 80, protocol: 'tcp', service: 'http', product: 'HP Embedded Web Server' }, { port: 443, protocol: 'tcp', service: 'https' }, { port: 515, protocol: 'tcp', service: 'printer' }, { port: 631, protocol: 'tcp', service: 'ipp' }, { port: 9100, protocol: 'tcp', service: 'pdl-datastream' }, { port: 161, protocol: 'udp', service: 'snmp' }],
+      printerHealth: {
+        state: 'error', deviceStatus: 'warning', pageCount: 48213,
+        supplies: [
+          { index: '1', name: 'Black Toner Cartridge', type: 'Toner cartridge', color: 'Black', supplyClass: 'consumed', level: 42, maxCapacity: 100, percent: 42, unit: 'percent', status: 'ok' },
+          { index: '2', name: 'Cyan Toner Cartridge', type: 'Toner cartridge', color: 'Cyan', supplyClass: 'consumed', level: 7, maxCapacity: 100, percent: 7, unit: 'percent', status: 'low' },
+          { index: '3', name: 'Magenta Toner Cartridge', type: 'Toner cartridge', color: 'Magenta', supplyClass: 'consumed', level: 28, maxCapacity: 100, percent: 28, unit: 'percent', status: 'ok' },
+          { index: '4', name: 'Yellow Toner Cartridge', type: 'Toner cartridge', color: 'Yellow', supplyClass: 'consumed', level: 61, maxCapacity: 100, percent: 61, unit: 'percent', status: 'ok' },
+          { index: '5', name: 'Waste Toner Container', type: 'Waste toner', color: null, supplyClass: 'receptacle', level: 65, maxCapacity: 100, percent: 65, unit: 'percent', status: 'ok' },
+        ],
+        alerts: [
+          { index: '1', severity: 'critical', code: 8, label: 'Paper jam', description: 'Paper jam in Tray 1', ageSeconds: 120 },
+          { index: '2', severity: 'warning', code: 1104, label: 'Toner almost empty — replace soon', description: 'Cyan toner cartridge is low', ageSeconds: 3600 },
+        ],
+        trays: [
+          { index: '1', name: 'Tray 1', media: 'A4 plain', level: 420, maxCapacity: 550, percent: 76, status: 'ok', statusLabel: 'Ready' },
+          { index: '2', name: 'Tray 2', media: 'Letter plain', level: 0, maxCapacity: 550, percent: 0, status: 'empty', statusLabel: 'Empty' },
+        ],
+        errorStates: ['Paper jam', 'Out of paper'],
+        panelMessage: ['Paper Jam Tray 1', 'Open front cover'],
+        collectedAt: nowIso(),
+      },
     },
     {
       hostname: `app-lab-${octet}`, type: 'server', manufacturer: 'Dell', model: 'PowerEdge R660', os: 'Ubuntu', osVersion: '22.04.5 LTS', criticality: 'high',
@@ -467,7 +491,7 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
       hostname: existing.hostname, type: existing.type, manufacturer: existing.manufacturer ?? 'Unknown', model: existing.model ?? 'Unknown device',
       os: existing.os ?? '', osVersion: existing.osVersion ?? '', criticality: existing.criticality === 'critical' ? 'high' : (existing.criticality as 'low' | 'medium' | 'high'),
       protocol: existing.sources[0] ?? 'network', department: existing.department ?? 'Unassigned', tags: ['demo-lab'], ports: existing.openPorts,
-      memoryGb: existing.memoryGb ?? undefined, memoryModules: existing.memoryModules ?? undefined, diskGb: existing.diskGb ?? undefined, cpuModel: existing.cpuModel ?? undefined, cpuCores: existing.cpuCores ?? undefined,
+      memoryGb: existing.memoryGb ?? undefined, memoryModules: existing.memoryModules ?? undefined, printerHealth: existing.printerHealth ?? undefined, diskGb: existing.diskGb ?? undefined, cpuModel: existing.cpuModel ?? undefined, cpuCores: existing.cpuCores ?? undefined,
       uptimeHours: existing.uptimeHours ?? undefined,
     }];
   }
@@ -544,6 +568,7 @@ async function runDemoScan(scan: Scan): Promise<void> {
       uptimeHours: spec.uptimeHours ?? null,
       memoryGb: spec.memoryGb ?? null,
       memoryModules: spec.memoryModules ?? [],
+      printerHealth: spec.printerHealth ?? null,
       diskGb: spec.diskGb ?? null,
       cpuModel: spec.cpuModel ?? null,
       cpuCores: spec.cpuCores ?? null,

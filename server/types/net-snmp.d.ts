@@ -7,10 +7,18 @@ declare module 'net-snmp' {
     version?: number;
   }
   interface Varbind {
+    oid: string;
     value: unknown;
+    type?: number;
   }
   interface Session {
     get(oids: string[], callback: (error: Error | null, varbinds: Varbind[]) => void): void;
+    subtree(
+      oid: string,
+      maxRepetitions: number,
+      feedCb: (varbinds: Varbind[]) => boolean | void,
+      doneCb: (error: Error | null) => void,
+    ): void;
     close(): void;
     on(event: string, listener: (...args: any[]) => void): this;
   }
@@ -26,9 +34,25 @@ declare module 'net-snmp' {
     maxAccess: number;
     handler?: (request: MibRequest) => void;
   }
+  interface TableColumn {
+    number: number;
+    name: string;
+    type: number;
+    maxAccess?: number;
+  }
+  interface TableProvider {
+    name: string;
+    type: number;
+    oid: string;
+    maxAccess?: number;
+    tableColumns: TableColumn[];
+    tableIndex?: { columnName: string; foreign?: string }[];
+    handler?: (request: MibRequest) => void;
+  }
   interface Mib {
-    registerProvider(provider: ScalarProvider): void;
+    registerProvider(provider: ScalarProvider | TableProvider): void;
     setScalarValue(name: string, value: unknown): void;
+    addTableRow(name: string, row: unknown[]): void;
   }
   interface AgentOptions {
     port?: number;

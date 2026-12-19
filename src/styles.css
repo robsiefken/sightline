@@ -2646,3 +2646,21 @@ body::after {
   .users-table th:nth-child(6) { width: 106px; }
 }
 
+/* Lower blur cost on phones and tablets */
+@media (max-width: 820px) {
+  body::after { filter: none; animation: none; }
+  :root { --glass-blur: 12px; }
+  .sidebar, .topbar, .stat-hero, .asset-hero, .scan-console, .report-banner, .trust-band, .gap-card, .modal, .alerts-menu, .account-menu, .auth-card, .toast, .chart-tooltip {
+    -webkit-backdrop-filter: blur(12px) saturate(130%);
+    backdrop-filter: blur(12px) saturate(130%);
+  }
+  .card, .kpi-card, .sev-card, .access-summary {
+    -webkit-backdrop-filter: blur(12px) saturate(130%);
+    backdrop-filter: blur(12px) saturate(130%);
+  }
+  .btn--secondary, .status-tabs, .tool-picker__btn:not(.is-active), .input, .textarea, .select, .filter-search, .topbar__search, .mode-option, .protocol-toggle, .workspace-card, .collector-card {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+

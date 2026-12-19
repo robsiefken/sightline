@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, Lock, ShieldCheck, UserRound, X } from 'lucide-react';
+import { ArrowRight, X } from 'lucide-react';
 import type { AuthUser } from '../../shared/auth';
 import { PASSWORD_HINT, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
 import { apiPost } from '../lib/api';
@@ -118,16 +118,6 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
             </button>
           </form>
         </div>
-
-        <aside className="auth-card__aside">
-          <span className="auth-pill"><ShieldCheck size={14} /> Local access control</span>
-          <h2>Each user gets a role. Each role gets permissions.</h2>
-          <ul className="auth-points">
-            <li><Lock size={16} /><span>Passwords are hashed with scrypt. Sign-in sessions use HTTP-only cookies.</span></li>
-            <li><UserRound size={16} /><span>Built-in Administrator, Technician and Viewer roles. Create custom roles for other duties.</span></li>
-            <li><ShieldCheck size={16} /><span>API routes check permissions on every request.</span></li>
-          </ul>
-        </aside>
       </div>
       <p className="auth-foot">Sightline v1.0 · Local workspace</p>
     </div>

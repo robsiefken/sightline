@@ -24,6 +24,8 @@ import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/sn
 import { buildPrinterFindings, buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog, normalizePrinterHealth } from '../server/collectors/printer-info';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
 import { clearGeoCache, lookupIpGeo, parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
+import sharedContactsWorker from '../server/shared-contacts/index';
+import { openLocalDatabase } from '../server/shared-contacts/sqlite';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -4743,6 +4745,228 @@ test('shared contacts Google import and sync use a local mock with pagination an
     assert.equal(contact?.active, true);
     assert.equal(contact?.sync_state, 'synced', `sync.user.${index} must be linked after sync`);
     assert.equal(typeof contact?.google_synced_at, 'string');
+  }
+});
+
+test('shared contacts Google settings validate input, persist overrides and keep secrets private', async () => {
+  const initial = await api('GET', '/api/shared-contacts/settings/google');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.json.settings.stored, false);
+  assert.equal(initial.json.settings.domain, 'example.com');
+  assert.equal(initial.json.settings.clientId, 'mock-client-id');
+  assert.equal(initial.json.settings.hasClientSecret, true);
+  assert.equal(initial.json.settings.hasRefreshToken, true);
+  assert.equal(initial.json.settings.configured, true);
+  assert.equal(initial.json.settings.method, 'oauth_refresh_token');
+  assert.deepEqual(initial.json.settings.problems, []);
+  assert.equal(initial.text.includes('mock-client-secret'), false);
+  assert.equal(initial.text.includes('mock-refresh-token'), false);
+
+  const nonObject = await api('PUT', '/api/shared-contacts/settings/google', []);
+  assert.equal(nonObject.status, 400);
+  assert.match(nonObject.json.error, /Send a JSON object/);
+
+  const empty = await api('PUT', '/api/shared-contacts/settings/google', {});
+  assert.equal(empty.status, 400);
+  assert.equal(empty.json.error, 'Check the Google settings.');
+  assert.ok(empty.json.fields.domain);
+  assert.ok(empty.json.fields.client_id);
+  assert.equal('client_secret' in empty.json.fields, false);
+  assert.equal('refresh_token' in empty.json.fields, false);
+
+  const badDomain = await api('PUT', '/api/shared-contacts/settings/google', {
+    domain: 'not a domain', client_id: 'saved-client-id', client_secret: 'saved-client-secret', refresh_token: 'saved-refresh-token',
+  });
+  assert.equal(badDomain.status, 400);
+  assert.match(badDomain.json.fields.domain, /domain name/);
+  assert.equal((await api('GET', '/api/shared-contacts/settings/google')).json.settings.stored, false);
+
+  const saved = await api('PUT', '/api/shared-contacts/settings/google', {
+    domain: ' EXAMPLE.com ', client_id: ' saved-client-id ', client_secret: ' saved-client-secret ', refresh_token: ' saved-refresh-token ',
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.settings.domain, 'example.com');
+  assert.equal(saved.json.settings.clientId, 'saved-client-id');
+  assert.equal(saved.json.settings.stored, true);
+  assert.equal(saved.json.settings.configured, true);
+  assert.equal(saved.json.settings.hasClientSecret, true);
+  assert.equal(saved.json.settings.hasRefreshToken, true);
+  assert.equal(saved.json.settings.method, 'oauth_refresh_token');
+  for (const secret of ['saved-client-secret', 'saved-refresh-token']) {
+    assert.equal(saved.text.includes(secret), false);
+  }
+
+  const rotated = await api('PUT', '/api/shared-contacts/settings/google', {
+    domain: 'example.com', client_id: 'saved-client-id-2', client_secret: '', refresh_token: '',
+  });
+  assert.equal(rotated.status, 200);
+  assert.equal(rotated.json.settings.clientId, 'saved-client-id-2');
+  assert.equal(rotated.json.settings.hasClientSecret, true);
+  assert.equal(rotated.json.settings.hasRefreshToken, true);
+  assert.equal(rotated.text.includes('saved-client-secret'), false);
+  assert.equal(rotated.text.includes('saved-refresh-token'), false);
+
+  const tokenRequestsBefore = googleMockRequests.length;
+  const importAfterSave = await api('POST', '/api/shared-contacts/import', {});
+  assert.equal(importAfterSave.status, 200);
+  assert.equal(importAfterSave.json.summary.total_from_google, 2);
+  assert.equal(importAfterSave.json.summary.inserted, 0);
+  assert.equal(importAfterSave.json.summary.has_more, true);
+  assert.equal(importAfterSave.json.summary.unchanged + importAfterSave.json.summary.updated, 2);
+  const tokenRequests = googleMockRequests.slice(tokenRequestsBefore).filter((item) => {
+    const parsed = new URL(item.url, 'http://localhost');
+    return item.method === 'POST' && parsed.pathname === '/token';
+  });
+  assert.equal(tokenRequests.length, 1);
+  const tokenBody = new URLSearchParams(tokenRequests[0].body);
+  assert.equal(tokenBody.get('client_id'), 'saved-client-id-2');
+  assert.equal(tokenBody.get('client_secret'), 'saved-client-secret');
+  assert.equal(tokenBody.get('refresh_token'), 'saved-refresh-token');
+  assert.equal(tokenBody.get('grant_type'), 'refresh_token');
+
+  const readBack = await api('GET', '/api/shared-contacts/settings/google');
+  assert.equal(readBack.status, 200);
+  assert.equal(readBack.json.settings.stored, true);
+  assert.equal(readBack.json.settings.clientId, 'saved-client-id-2');
+  assert.equal(readBack.text.includes('saved-client-secret'), false);
+  assert.equal(readBack.text.includes('saved-refresh-token'), false);
+});
+
+test('shared contacts scheduled sync respects the switch, saved settings, cursor batches and lock', async () => {
+  const sharedDb = openLocalDatabase(path.join(dataDir, 'shared-contacts.sqlite'));
+  try {
+    const env: Parameters<typeof sharedContactsWorker.scheduled>[0] = {
+      DB: sharedDb,
+      ASSETS: {
+        async fetch() {
+          return new Response('Not found.', { status: 404 });
+        },
+      },
+      GOOGLE_DOMAIN: 'env-override.test',
+      GOOGLE_CLIENT_ID: 'env-client-id',
+      GOOGLE_CLIENT_SECRET: 'env-client-secret',
+      GOOGLE_REFRESH_TOKEN: 'env-refresh-token',
+      GOOGLE_API_BASE_URL: googleMockBase,
+      GOOGLE_TOKEN_URL: `${googleMockBase}/token`,
+    };
+    const runScheduled = () => sharedContactsWorker.scheduled(env);
+    const googleContactPosts = (fromIndex: number) => googleMockRequests.slice(fromIndex).filter((item) => {
+      if (item.method !== 'POST') return false;
+      return new URL(item.url, 'http://localhost').pathname === '/m8/feeds/contacts/example.com/full';
+    });
+
+    const initial = await api('GET', '/api/shared-contacts/schedule');
+    assert.equal(initial.status, 200);
+    assert.equal(initial.json.schedule.enabled, false);
+    assert.equal(initial.json.schedule.last_run_at, null);
+    assert.deepEqual(initial.json.schedule.runs, []);
+
+    const disabledBefore = googleMockRequests.length;
+    await runScheduled();
+    assert.equal(googleMockRequests.length, disabledBefore);
+
+    const invalidSchedule = await api('PUT', '/api/shared-contacts/schedule', { enabled: 'yes' });
+    assert.equal(invalidSchedule.status, 400);
+    assert.match(invalidSchedule.json.error, /enabled true\/false/);
+    const enabled = await api('PUT', '/api/shared-contacts/schedule', { enabled: true });
+    assert.equal(enabled.status, 200);
+    assert.equal(enabled.json.schedule.enabled, true);
+
+    for (let index = 1; index <= 12; index += 1) {
+      const created = await api('POST', '/api/shared-contacts/contacts', {
+        first_name: 'Scheduled', last_name: `User ${index}`, email: `scheduled.user.${index}@example.com`, department: 'Operations',
+      });
+      assert.equal(created.status, 201);
+    }
+
+    const firstRunStart = googleMockRequests.length;
+    await runScheduled();
+    let schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.last_status, 'success');
+    assert.equal(schedule.last_message, '10 changes sent to Google (10 added). 2 contacts remain pending for the next run.');
+    assert.equal(schedule.runs.length, 1);
+    assert.equal(schedule.runs[0].status, 'success');
+    assert.equal(schedule.runs[0].message, schedule.last_message);
+    assert.equal(schedule.runs[0].run_at, schedule.last_run_at);
+    assert.equal(googleContactPosts(firstRunStart).length, 10);
+    const scheduledToken = googleMockRequests.slice(firstRunStart).find((item) => {
+      return item.method === 'POST' && new URL(item.url, 'http://localhost').pathname === '/token';
+    });
+    assert.ok(scheduledToken);
+    const scheduledTokenBody = new URLSearchParams(scheduledToken.body);
+    assert.equal(scheduledTokenBody.get('client_id'), 'saved-client-id-2');
+    assert.equal(scheduledTokenBody.get('client_secret'), 'saved-client-secret');
+    assert.equal(scheduledTokenBody.get('refresh_token'), 'saved-refresh-token');
+
+    const secondRunStart = googleMockRequests.length;
+    await runScheduled();
+    schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.last_status, 'success');
+    assert.equal(schedule.last_message, '2 changes sent to Google (2 added).');
+    assert.equal(schedule.runs.length, 2);
+    assert.equal(schedule.last_run_at, schedule.runs[0].run_at);
+    assert.equal(googleContactPosts(secondRunStart).length, 2);
+
+    const thirdRunStart = googleMockRequests.length;
+    await runScheduled();
+    schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.last_status, 'success');
+    assert.equal(schedule.last_message, 'No pending changes.');
+    assert.equal(schedule.runs.length, 3);
+    assert.equal(googleMockRequests.length, thirdRunStart);
+
+    const contactsAfterBatches = (await api('GET', '/api/shared-contacts/contacts')).json.contacts;
+    for (let index = 1; index <= 12; index += 1) {
+      const contact = contactsAfterBatches.find((item: any) => item.email === `scheduled.user.${index}@example.com`);
+      assert.equal(contact?.sync_state, 'synced', `scheduled.user.${index} must be synced after the scheduled batches`);
+    }
+
+    const disabled = await api('PUT', '/api/shared-contacts/schedule', { enabled: false });
+    assert.equal(disabled.status, 200);
+    const disabledContact = await api('POST', '/api/shared-contacts/contacts', {
+      first_name: 'Scheduled', last_name: 'Disabled', email: 'scheduled.disabled@example.com', department: 'Operations',
+    });
+    assert.equal(disabledContact.status, 201);
+    const offRunStart = googleMockRequests.length;
+    await runScheduled();
+    assert.equal(googleMockRequests.length, offRunStart);
+    schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.enabled, false);
+    assert.equal(schedule.runs.length, 3);
+
+    await api('PUT', '/api/shared-contacts/schedule', { enabled: true });
+    await sharedDb
+      .prepare('UPDATE scheduled_sync SET running_until = ?, running_token = ? WHERE id = 1')
+      .bind(Date.now() + 60_000, 'other-operation')
+      .run();
+    const busyRunStart = googleMockRequests.length;
+    await runScheduled();
+    assert.equal(googleMockRequests.length, busyRunStart);
+    schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.runs.length, 3);
+    await sharedDb.prepare('UPDATE scheduled_sync SET running_until = 0, running_token = ? WHERE id = 1').bind('').run();
+
+    const resumedRunStart = googleMockRequests.length;
+    await runScheduled();
+    schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.last_status, 'success');
+    assert.equal(schedule.last_message, '1 change sent to Google (1 added).');
+    assert.equal(schedule.runs.length, 4);
+    assert.equal(googleContactPosts(resumedRunStart).length, 1);
+    const contactsAfterResume = (await api('GET', '/api/shared-contacts/contacts')).json.contacts;
+    assert.equal(contactsAfterResume.find((item: any) => item.email === 'scheduled.disabled@example.com')?.sync_state, 'synced');
+
+    for (let index = 0; index < 2; index += 1) {
+      const noopStart = googleMockRequests.length;
+      await runScheduled();
+      assert.equal(googleMockRequests.length, noopStart);
+    }
+    schedule = (await api('GET', '/api/shared-contacts/schedule')).json.schedule;
+    assert.equal(schedule.runs.length, 5);
+    assert.equal(schedule.last_message, 'No pending changes.');
+    assert.ok(schedule.runs.every((run: any) => run.status === 'success'));
+  } finally {
+    sharedDb.close();
   }
 });
 

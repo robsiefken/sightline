@@ -13,7 +13,7 @@
   --line: #1a2b3a;
   --line-strong: #294358;
   --muted: #8098aa;
-  --muted-2: #5f788b;
+  --muted-2: #7b93a6;
   --lime: #b8ff5c;
   --lime-strong: #a5f04a;
   --lime-ink: #10200a;
@@ -1889,13 +1889,13 @@ code { background: var(--chip); color: var(--ink-2); }
 }
 .sidebar::before { background-image: radial-gradient(rgba(56, 214, 255, 0.07) 1px, transparent 1px); }
 .brand__mark, .auth-brand__mark { filter: drop-shadow(0 6px 14px rgba(56, 214, 255, 0.28)); }
-.brand__text small { color: #617b90; }
+.brand__text small { color: #7b93a6; }
 .workspace-card { background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.085); }
 .workspace-card__avatar { background: var(--accent); color: var(--accent-ink); }
 .workspace-card__text small { color: var(--hero-muted); }
 .workspace-card__dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(56, 214, 255, 0.16); }
 .workspace-card__chevron { color: var(--hero-muted); }
-.sidebar__label { color: #617b90; }
+.sidebar__label { color: #7b93a6; }
 .nav-item { color: #c9dae8; }
 .nav-item:hover { background: rgba(255, 255, 255, 0.055); color: #fff; }
 .nav-item--active { background: var(--accent); color: var(--accent-ink); box-shadow: 0 10px 22px -14px rgba(56, 214, 255, 0.65); }
@@ -1912,7 +1912,7 @@ code { background: var(--chip); color: var(--ink-2); }
 .collector-row__dot { background: #3b5368; }
 .collector-row__dot--ok { background: var(--accent); box-shadow: 0 0 0 2.5px rgba(56, 214, 255, 0.14); }
 .collector-card__foot { color: var(--ink-2); border-top-color: rgba(255, 255, 255, 0.085); }
-.sidebar__version { color: #4f687c; }
+.sidebar__version { color: #7b93a6; }
 
 /* Top bar */
 .topbar { background: rgba(7, 13, 20, 0.86); border-bottom-color: var(--line); }
@@ -2547,6 +2547,7 @@ body::after {
     gap: 8px 10px;
   }
   .export-option > .btn { grid-column: 2; grid-row: 2; justify-self: start; margin-top: 2px; }
+  .role-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 380px) {
@@ -2556,4 +2557,15 @@ body::after {
   .topbar__actions { gap: 6px; }
   .topbar__scan { padding: 9px 10px; }
 }
+
+/* ── Readability ───────────────────────────────────────────── */
+
+.scan-log__time { color: var(--muted); }
+.source-stack__names, .sidebar__version, .brand__text small, .auth-brand__text small,
+.field__optional, .coverage-row__state, .filter-select, .finding-card__fix-label,
+.finding-card__age, .history-name small, .cloud-card__regions .micro-label,
+.cloud-card__stats .micro-label, .tool-stat span, .monitor-summary__item span,
+.monitor-card__stats span { font-size: 9.5px; }
+.proto-chip, .data-table .scan-pill, .mini-tag, .user-you, .port-row__proto,
+.scan-console__stats .micro-label { font-size: 9px; }
 

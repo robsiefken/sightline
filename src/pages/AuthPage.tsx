@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import type { AuthUser } from '../../shared/auth';
 import { PASSWORD_HINT, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
@@ -12,7 +12,12 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const setup = mode === 'setup';
+
+  useEffect(() => {
+    if (error) submitRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [error]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -113,7 +118,7 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
               </Field>
             )}
             {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
-            <button type="submit" className="btn btn--primary btn--block auth-submit" disabled={busy}>
+            <button ref={submitRef} type="submit" className="btn btn--primary btn--block auth-submit" disabled={busy}>
               {busy ? <><Spinner size={15} /> {setup ? 'Creating account…' : 'Signing in…'}</> : <>{setup ? 'Create administrator' : 'Sign in'} <ArrowRight size={15} /></>}
             </button>
           </form>

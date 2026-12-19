@@ -25,7 +25,7 @@ import { buildPrinterFindings, buildPrinterHealth, decodeDetectedErrorState, dec
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
 import { clearGeoCache, lookupIpGeo, parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 import sharedContactsWorker from '../server/shared-contacts/index';
-import { openLocalDatabase } from '../server/shared-contacts/sqlite';
+import { migrateDatabase, openLocalDatabase } from '../server/shared-contacts/sqlite';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -40,6 +40,8 @@ let googleMockServer: http.Server | null = null;
 let googleMockBase = '';
 const googleMockRequests: { method: string; url: string; body: string }[] = [];
 let googleMockNextId = 1;
+let googleMockTokenFailureStatus: number | null = null;
+const googleMockRejectCreateEmails = new Set<string>();
 
 type GoogleMockContact = { id: string; firstName: string; lastName: string; email: string; department: string };
 const googleMockImportedContacts: GoogleMockContact[] = [
@@ -441,6 +443,11 @@ before(async () => {
 
     const basePath = new URL(url, 'http://localhost').pathname;
     if (basePath === '/token') {
+      if (googleMockTokenFailureStatus !== null) {
+        res.writeHead(googleMockTokenFailureStatus, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ access_token: 'mock-google-token' }));
       return;
@@ -457,6 +464,12 @@ before(async () => {
       return;
     }
     if (method === 'POST' && basePath === feedPath) {
+      const rejectedEmail = Array.from(googleMockRejectCreateEmails).find((email) => body.includes(email));
+      if (rejectedEmail) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `Mock create rejected for ${rejectedEmail}` } }));
+        return;
+      }
       const contact: GoogleMockContact = {
         id: `created-${googleMockNextId}`, firstName: 'Mock', lastName: `Created ${googleMockNextId}`,
         email: `created-${googleMockNextId}@example.com`, department: 'Operations',
@@ -4967,6 +4980,206 @@ test('shared contacts scheduled sync respects the switch, saved settings, cursor
     assert.ok(schedule.runs.every((run: any) => run.status === 'success'));
   } finally {
     sharedDb.close();
+  }
+});
+
+test('shared contacts scheduled sync records missing credentials and token errors with the local Google mock', async () => {
+  const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-shared-scheduled-errors-'));
+  const sharedDb = openLocalDatabase(path.join(testDir, 'shared-contacts.sqlite'));
+  try {
+    migrateDatabase(sharedDb, path.join(ROOT, 'server/shared-contacts/migrations'));
+    await sharedDb.prepare('UPDATE scheduled_sync SET enabled = 1 WHERE id = 1').run();
+    const now = '2026-01-02T03:04:05.000Z';
+    await sharedDb
+      .prepare(`INSERT INTO contacts (first_name, last_name, email, department, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?)`)
+      .bind('Token', 'Pending', 'token.pending@example.com', 'Operations', now, now)
+      .run();
+
+    const makeEnv = (extra: Record<string, string> = {}) => ({
+      DB: sharedDb,
+      ASSETS: {
+        async fetch() {
+          return new Response('Not found.', { status: 404 });
+        },
+      },
+      GOOGLE_DOMAIN: 'example.com',
+      GOOGLE_API_BASE_URL: googleMockBase,
+      GOOGLE_TOKEN_URL: `${googleMockBase}/token`,
+      ...extra,
+    }) as unknown as Parameters<typeof sharedContactsWorker.scheduled>[0];
+    const scheduleRow = () => sharedDb
+      .prepare('SELECT last_status, last_message, sync_cursor FROM scheduled_sync WHERE id = 1')
+      .first<any>();
+    const recentRuns = async () => (await sharedDb
+      .prepare('SELECT status, message FROM scheduled_sync_runs ORDER BY id DESC')
+      .all<any>()).results;
+    const pendingContact = () => sharedDb
+      .prepare('SELECT google_id, google_synced_at FROM contacts WHERE email = ?')
+      .bind('token.pending@example.com')
+      .first<any>();
+    const feedPostsSince = (start: number) => googleMockRequests.slice(start).filter((item) => {
+      return item.method === 'POST' && new URL(item.url, 'http://localhost').pathname === '/m8/feeds/contacts/example.com/full';
+    });
+
+    const beforeMissing = googleMockRequests.length;
+    await sharedContactsWorker.scheduled(makeEnv());
+    assert.equal(googleMockRequests.length, beforeMissing, 'missing credentials must not call Google');
+    let row = await scheduleRow();
+    assert.equal(row.last_status, 'error');
+    assert.match(row.last_message, /^Google credentials are not set\. Use the Google setup button/);
+    let runs = await recentRuns();
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].status, 'error');
+    assert.equal(runs[0].message, row.last_message);
+
+    await sharedContactsWorker.scheduled(makeEnv({ GOOGLE_CLIENT_ID: 'partial-client' }));
+    assert.equal(googleMockRequests.length, beforeMissing, 'incomplete credentials must not call Google');
+    row = await scheduleRow();
+    assert.equal(row.last_status, 'error');
+    assert.equal(row.last_message, 'OAuth refresh token setup is incomplete. Missing: GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN.');
+    runs = await recentRuns();
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].status, 'error');
+    assert.match(runs[0].message, /OAuth refresh token setup is incomplete/);
+
+    const creds = {
+      GOOGLE_CLIENT_ID: 'mock-client-id',
+      GOOGLE_CLIENT_SECRET: 'mock-client-secret',
+      GOOGLE_REFRESH_TOKEN: 'mock-refresh-token',
+    };
+    googleMockTokenFailureStatus = 401;
+    try {
+      const beforeTokenFailure = googleMockRequests.length;
+      await sharedContactsWorker.scheduled(makeEnv(creds));
+      const tokenRequests = googleMockRequests.slice(beforeTokenFailure).filter((item) => {
+        return item.method === 'POST' && new URL(item.url, 'http://localhost').pathname === '/token';
+      });
+      assert.equal(tokenRequests.length, 1);
+      assert.equal(feedPostsSince(beforeTokenFailure).length, 0, 'a token failure must stop before contact writes');
+      row = await scheduleRow();
+      assert.equal(row.last_status, 'error');
+      assert.equal(row.last_message, 'Google token request failed (401): invalid_grant: Token has been expired or revoked.');
+      assert.equal(row.sync_cursor, 0);
+      runs = await recentRuns();
+      assert.equal(runs.length, 3);
+      assert.equal(runs[0].status, 'error');
+      assert.equal(runs[0].message, row.last_message);
+      const failedContact = await pendingContact();
+      assert.equal(failedContact.google_id, null);
+      assert.equal(failedContact.google_synced_at, null);
+    } finally {
+      googleMockTokenFailureStatus = null;
+    }
+
+    const beforeRecovery = googleMockRequests.length;
+    await sharedContactsWorker.scheduled(makeEnv(creds));
+    row = await scheduleRow();
+    assert.equal(row.last_status, 'success');
+    assert.equal(row.last_message, '1 change sent to Google (1 added).');
+    assert.equal(row.sync_cursor, 0);
+    runs = await recentRuns();
+    assert.equal(runs.length, 4);
+    assert.equal(runs[0].status, 'success');
+    assert.equal(runs[0].message, row.last_message);
+    const syncedContact = await pendingContact();
+    assert.match(String(syncedContact.google_id), /\/created-\d+$/);
+    assert.ok(syncedContact.google_synced_at);
+    assert.equal(feedPostsSince(beforeRecovery).length, 1);
+  } finally {
+    googleMockTokenFailureStatus = null;
+    sharedDb.close();
+    fs.rmSync(testDir, { recursive: true, force: true });
+  }
+});
+
+test('shared contacts scheduled sync reports a failed contact as issues and keeps it pending', async () => {
+  const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-shared-scheduled-issues-'));
+  const sharedDb = openLocalDatabase(path.join(testDir, 'shared-contacts.sqlite'));
+  try {
+    migrateDatabase(sharedDb, path.join(ROOT, 'server/shared-contacts/migrations'));
+    await sharedDb.prepare('UPDATE scheduled_sync SET enabled = 1 WHERE id = 1').run();
+    const now = '2026-01-02T03:04:05.000Z';
+    const insertContact = (firstName: string, email: string) => sharedDb
+      .prepare(`INSERT INTO contacts (first_name, last_name, email, department, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?)`)
+      .bind(firstName, 'Scheduled', email, 'Operations', now, now)
+      .run();
+    await insertContact('Failed', 'failed.contact@example.com');
+    await insertContact('Good', 'good.contact@example.com');
+
+    const env = {
+      DB: sharedDb,
+      ASSETS: {
+        async fetch() {
+          return new Response('Not found.', { status: 404 });
+        },
+      },
+      GOOGLE_DOMAIN: 'example.com',
+      GOOGLE_CLIENT_ID: 'mock-client-id',
+      GOOGLE_CLIENT_SECRET: 'mock-client-secret',
+      GOOGLE_REFRESH_TOKEN: 'mock-refresh-token',
+      GOOGLE_API_BASE_URL: googleMockBase,
+      GOOGLE_TOKEN_URL: `${googleMockBase}/token`,
+    } as unknown as Parameters<typeof sharedContactsWorker.scheduled>[0];
+    const scheduleRow = () => sharedDb
+      .prepare('SELECT last_status, last_message, sync_cursor FROM scheduled_sync WHERE id = 1')
+      .first<any>();
+    const recentRuns = async () => (await sharedDb
+      .prepare('SELECT status, message FROM scheduled_sync_runs ORDER BY id DESC')
+      .all<any>()).results;
+    const contactByEmail = (email: string) => sharedDb
+      .prepare('SELECT google_id, google_synced_at FROM contacts WHERE email = ?')
+      .bind(email)
+      .first<any>();
+    const feedPostsSince = (start: number) => googleMockRequests.slice(start).filter((item) => {
+      return item.method === 'POST' && new URL(item.url, 'http://localhost').pathname === '/m8/feeds/contacts/example.com/full';
+    });
+
+    googleMockRejectCreateEmails.add('failed.contact@example.com');
+    try {
+      const beforeRun = googleMockRequests.length;
+      await sharedContactsWorker.scheduled(env);
+      let row = await scheduleRow();
+      assert.equal(row.last_status, 'issues');
+      assert.equal(row.last_message, '1 change sent to Google (1 added). 1 contact failed and stays pending.');
+      assert.equal(row.sync_cursor, 0);
+      let runs = await recentRuns();
+      assert.equal(runs.length, 1);
+      assert.equal(runs[0].status, 'issues');
+      assert.equal(runs[0].message, row.last_message);
+      const failedContact = await contactByEmail('failed.contact@example.com');
+      assert.equal(failedContact.google_id, null);
+      assert.equal(failedContact.google_synced_at, null);
+      const goodContact = await contactByEmail('good.contact@example.com');
+      assert.match(String(goodContact.google_id), /\/created-\d+$/);
+      assert.ok(goodContact.google_synced_at);
+      const posts = feedPostsSince(beforeRun);
+      assert.equal(posts.length, 2);
+      assert.ok(posts.some((item) => item.body.includes('failed.contact@example.com')));
+      assert.ok(posts.some((item) => item.body.includes('good.contact@example.com')));
+    } finally {
+      googleMockRejectCreateEmails.clear();
+    }
+
+    const beforeRetry = googleMockRequests.length;
+    await sharedContactsWorker.scheduled(env);
+    const row = await scheduleRow();
+    assert.equal(row.last_status, 'success');
+    assert.equal(row.last_message, '1 change sent to Google (1 added).');
+    const runs = await recentRuns();
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].status, 'success');
+    const retriedContact = await contactByEmail('failed.contact@example.com');
+    assert.match(String(retriedContact.google_id), /\/created-\d+$/);
+    assert.ok(retriedContact.google_synced_at);
+    const retryPosts = feedPostsSince(beforeRetry);
+    assert.equal(retryPosts.length, 1);
+    assert.ok(retryPosts[0].body.includes('failed.contact@example.com'));
+  } finally {
+    googleMockRejectCreateEmails.clear();
+    sharedDb.close();
+    fs.rmSync(testDir, { recursive: true, force: true });
   }
 });
 

@@ -348,6 +348,7 @@ export function AssetDetail() {
   const shares = asset.shares ?? [];
   const printers = asset.printers ?? [];
   const printerHealth = asset.printerHealth ?? null;
+  const pendingRestart = asset.pendingRestart ?? null;
   const localPrinters = printers.filter((printer) => printer.kind === 'local').length;
   const networkPrinters = printers.filter((printer) => printer.kind === 'network').length;
   const memoryModules = asset.memoryModules ?? [];
@@ -501,6 +502,11 @@ export function AssetDetail() {
               <span className="type-chip type-chip--light" style={{ '--chip-color': iconColor } as CSSProperties}><i style={{ background: iconColor }} /> {ASSET_TYPE_LABELS[asset.type]}</span>
               <StatusPill status={asset.status} />
               <CriticalityPill level={asset.criticality} compact />
+              {isWindowsAsset && pendingRestart?.pending && (
+                <span className={cx('pill', pendingRestart.level === 'required' ? 'pill--danger' : 'pill--amber')}>
+                  <RefreshCw size={12} /> Restart {pendingRestart.level === 'required' ? 'required' : 'optional'}
+                </span>
+              )}
               {asset.isDemo && <span className="pill pill--neutral">Sample data</span>}
               {asset.cloudProvider && <span className="pill pill--cloud"><Cloud size={12} /> {asset.cloudProvider.toUpperCase()}</span>}
             </div>
@@ -624,6 +630,16 @@ export function AssetDetail() {
               {(asset.loggedOnUser || /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`)) && (
                 <Fact label="Logged-on user" value={asset.loggedOnUser ?? 'None'} mono={!!asset.loggedOnUser} />
               )}
+              {isWindowsAsset && (
+                <Fact
+                  label="Pending restart"
+                  value={pendingRestart
+                    ? pendingRestart.pending
+                      ? <span className={cx('pill', pendingRestart.level === 'required' ? 'pill--danger' : 'pill--amber')}>{pendingRestart.level === 'required' ? 'Required' : 'Optional'}</span>
+                      : 'None'
+                    : 'Not checked'}
+                />
+              )}
               <Fact label="Firmware" value={asset.firmware ?? '—'} mono />
               <Fact label="Manufacturer" value={asset.manufacturer ?? '—'} />
               <Fact label="Model" value={asset.model ?? '—'} />
@@ -631,6 +647,21 @@ export function AssetDetail() {
               <Fact label="Asset ID" value={asset.id} mono />
               {computeFacts.map((f) => <Fact key={f.label} label={f.label} value={f.value} />)}
             </div>
+            {isWindowsAsset && pendingRestart?.pending && (
+              <div className={cx('restart-status', pendingRestart.level === 'required' ? 'restart-status--required' : 'restart-status--optional')}>
+                <div className="restart-status__head">
+                  <span className={cx('pill', pendingRestart.level === 'required' ? 'pill--danger' : 'pill--amber')}>
+                    <RefreshCw size={12} /> {pendingRestart.level === 'required' ? 'Restart required' : 'Restart optional'}
+                  </span>
+                  <span className="card__stamp"><RefreshCw size={12} /> Checked {timeAgo(pendingRestart.collectedAt)}</span>
+                </div>
+                <div className="restart-status__reasons">
+                  {pendingRestart.reasons.length > 0
+                    ? pendingRestart.reasons.map((reason) => <span key={reason}>{reason}</span>)
+                    : <span>Windows reports a pending restart.</span>}
+                </div>
+              </div>
+            )}
             {memoryModules.length > 0 && (
               <>
                 <div className="ports-head">

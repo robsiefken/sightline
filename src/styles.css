@@ -792,6 +792,8 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .asset-hero .crit-pill { color: #ffe0b5; background: rgba(255, 255, 255, 0.075); padding: 5px 9px; border-radius: 999px; font-size: 11px; }
 .asset-hero .pill--neutral { background: rgba(255, 255, 255, 0.09); color: #c8d0d8; }
 .asset-hero .pill--cloud { background: rgba(122, 160, 255, 0.16); color: #b9ccff; }
+.asset-hero .pill--danger { background: rgba(255, 120, 110, 0.2); color: #ffc7c2; }
+.asset-hero .pill--amber { background: rgba(255, 196, 92, 0.2); color: #ffe0b5; }
 .asset-hero h1 { font-family: var(--font-display); font-size: clamp(28px, 3vw, 38px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.05; margin-top: 9px; overflow-wrap: anywhere; }
 .asset-hero__meta { display: flex; flex-wrap: wrap; gap: 4px 13px; margin-top: 8px; font-size: 12px; color: #9faab6; }
 .asset-hero__meta .mono { color: var(--lime); font-size: 11.5px; }
@@ -825,6 +827,11 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .printer-row__port, .printer-row__driver { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 760px) { .printer-row:not(.printer-row--head) { grid-template-columns: 1fr 1fr; } .printer-row--head { display: none; } }
 .printer-health__summary { margin-bottom: 14px; }
+.restart-status { margin-top: 14px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; display: flex; flex-direction: column; gap: 7px; }
+.restart-status--required { border-color: #efc5bf; background: #fff9f8; }
+.restart-status--optional { border-color: #f1dcae; background: #fffbf2; }
+.restart-status__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.restart-status__reasons { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
 .printer-panel-message { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: #121821; color: #f6f3ec; margin-bottom: 4px; }
 .printer-panel-message .micro-label { color: #9faab6; padding-top: 2px; }
 .printer-panel-lines { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.4; }

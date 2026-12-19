@@ -127,6 +127,17 @@ export interface PrinterHealth {
   collectedAt: string;
 }
 
+export type PendingRestartLevel = 'required' | 'optional';
+
+export interface PendingRestart {
+  pending: boolean;
+  level: PendingRestartLevel | null;
+  reasons: string[];
+  requiredReasons: string[];
+  optionalReasons: string[];
+  collectedAt: string;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;
@@ -141,6 +152,7 @@ export interface Asset {
   os: string | null;
   osVersion: string | null;
   loggedOnUser: string | null;
+  pendingRestart: PendingRestart | null;
   installedApps: InstalledApp[];
   firmware: string | null;
   status: AssetStatus;

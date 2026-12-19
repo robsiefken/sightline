@@ -27,7 +27,7 @@ import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpCollectResult, type SnmpConfig } from './collectors/snmp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
-import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, runWindowsPowerAction, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
+import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizePendingRestart, normalizeWindowsShares, runWindowsPowerAction, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
 import { TYPE_LABELS } from './db';
 
@@ -84,6 +84,10 @@ function mergeFacts(base: NetworkFact, incoming: AssetInput, source: 'snmp' | 's
     next.printers = normalizeInstalledPrinters(incoming.printers);
   }
   if (incoming.printerHealth) next.printerHealth = incoming.printerHealth;
+  if (incoming.pendingRestart) {
+    const pendingRestart = normalizePendingRestart(incoming.pendingRestart);
+    if (pendingRestart) next.pendingRestart = pendingRestart;
+  }
   const incomingHost = incoming.hostname?.trim();
   if (incomingHost && incomingHost !== base.ip) next.hostname = incomingHost;
   if (incoming.type) {
@@ -420,6 +424,7 @@ interface DemoSpec {
   memoryGb?: number;
   memoryModules?: Asset['memoryModules'];
   printerHealth?: Asset['printerHealth'];
+  pendingRestart?: Asset['pendingRestart'];
   diskGb?: number;
   cpuModel?: string;
   cpuCores?: number;
@@ -432,6 +437,10 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
     {
       hostname: `ws-ops-${octet}`, type: 'workstation', manufacturer: 'Dell', model: 'OptiPlex 7010', os: 'Windows 11 Pro', osVersion: '24H2 (26100.2605)',
       criticality: 'medium', protocol: 'wmi', department: 'Operations', tags: ['demo-lab', 'windows'], memoryGb: 32, diskGb: 1024, cpuModel: 'Intel Core i7-13700', cpuCores: 16, uptimeHours: 42,
+      pendingRestart: {
+        pending: true, level: 'required', reasons: ['Windows Update needs a restart'],
+        requiredReasons: ['Windows Update needs a restart'], optionalReasons: [], collectedAt: nowIso(),
+      },
       memoryModules: [
         { slot: 'DIMM_A1', capacityGb: 16, inUse: true }, { slot: 'DIMM_A2', capacityGb: 16, inUse: true },
         { slot: 'Slot 3', capacityGb: null, inUse: false }, { slot: 'Slot 4', capacityGb: null, inUse: false },
@@ -491,7 +500,7 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
       hostname: existing.hostname, type: existing.type, manufacturer: existing.manufacturer ?? 'Unknown', model: existing.model ?? 'Unknown device',
       os: existing.os ?? '', osVersion: existing.osVersion ?? '', criticality: existing.criticality === 'critical' ? 'high' : (existing.criticality as 'low' | 'medium' | 'high'),
       protocol: existing.sources[0] ?? 'network', department: existing.department ?? 'Unassigned', tags: ['demo-lab'], ports: existing.openPorts,
-      memoryGb: existing.memoryGb ?? undefined, memoryModules: existing.memoryModules ?? undefined, printerHealth: existing.printerHealth ?? undefined, diskGb: existing.diskGb ?? undefined, cpuModel: existing.cpuModel ?? undefined, cpuCores: existing.cpuCores ?? undefined,
+      memoryGb: existing.memoryGb ?? undefined, memoryModules: existing.memoryModules ?? undefined, printerHealth: existing.printerHealth ?? undefined, pendingRestart: existing.pendingRestart ?? undefined, diskGb: existing.diskGb ?? undefined, cpuModel: existing.cpuModel ?? undefined, cpuCores: existing.cpuCores ?? undefined,
       uptimeHours: existing.uptimeHours ?? undefined,
     }];
   }
@@ -569,6 +578,7 @@ async function runDemoScan(scan: Scan): Promise<void> {
       memoryGb: spec.memoryGb ?? null,
       memoryModules: spec.memoryModules ?? [],
       printerHealth: spec.printerHealth ?? null,
+      pendingRestart: spec.pendingRestart ?? null,
       diskGb: spec.diskGb ?? null,
       cpuModel: spec.cpuModel ?? null,
       cpuCores: spec.cpuCores ?? null,

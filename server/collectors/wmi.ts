@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetInput, AssetType, InstalledApp, InstalledPrinter, IpConfiguration, MemoryModule, WindowsPowerAction, WindowsShare, WmiRuntime } from '../../shared/types';
+import type { AssetInput, AssetType, InstalledApp, InstalledPrinter, IpConfiguration, MemoryModule, PendingRestart, PendingRestartLevel, WindowsPowerAction, WindowsShare, WmiRuntime } from '../../shared/types';
 
 export interface WmiConfig {
   username: string;
@@ -321,6 +321,102 @@ function installedPrintersPowerShell(): string {
 }`;
 }
 
+function pendingRestartPowerShell(): string {
+  return `function Get-PendingRestart {
+  param($Session)
+  $requiredReasons = @()
+  $optionalReasons = @()
+  $hklm = [uint32]2147483650
+  function Test-SightlineRegistryKey {
+    param($Session, [string]$Path)
+    if ($Session) {
+      $res = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName EnumKey -Arguments @{ hDefKey = $hklm; sSubKeyName = $Path } -ErrorAction SilentlyContinue
+      return ($null -ne $res -and [int]$res.ReturnValue -eq 0)
+    }
+    try { return (Test-Path -LiteralPath ('HKLM:\' + $Path)) } catch { return $false }
+  }
+  function Get-SightlineRegistryString {
+    param($Session, [string]$Path, [string]$Name)
+    if ($Session) {
+      $res = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetStringValue -Arguments @{ hDefKey = $hklm; sSubKeyName = $Path; sValueName = $Name } -ErrorAction SilentlyContinue
+      if ($null -eq $res -or [int]$res.ReturnValue -ne 0) { return '' }
+      return ([string]$res.sValue).Trim()
+    }
+    try {
+      $item = Get-ItemProperty -LiteralPath ('HKLM:\' + $Path) -Name $Name -ErrorAction SilentlyContinue
+      return ([string]$item.$Name).Trim()
+    } catch { return '' }
+  }
+  function Test-SightlineRegistryMultiString {
+    param($Session, [string]$Path, [string]$Name)
+    if ($Session) {
+      $res = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName GetMultiStringValue -Arguments @{ hDefKey = $hklm; sSubKeyName = $Path; sValueName = $Name } -ErrorAction SilentlyContinue
+      if ($null -eq $res -or [int]$res.ReturnValue -ne 0) { return $false }
+      return (@($res.sValue | Where-Object { $_ }).Count -gt 0)
+    }
+    try {
+      $item = Get-ItemProperty -LiteralPath ('HKLM:\' + $Path) -Name $Name -ErrorAction SilentlyContinue
+      return (@($item.$Name | Where-Object { $_ }).Count -gt 0)
+    } catch { return $false }
+  }
+  function Get-SightlineRegistrySubKeyNames {
+    param($Session, [string]$Path)
+    if ($Session) {
+      $res = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName EnumKey -Arguments @{ hDefKey = $hklm; sSubKeyName = $Path } -ErrorAction SilentlyContinue
+      if ($null -eq $res -or [int]$res.ReturnValue -ne 0 -or $null -eq $res.sNames) { return @() }
+      return @($res.sNames)
+    }
+    try {
+      if (-not (Test-Path -LiteralPath ('HKLM:\' + $Path))) { return @() }
+      return @(Get-ChildItem -LiteralPath ('HKLM:\' + $Path) -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+    } catch { return @() }
+  }
+  try {
+    if (Test-SightlineRegistryKey $Session 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
+      $requiredReasons += 'Windows Update needs a restart'
+    }
+  } catch { }
+  try {
+    if (Test-SightlineRegistryKey $Session 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') {
+      $requiredReasons += 'Windows servicing needs a restart'
+    }
+  } catch { }
+  try {
+    $activeName = Get-SightlineRegistryString $Session 'SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' 'ComputerName'
+    $pendingName = Get-SightlineRegistryString $Session 'SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName'
+    if ($activeName -and $pendingName -and $activeName -ne $pendingName) {
+      $requiredReasons += 'Computer name change needs a restart'
+    }
+  } catch { }
+  try {
+    $netlogonKeys = @(Get-SightlineRegistrySubKeyNames $Session 'SYSTEM\CurrentControlSet\Services\Netlogon')
+    if (($netlogonKeys -contains 'JoinDomain') -or ($netlogonKeys -contains 'AvoidSpnSet')) {
+      $requiredReasons += 'Domain join needs a restart'
+    }
+  } catch { }
+  try {
+    $pendingFiles = (Test-SightlineRegistryMultiString $Session 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations') -or (Test-SightlineRegistryMultiString $Session 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations2')
+    if ($pendingFiles) {
+      $optionalReasons += 'File changes are waiting for a restart'
+    }
+  } catch { }
+  $requiredReasons = @($requiredReasons | Select-Object -Unique)
+  $optionalReasons = @($optionalReasons | Select-Object -Unique)
+  $reasons = @($requiredReasons + $optionalReasons)
+  $pending = $reasons.Count -gt 0
+  $level = $null
+  if ($requiredReasons.Count -gt 0) { $level = 'required' } elseif ($optionalReasons.Count -gt 0) { $level = 'optional' }
+  return [pscustomobject]@{
+    pending = $pending
+    level = $level
+    reasons = $reasons
+    requiredReasons = $requiredReasons
+    optionalReasons = $optionalReasons
+    collectedAt = [DateTime]::UtcNow.ToString('o')
+  }
+}`;
+}
+
 function remoteQueryScript(): string {
   return `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -330,6 +426,7 @@ ${ipConfigurationsPowerShell()}
 ${memoryModulesPowerShell()}
 ${windowsSharesPowerShell()}
 ${installedPrintersPowerShell()}
+${pendingRestartPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
@@ -354,6 +451,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   memoryModules = @(Get-MemoryModules)
   shares = @(Get-WindowsShares)
   printers = @(Get-InstalledPrinters)
+  pendingRestart = Get-PendingRestart
   installedApps = @(Get-InstalledAppList)
 } | ConvertTo-Json -Compress -Depth 5
 `.trim();
@@ -397,6 +495,7 @@ ${ipConfigurationsPowerShell()}
 ${memoryModulesPowerShell()}
 ${windowsSharesPowerShell()}
 ${installedPrintersPowerShell()}
+${pendingRestartPowerShell()}
 $sec = ConvertTo-SecureString $env:SIGHTLINE_WMI_PASSWORD -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($env:SIGHTLINE_WMI_USER, $sec)
 $s = $null
@@ -416,6 +515,7 @@ try {
   $memoryModules = @(Get-MemoryModules -Session $s)
   $shares = @(Get-WindowsShares -Session $s)
   $printers = @(Get-InstalledPrinters -Session $s)
+  $pendingRestart = Get-PendingRestart -Session $s
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
@@ -425,6 +525,7 @@ try {
     memoryModules = $memoryModules
     shares = $shares
     printers = $printers
+    pendingRestart = $pendingRestart
     installedApps = $installedApps
   } | ConvertTo-Json -Compress -Depth 5
 } finally {
@@ -744,6 +845,48 @@ export function normalizeInstalledPrinters(value: unknown): InstalledPrinter[] {
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 }
 
+function cleanRestartReasons(value: unknown): string[] {
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') items = [value];
+  const out: string[] = [];
+  for (const raw of items) {
+    const text = cleanAppText(raw, 200);
+    if (text && !out.includes(text)) out.push(text);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+export function normalizePendingRestart(value: unknown): PendingRestart | null {
+  let raw = value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return null; }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  const explicitLevel: PendingRestartLevel | null = item.level === 'required' || item.level === 'optional' ? item.level : null;
+  let requiredReasons = cleanRestartReasons(item.requiredReasons);
+  let optionalReasons = cleanRestartReasons(item.optionalReasons);
+  let reasons = cleanRestartReasons(item.reasons);
+  if (!requiredReasons.length && !optionalReasons.length && reasons.length && explicitLevel) {
+    if (explicitLevel === 'required') requiredReasons = reasons;
+    else optionalReasons = reasons;
+  }
+  if (!reasons.length) reasons = Array.from(new Set([...requiredReasons, ...optionalReasons]));
+  const pending = item.pending === false ? false : item.pending === true || reasons.length > 0;
+  const collectedAt = typeof item.collectedAt === 'string' && item.collectedAt.trim() && !Number.isNaN(Date.parse(item.collectedAt))
+    ? item.collectedAt
+    : new Date().toISOString();
+  if (!pending) {
+    return { pending: false, level: null, reasons: [], requiredReasons: [], optionalReasons: [], collectedAt };
+  }
+  const level: PendingRestartLevel = requiredReasons.length > 0
+    ? 'required'
+    : optionalReasons.length > 0 ? 'optional' : explicitLevel ?? 'optional';
+  return { pending: true, level, reasons, requiredReasons, optionalReasons, collectedAt };
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
   const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
@@ -771,6 +914,7 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
     os: osCaption,
     osVersion: data.osVersion ? String(data.osVersion) : null,
     loggedOnUser: data.loggedOnUser ? String(data.loggedOnUser).trim() || null : null,
+    pendingRestart: normalizePendingRestart(data.pendingRestart),
     installedApps: normalizeInstalledApps(data.installedApps),
     cpuModel: data.cpu ? String(data.cpu).replace(/\s+/g, ' ').trim() : null,
     cpuCores: Number.isFinite(cores) && cores > 0 ? cores : null,

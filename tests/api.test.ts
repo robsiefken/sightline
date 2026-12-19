@@ -1619,6 +1619,10 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(script, /Get-WindowsShares/);
   assert.match(script, /Win32_Printer/);
   assert.match(script, /Get-InstalledPrinters/);
+  assert.match(script, /Get-PendingRestart/);
+  assert.match(script, /WindowsUpdate\\Auto Update\\RebootRequired/);
+  assert.match(script, /Component Based Servicing\\RebootPending/);
+  assert.match(script, /PendingFileRenameOperations/);
   const bootstrap = renderWindowsScannerBootstrap(config);
   assert.match(bootstrap, /\$ServiceName = 'SightlineScanner_0123456789ab'/);
   assert.match(bootstrap, /New-Service -Name \$ServiceName/);
@@ -1634,6 +1638,14 @@ test('Windows scanner payloads render deployment settings and map local scanner 
     os: 'Microsoft Windows 11 Pro',
     osVersion: '10.0.22631',
     loggedOnUser: 'CORP\\alice',
+    pendingRestart: {
+      pending: true,
+      level: 'required',
+      reasons: ['Windows Update needs a restart', 'File changes are waiting for a restart'],
+      requiredReasons: ['Windows Update needs a restart'],
+      optionalReasons: ['File changes are waiting for a restart'],
+      collectedAt: '2026-12-19T10:00:00.000Z',
+    },
     installedApps: [
       { name: 'Zebra Print Studio', version: '2.0', publisher: 'Zebra', installDate: null },
       { name: 'Google Chrome', version: '131.0', publisher: 'Google LLC', installDate: '20260102' },
@@ -1674,6 +1686,26 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(fact.hostname, 'WIN-SCANNER-01');
   assert.equal(fact.manufacturer, 'Dell');
   assert.equal(fact.loggedOnUser, 'CORP\\alice');
+  assert.deepEqual(fact.pendingRestart, {
+    pending: true,
+    level: 'required',
+    reasons: ['Windows Update needs a restart', 'File changes are waiting for a restart'],
+    requiredReasons: ['Windows Update needs a restart'],
+    optionalReasons: ['File changes are waiting for a restart'],
+    collectedAt: '2026-12-19T10:00:00.000Z',
+  });
+  const { normalizePendingRestart } = await import('../server/collectors/wmi');
+  const optionalRestart = normalizePendingRestart({
+    pending: true, level: 'optional', reasons: ['File changes are waiting for a restart'], collectedAt: '2026-12-19T10:05:00.000Z',
+  });
+  assert.equal(optionalRestart?.level, 'optional');
+  assert.deepEqual(optionalRestart?.optionalReasons, ['File changes are waiting for a restart']);
+  assert.deepEqual(optionalRestart?.requiredReasons, []);
+  const clearedRestart = normalizePendingRestart({ pending: false, level: 'required', reasons: ['Stale flag'], collectedAt: 'bad-date' });
+  assert.equal(clearedRestart?.pending, false);
+  assert.equal(clearedRestart?.level, null);
+  assert.deepEqual(clearedRestart?.reasons, []);
+  assert.equal(normalizePendingRestart(null), null);
   assert.deepEqual(fact.installedApps, [
     { name: 'Google Chrome', version: '131.0', publisher: 'Google LLC', installDate: '20260102' },
     { name: 'Zebra Print Studio', version: '2.0', publisher: 'Zebra', installDate: null },
@@ -2390,6 +2422,14 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.ok(asset.tags.includes('local-scanner'));
     assert.ok(asset.tags.includes('wmi-verified'));
     assert.ok(asset.sources.includes('wmi'));
+    assert.deepEqual(asset.pendingRestart, {
+      pending: true,
+      level: 'required',
+      reasons: ['Windows Update needs a restart'],
+      requiredReasons: ['Windows Update needs a restart'],
+      optionalReasons: [],
+      collectedAt: '2026-12-19T10:00:00.000Z',
+    });
 
     const appSearch = await call('GET', '/api/assets?search=Microsoft%20Edge&pageSize=50');
     assert.equal(appSearch.status, 200);
@@ -2492,6 +2532,13 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     const timeoutLogs = timeoutScan.logs.map((entry: any) => entry.message).join('\n');
     assert.match(timeoutLogs, /Local scanner 127\.0\.0\.1 failed: The local scanner did not return data within \d+ seconds\.+ Trying direct WMI\./);
     assert.match(timeoutLogs, /Windows inventory returned for 1 of 1 host \(0 local scanner, 1 direct WMI\)/);
+    const timeoutAsset = await call('GET', `/api/assets/${asset.id}`);
+    assert.equal(timeoutAsset.status, 200);
+    assert.equal(timeoutAsset.json.asset.pendingRestart.pending, true);
+    assert.equal(timeoutAsset.json.asset.pendingRestart.level, 'optional');
+    assert.deepEqual(timeoutAsset.json.asset.pendingRestart.reasons, ['File changes are waiting for a restart']);
+    assert.deepEqual(timeoutAsset.json.asset.pendingRestart.requiredReasons, []);
+    assert.deepEqual(timeoutAsset.json.asset.pendingRestart.optionalReasons, ['File changes are waiting for a restart']);
 
     const timeoutEvents = readEvents();
     const bootstraps = timeoutEvents.filter((event) => event.type === 'bootstrap');

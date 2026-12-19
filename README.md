@@ -94,6 +94,10 @@ The action uses a saved real WMI credential profile. Sightline uses the WMI prof
 
 The action calls `Win32_OperatingSystem.Win32Shutdown` with flags 0 (log out the current user), 1 (shut down) or 2 (restart). It does not force close apps. Save open work on the target before you use these buttons.
 
+### Pending restart
+
+For Windows assets, Sightline checks common restart flags during WMI collection. The asset page shows if a restart is pending and marks it **Required** or **Optional**. **Required** means Windows Update or Windows servicing needs a restart, or a computer name or domain join change waits for a restart. **Optional** means only file replacement or removal operations wait for the next restart. The System profile card shows each reason and when Sightline ran the check. The check reads registry values only. It does not change the target.
+
 ### Temporary Windows scanner service
 
 When a live scan includes Windows hosts and the WMI protocol, Sightline deploys a temporary local scanner to each selected Windows host. The scanner files are stored in the Sightline folder at `scripts/windows/scanner.ps1`, `scanner-bootstrap.ps1` and `scanner-service.cs`. The server sends them from the running Sightline instance. The scanner also reads the physical memory modules and the memory slot count. The asset page shows each slot, its capacity, and if the slot is in use or free. Empty slots use the slot count from `Win32_PhysicalMemoryArray`. If Windows does not return an empty slot label, Sightline uses `Slot <number>` for that slot. The scanner also reads Windows shares from `Win32_Share`. The asset page has a **Windows shares** section with each share name, folder path, description and type. The scanner reads installed printers from `Win32_Printer`. The asset page has an **Installed printers** section with each printer name, local or network type, port, driver, shared status, default status and state.

@@ -184,6 +184,54 @@ function Get-InstalledPrinters {
   return @($printers)
 }
 
+function Get-PendingRestart {
+  $requiredReasons = @()
+  $optionalReasons = @()
+  try {
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
+      $requiredReasons += 'Windows Update needs a restart'
+    }
+  } catch { }
+  try {
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') {
+      $requiredReasons += 'Windows servicing needs a restart'
+    }
+  } catch { }
+  try {
+    $activeName = ([string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' -Name 'ComputerName' -ErrorAction SilentlyContinue).ComputerName).Trim()
+    $pendingName = ([string](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' -Name 'ComputerName' -ErrorAction SilentlyContinue).ComputerName).Trim()
+    if ($activeName -and $pendingName -and $activeName -ne $pendingName) {
+      $requiredReasons += 'Computer name change needs a restart'
+    }
+  } catch { }
+  try {
+    if ((Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\JoinDomain') -or (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\AvoidSpnSet')) {
+      $requiredReasons += 'Domain join needs a restart'
+    }
+  } catch { }
+  try {
+    $sm = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue
+    $pendingOps = @($sm.PendingFileRenameOperations) + @($sm.PendingFileRenameOperations2)
+    if (@($pendingOps | Where-Object { $_ }).Count -gt 0) {
+      $optionalReasons += 'File changes are waiting for a restart'
+    }
+  } catch { }
+  $requiredReasons = @($requiredReasons | Select-Object -Unique)
+  $optionalReasons = @($optionalReasons | Select-Object -Unique)
+  $reasons = @($requiredReasons + $optionalReasons)
+  $pending = $reasons.Count -gt 0
+  $level = $null
+  if ($requiredReasons.Count -gt 0) { $level = 'required' } elseif ($optionalReasons.Count -gt 0) { $level = 'optional' }
+  return [pscustomobject]@{
+    pending = $pending
+    level = $level
+    reasons = $reasons
+    requiredReasons = $requiredReasons
+    optionalReasons = $optionalReasons
+    collectedAt = [DateTime]::UtcNow.ToString('o')
+  }
+}
+
 function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
@@ -214,6 +262,7 @@ function Invoke-LocalScan {
     memoryModules = $memoryModules
     shares = $shares
     printers = $printers
+    pendingRestart = Get-PendingRestart
     installedApps = @(Get-InstalledAppList)
   }
 }

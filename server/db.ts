@@ -34,7 +34,7 @@ import type {
 } from '../shared/types';
 import { decryptJson, encryptJson, newId } from './crypto';
 import { BUILTIN_ROLES } from '../shared/auth';
-import { normalizeInstalledApps, normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizeWindowsShares, wmiDependency } from './collectors/wmi';
+import { normalizeInstalledApps, normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizePendingRestart, normalizeWindowsShares, wmiDependency } from './collectors/wmi';
 import { normalizePrinterHealth } from './collectors/printer-info';
 
 const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
@@ -111,6 +111,7 @@ export function initSchema(): void {
       gateway TEXT,
       uptime_hours INTEGER,
       logged_on_user TEXT,
+      pending_restart TEXT,
       installed_apps TEXT NOT NULL DEFAULT '[]',
       cpu_model TEXT,
       cpu_cores INTEGER,
@@ -346,6 +347,9 @@ export function initSchema(): void {
   if (!assetColumns.some((column) => column.name === 'printer_health')) {
     db.exec('ALTER TABLE assets ADD COLUMN printer_health TEXT');
   }
+  if (!assetColumns.some((column) => column.name === 'pending_restart')) {
+    db.exec('ALTER TABLE assets ADD COLUMN pending_restart TEXT');
+  }
 
   const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];
   if (!sessionColumns.some((column) => column.name === 'ip_address')) {
@@ -554,6 +558,7 @@ function rowToAsset(row: Row): Asset {
     gateway: row.gateway ?? null,
     uptimeHours: row.uptime_hours ?? null,
     loggedOnUser: row.logged_on_user ?? null,
+    pendingRestart: normalizePendingRestart(jsonParse(row.pending_restart, null)),
     installedApps: normalizeInstalledApps(jsonParse(row.installed_apps, [])),
     cpuModel: row.cpu_model ?? null,
     cpuCores: row.cpu_cores ?? null,
@@ -750,6 +755,7 @@ export function upsertDiscoveredAsset(
       gateway: input.gateway ?? null,
       uptimeHours: input.uptimeHours ?? null,
       loggedOnUser: input.loggedOnUser ?? null,
+      pendingRestart: normalizePendingRestart(input.pendingRestart),
       installedApps: normalizeInstalledApps(input.installedApps),
       cpuModel: input.cpuModel ?? null,
       cpuCores: input.cpuCores ?? null,
@@ -780,9 +786,9 @@ export function upsertDiscoveredAsset(
         status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
         cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
         cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at,
-        logged_on_user, installed_apps, ip_configurations, memory_modules, shares, printers, printer_health
+        logged_on_user, installed_apps, ip_configurations, memory_modules, shares, printers, printer_health, pending_restart
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
@@ -794,6 +800,7 @@ export function upsertDiscoveredAsset(
       asset.updatedAt, asset.loggedOnUser, JSON.stringify(asset.installedApps ?? []), JSON.stringify(asset.ipConfigurations ?? []),
       JSON.stringify(asset.memoryModules ?? []), JSON.stringify(asset.shares ?? []), JSON.stringify(asset.printers ?? []),
       asset.printerHealth ? JSON.stringify(asset.printerHealth) : null,
+      asset.pendingRestart ? JSON.stringify(asset.pendingRestart) : null,
     );
     return { asset, created: true };
   }
@@ -899,6 +906,10 @@ export function upsertDiscoveredAsset(
     const incomingHealth = normalizePrinterHealth(input.printerHealth);
     if (incomingHealth) merged.printerHealth = incomingHealth;
   }
+  if (input.pendingRestart) {
+    const incomingRestart = normalizePendingRestart(input.pendingRestart);
+    if (incomingRestart) merged.pendingRestart = incomingRestart;
+  }
   if (Array.isArray(input.openPorts) && input.openPorts.length) {
     protectOrApply('openPorts', normalizeOpenPorts(input.openPorts));
   }
@@ -915,7 +926,7 @@ export function upsertDiscoveredAsset(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
-      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, shares = ?, printers = ?, printer_health = ?, disk_gb = ?, open_ports = ?,
+      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, shares = ?, printers = ?, printer_health = ?, pending_restart = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
@@ -924,7 +935,7 @@ export function upsertDiscoveredAsset(
     merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser,
     JSON.stringify(merged.installedApps ?? []), JSON.stringify(merged.ipConfigurations ?? []), merged.cpuModel, merged.cpuCores,
-    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), JSON.stringify(merged.shares ?? []), JSON.stringify(merged.printers ?? []), merged.printerHealth ? JSON.stringify(merged.printerHealth) : null, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
+    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), JSON.stringify(merged.shares ?? []), JSON.stringify(merged.printers ?? []), merged.printerHealth ? JSON.stringify(merged.printerHealth) : null, merged.pendingRestart ? JSON.stringify(merged.pendingRestart) : null, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
   );

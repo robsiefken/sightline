@@ -860,8 +860,8 @@ app.delete('/api/monitors/:id', requirePermission('inventory.manage'), (req, res
 app.post('/api/monitors/:id/check', requirePermission('inventory.manage'), asyncRoute(async (req, res) => {
   const existing = getWebsiteMonitor(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Website monitor not found.');
-  const monitor = await runWebsiteCheck(existing.id);
-  res.json({ monitor });
+  const outcome = await runWebsiteCheck(existing.id);
+  res.json({ monitor: outcome?.monitor ?? null, alert: outcome?.alert ?? null });
 }));
 
 // ── Network tools ────────────────────────────────────────────

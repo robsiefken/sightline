@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2, Clock, ExternalLink, Globe, History, Pause, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
-import type { WebsiteMonitor } from '../../shared/types';
+import type { WebsiteAlert, WebsiteMonitor } from '../../shared/types';
 import { apiDelete, apiGet, apiPatch, apiPost, certificateStatus, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { beginManualWebsiteCheck, endManualWebsiteCheck } from '../lib/website-alert-notices';
 import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, Toggle, cx } from '../components/ui';
 
 const FREQUENCY_PRESETS: { minutes: number; label: string }[] = [
@@ -152,8 +153,11 @@ export function WebsiteMonitors() {
   async function checkNow(monitor: WebsiteMonitor) {
     const key = `check:${monitor.id}`;
     setBusy(key);
+    beginManualWebsiteCheck(monitor.id);
+    let alertId: string | null = null;
     try {
-      const res = await apiPost<{ monitor: WebsiteMonitor }>(`/api/monitors/${monitor.id}/check`, {});
+      const res = await apiPost<{ monitor: WebsiteMonitor; alert: WebsiteAlert | null }>(`/api/monitors/${monitor.id}/check`, {});
+      alertId = res.alert?.id ?? null;
       replaceMonitor(res.monitor);
       if (res.monitor.status === 'up') {
         toast(`${res.monitor.name} is up · HTTP ${res.monitor.lastHttpStatus ?? 'OK'} · ${res.monitor.lastResponseMs ?? 0} ms`, 'success');
@@ -163,6 +167,7 @@ export function WebsiteMonitors() {
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not check this website.', 'error');
     } finally {
+      endManualWebsiteCheck(monitor.id, alertId);
       setBusy(null);
     }
   }

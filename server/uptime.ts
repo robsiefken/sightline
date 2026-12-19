@@ -1,4 +1,4 @@
-import type { WebsiteMonitor } from '../shared/types';
+import type { WebsiteAlert, WebsiteMonitor } from '../shared/types';
 import { checkWebsiteUrl } from './collectors/uptime';
 import {
   addActivity,
@@ -8,11 +8,16 @@ import {
   recordWebsiteCheck,
 } from './db';
 
-const activeChecks = new Map<string, Promise<WebsiteMonitor | null>>();
+export interface WebsiteCheckOutcome {
+  monitor: WebsiteMonitor;
+  alert: WebsiteAlert | null;
+}
+
+const activeChecks = new Map<string, Promise<WebsiteCheckOutcome | null>>();
 let monitorTimer: NodeJS.Timeout | null = null;
 let monitorTickBusy = false;
 
-export function runWebsiteCheck(monitorId: string): Promise<WebsiteMonitor | null> {
+export function runWebsiteCheck(monitorId: string): Promise<WebsiteCheckOutcome | null> {
   const active = activeChecks.get(monitorId);
   if (active) return active;
   const task = (async () => {
@@ -21,18 +26,19 @@ export function runWebsiteCheck(monitorId: string): Promise<WebsiteMonitor | nul
     const result = await checkWebsiteUrl(monitor.url, 10000);
     const previousStatus = monitor.status;
     const updated = recordWebsiteCheck(monitorId, result);
+    let alert: WebsiteAlert | null = null;
     if (updated && previousStatus !== updated.status) {
       if (updated.status === 'down') {
         const reason = result.error ?? (result.httpStatus ? `HTTP ${result.httpStatus}` : 'No response');
         addActivity('system', `Website down: ${updated.name}`, `${updated.url} · ${reason}`);
-        addWebsiteAlert(updated.id, 'down', updated.name, updated.url, reason);
+        alert = addWebsiteAlert(updated.id, 'down', updated.name, updated.url, reason);
       } else if (previousStatus !== 'pending') {
         const detail = `HTTP ${result.httpStatus ?? 'OK'} · ${result.responseMs ?? 0} ms`;
         addActivity('system', `Website up: ${updated.name}`, `${updated.url} · ${detail}`);
-        addWebsiteAlert(updated.id, 'recovered', updated.name, updated.url, detail);
+        alert = addWebsiteAlert(updated.id, 'recovered', updated.name, updated.url, detail);
       }
     }
-    return updated;
+    return updated ? { monitor: updated, alert } : null;
   })().finally(() => { activeChecks.delete(monitorId); });
   activeChecks.set(monitorId, task);
   return task;

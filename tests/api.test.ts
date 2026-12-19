@@ -12,6 +12,7 @@ import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import snmp from 'net-snmp';
 import { certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
+import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
@@ -2726,6 +2727,23 @@ console.log('BUILTIN_ROLE_EDIT_PERSISTED');
   }
 });
 
+test('manual website checks suppress only their own duplicate alert toast', () => {
+  resetWebsiteAlertNotices();
+  try {
+    beginManualWebsiteCheck('web_manual');
+    assert.equal(shouldSuppressWebsiteAlertToast({ id: 'wal_manual', monitorId: 'web_manual' }), true);
+    assert.equal(shouldSuppressWebsiteAlertToast({ id: 'wal_other', monitorId: 'web_other' }), false);
+    endManualWebsiteCheck('web_manual', 'wal_manual');
+    assert.equal(shouldSuppressWebsiteAlertToast({ id: 'wal_manual', monitorId: 'web_manual' }), false);
+    beginManualWebsiteCheck('web_manual');
+    endManualWebsiteCheck('web_manual', 'wal_later');
+    assert.equal(shouldSuppressWebsiteAlertToast({ id: 'wal_later', monitorId: 'web_manual' }), true);
+    assert.equal(shouldSuppressWebsiteAlertToast({ id: 'wal_later', monitorId: 'web_manual' }), false);
+  } finally {
+    resetWebsiteAlertNotices();
+  }
+});
+
 test('website monitors validate URLs, record HTTP status and keep per-URL frequency', async () => {
   assert.equal(normalizeWebsiteUrl('example.com'), 'https://example.com/');
   assert.throws(() => normalizeWebsiteUrl('ftp://example.com'), /Only http/);
@@ -2759,6 +2777,7 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
 
     const up = await api('POST', `/api/monitors/${monitor.id}/check`, {});
     assert.equal(up.status, 200);
+    assert.equal(up.json.alert, null);
     assert.equal(up.json.monitor.status, 'up');
     assert.equal(up.json.monitor.lastHttpStatus, 200);
     assert.equal(up.json.monitor.checks24h, 1);
@@ -2777,6 +2796,7 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
 
     const down = await api('POST', `/api/monitors/${monitor.id}/check`, {});
     assert.equal(down.status, 200);
+    assert.equal(down.json.alert.kind, 'down');
     assert.equal(down.json.monitor.status, 'down');
     assert.equal(down.json.monitor.lastHttpStatus, 503);
     assert.match(down.json.monitor.lastError, /HTTP 503/);
@@ -2786,7 +2806,7 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
 
     const downAlerts = await api('GET', '/api/monitors/alerts');
     assert.equal(downAlerts.status, 200);
-    const downAlert = downAlerts.json.alerts.find((alert: any) => alert.monitorId === monitor.id);
+    const downAlert = downAlerts.json.alerts.find((alert: any) => alert.id === down.json.alert.id);
     assert.equal(downAlert.kind, 'down');
     assert.equal(downAlert.name, 'Local test site');
     assert.match(downAlert.detail, /HTTP 503/);
@@ -2796,6 +2816,7 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
     statusCode = 200;
     const recovered = await api('POST', `/api/monitors/${monitor.id}/check`, {});
     assert.equal(recovered.status, 200);
+    assert.equal(recovered.json.alert.kind, 'recovered');
     assert.equal(recovered.json.monitor.status, 'up');
     const recoveredAlerts = await api('GET', '/api/monitors/alerts');
     const recoveryAlert = recoveredAlerts.json.alerts.find((alert: any) => alert.monitorId === monitor.id && alert.kind === 'recovered');
@@ -2857,12 +2878,13 @@ test('first failed check of a new website monitor records a down alert', async (
     try {
       const failed = await api('POST', `/api/monitors/${monitor.id}/check`, {});
       assert.equal(failed.status, 200);
+      assert.equal(failed.json.alert.kind, 'down');
       assert.equal(failed.json.monitor.status, 'down');
       assert.match(failed.json.monitor.lastError, /HTTP 503/);
 
       const alerts = await api('GET', '/api/monitors/alerts');
       assert.equal(alerts.status, 200);
-      const downAlert = alerts.json.alerts.find((alert: any) => alert.monitorId === monitor.id);
+      const downAlert = alerts.json.alerts.find((alert: any) => alert.id === failed.json.alert.id);
       assert.ok(downAlert);
       assert.equal(downAlert.kind, 'down');
       assert.equal(downAlert.name, 'First check failure');

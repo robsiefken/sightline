@@ -8,6 +8,7 @@ import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from 
 import type { WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
 import { apiGet, apiPatch, certificateStatus, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { shouldSuppressWebsiteAlertToast } from '../lib/website-alert-notices';
 import { Field, Kbd, Modal, Spinner, cx } from './ui';
 
 type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean; key: string; any: Permission[] };
@@ -113,6 +114,7 @@ export function Layout() {
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
         for (const alert of fresh) {
           known.add(alert.id);
+          if (shouldSuppressWebsiteAlertToast(alert)) continue;
           if (alert.kind === 'down') toast(`Website down: ${alert.name} · ${alert.detail}`, 'error');
           else toast(`Website recovered: ${alert.name} · ${alert.detail}`, 'success');
         }

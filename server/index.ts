@@ -62,6 +62,7 @@ import {
   listFindings,
   listScans,
   listDownWebsiteMonitors,
+  listWebsiteCertificateWarnings,
   listSchedules,
   listWebsiteAlerts,
   listWebsiteMonitors,
@@ -816,7 +817,11 @@ app.get('/api/monitors', requirePermission('inventory.view'), (_req, res) => {
 });
 
 app.get('/api/monitors/alerts', requirePermission('inventory.view'), (_req, res) => {
-  res.json({ alerts: listWebsiteAlerts(30), down: listDownWebsiteMonitors() });
+  res.json({
+    alerts: listWebsiteAlerts(30),
+    down: listDownWebsiteMonitors(),
+    certificates: listWebsiteCertificateWarnings(),
+  });
 });
 
 app.post('/api/monitors', requirePermission('inventory.manage'), (req, res) => {

@@ -28,6 +28,7 @@ import type {
   Schedule,
   Severity,
   WebsiteAlert,
+  WebsiteCertificateWarning,
   WebsiteCheck,
   WebsiteMonitor,
 } from '../shared/types';
@@ -1587,6 +1588,24 @@ export function listDownWebsiteMonitors(): { id: string; name: string; url: stri
     name: row.name,
     url: row.url,
     error: row.last_error ?? null,
+    lastCheckedAt: row.last_checked_at ?? null,
+  }));
+}
+
+/** Active HTTPS monitors with a certificate that expires within 30 days or has expired. */
+export function listWebsiteCertificateWarnings(now = Date.now()): WebsiteCertificateWarning[] {
+  const limit = new Date(now + 30 * 86400000).toISOString();
+  const rows = db.prepare(`
+    SELECT id, name, url, last_cert_expires_at, last_checked_at FROM website_monitors
+    WHERE enabled = 1 AND LOWER(url) LIKE 'https://%'
+      AND last_cert_expires_at IS NOT NULL AND last_cert_expires_at <= ?
+    ORDER BY last_cert_expires_at ASC, name COLLATE NOCASE ASC
+  `).all(limit) as Row[];
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    expiresAt: row.last_cert_expires_at,
     lastCheckedAt: row.last_checked_at ?? null,
   }));
 }

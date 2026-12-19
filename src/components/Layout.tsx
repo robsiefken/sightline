@@ -5,8 +5,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
-import type { WebsiteAlertState } from '../../shared/types';
-import { apiGet, apiPatch, formatDateTime, timeAgo, type HealthData } from '../lib/api';
+import type { WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
+import { apiGet, apiPatch, certificateStatus, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { Field, Kbd, Modal, Spinner, cx } from './ui';
 
@@ -35,6 +35,11 @@ const PAGE_NAMES: Record<string, string> = {
   reports: 'Reports',
   users: 'Users & roles',
 };
+
+function certificateAlertKey(cert: WebsiteCertificateWarning): string {
+  const state = Date.parse(cert.expiresAt) <= Date.now() ? 'expired' : 'expiring';
+  return `${cert.id}:${cert.expiresAt}:${state}`;
+}
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -71,6 +76,7 @@ export function Layout() {
   const accountRef = useRef<HTMLDivElement>(null);
   const alertsRef = useRef<HTMLDivElement>(null);
   const knownAlertIdsRef = useRef<Set<string> | null>(null);
+  const knownCertKeysRef = useRef<Set<string> | null>(null);
 
   const section = location.pathname.split('/')[1] ?? '';
   const pageName = section === 'assets' && location.pathname.split('/')[2] ? 'Asset details' : PAGE_NAMES[section] ?? 'Overview';
@@ -93,10 +99,13 @@ export function Layout() {
       try {
         const data = await apiGet<WebsiteAlertState>('/api/monitors/alerts');
         if (!active) return;
-        setAlertState(data);
+        const certificates = data.certificates ?? [];
+        setAlertState({ ...data, certificates });
         const known = knownAlertIdsRef.current;
+        const certEntries = certificates.map((cert) => ({ cert, key: certificateAlertKey(cert) }));
         if (known === null) {
           knownAlertIdsRef.current = new Set(data.alerts.map((alert) => alert.id));
+          knownCertKeysRef.current = new Set(certEntries.map((entry) => entry.key));
           return;
         }
         const fresh = data.alerts
@@ -107,7 +116,19 @@ export function Layout() {
           if (alert.kind === 'down') toast(`Website down: ${alert.name} · ${alert.detail}`, 'error');
           else toast(`Website recovered: ${alert.name} · ${alert.detail}`, 'success');
         }
-        if (fresh.length > 0) bumpRefresh();
+        const knownCerts = knownCertKeysRef.current ?? new Set<string>();
+        knownCertKeysRef.current = knownCerts;
+        const freshCerts = certEntries.filter((entry) => !knownCerts.has(entry.key));
+        for (const { cert, key } of freshCerts) {
+          knownCerts.add(key);
+          const status = certificateStatus(cert.expiresAt);
+          if (Date.parse(cert.expiresAt) <= Date.now()) {
+            toast(`SSL certificate expired: ${cert.name} · ${status.detail}`, 'error');
+          } else {
+            toast(`SSL certificate expires soon: ${cert.name} · ${status.detail}`, 'info');
+          }
+        }
+        if (fresh.length > 0 || freshCerts.length > 0) bumpRefresh();
       } catch {
         // Alert polling is optional and must not block the app.
       }
@@ -188,12 +209,26 @@ export function Layout() {
   const initials = (user.displayName.trim().charAt(0) || user.username.charAt(0) || 'U').toUpperCase();
   const monitorAlerts = alertState?.alerts ?? [];
   const downMonitors = alertState?.down ?? [];
+  const certWarnings = alertState?.certificates ?? [];
+  const certStatuses = certWarnings.map((cert) => ({ cert, status: certificateStatus(cert.expiresAt) }));
+  const certDanger = certStatuses.some(({ status }) => status.tone === 'danger');
+  const activeIssueCount = downMonitors.length + certWarnings.length;
   const unseenAlertCount = alertsOpen ? 0 : monitorAlerts.filter((alert) => alert.createdAt > seenAlertsAt).length;
-  const alertBadgeCount = downMonitors.length > 0 ? downMonitors.length : unseenAlertCount;
+  const alertBadgeCount = activeIssueCount > 0 ? activeIssueCount : unseenAlertCount;
+  const alertSubtitle = [
+    downMonitors.length > 0 ? `${downMonitors.length} ${downMonitors.length === 1 ? 'website is' : 'websites are'} down` : '',
+    certWarnings.length > 0 ? `${certWarnings.length} certificate ${certWarnings.length === 1 ? 'warning' : 'warnings'}` : '',
+  ].filter(Boolean).join(' · ') || 'Down, recovery and certificate notices';
   const downTitle = downMonitors.length === 1 ? `${downMonitors[0].name} is down` : `${downMonitors.length} websites are down`;
   const downSummary = downMonitors.length === 1
     ? (downMonitors[0].error ? `${downMonitors[0].error} · ${downMonitors[0].url}` : downMonitors[0].url)
     : `${downMonitors.slice(0, 3).map((monitor) => monitor.name).join(', ')}${downMonitors.length > 3 ? ` and ${downMonitors.length - 3} more` : ''}`;
+  const certTitle = certWarnings.length === 1
+    ? `${certWarnings[0].name}: ${certStatuses[0].status.title}`
+    : `${certWarnings.length} SSL certificates need attention`;
+  const certSummary = certWarnings.length === 1
+    ? `${certWarnings[0].url} · ${certStatuses[0].status.detail}`
+    : `${certStatuses.slice(0, 3).map(({ cert, status }) => `${cert.name} · ${status.detail}`).join(' · ')}${certWarnings.length > 3 ? ` and ${certWarnings.length - 3} more` : ''}`;
 
   return (
     <div className="app-shell">
@@ -323,7 +358,11 @@ export function Layout() {
                 >
                   <BellRing size={18} />
                   {alertBadgeCount > 0 && (
-                    <span className={cx('topbar__alert-dot', downMonitors.length > 0 && 'topbar__alert-dot--down')}>{alertBadgeCount}</span>
+                    <span className={cx(
+                      'topbar__alert-dot',
+                      (downMonitors.length > 0 || certDanger) && 'topbar__alert-dot--down',
+                      activeIssueCount > 0 && downMonitors.length === 0 && !certDanger && 'topbar__alert-dot--warn',
+                    )}>{alertBadgeCount}</span>
                   )}
                 </button>
                 {alertsOpen && (
@@ -331,7 +370,7 @@ export function Layout() {
                     <div className="alerts-menu__head">
                       <div>
                         <strong>Website alerts</strong>
-                        <small>{downMonitors.length > 0 ? `${downMonitors.length} ${downMonitors.length === 1 ? 'website is' : 'websites are'} down` : 'Down and recovery notices'}</small>
+                        <small>{alertSubtitle}</small>
                       </div>
                       <button type="button" className="btn btn--ghost btn--xs" onClick={() => { setAlertsOpen(false); navigate('/monitors'); }}>Open monitors</button>
                     </div>
@@ -348,9 +387,32 @@ export function Layout() {
                         ))}
                       </div>
                     )}
+                    {certWarnings.length > 0 && (
+                      <div className="alerts-menu__certs" role="group" aria-label="SSL certificate warnings">
+                        {certStatuses.map(({ cert, status }) => (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={cx('alerts-menu__cert-row', status.tone === 'danger' && 'alerts-menu__cert-row--danger')}
+                            key={cert.id}
+                            onClick={() => { setAlertsOpen(false); navigate('/monitors'); }}
+                          >
+                            <ShieldAlert size={14} />
+                            <div>
+                              <strong>{cert.name}: {status.title}</strong>
+                              <span>{cert.url} · {status.detail}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="alerts-menu__list">
                       {monitorAlerts.length === 0 ? (
-                        <p className="alerts-menu__empty">No website alerts yet. Sightline posts a notice here when a monitor goes down or recovers.</p>
+                        <p className="alerts-menu__empty">
+                          {activeIssueCount > 0
+                            ? 'No earlier down or recovery notices.'
+                            : 'No website alerts yet. Sightline posts a notice here when a monitor goes down, recovers, or has an SSL certificate that needs attention.'}
+                        </p>
                       ) : monitorAlerts.slice(0, 12).map((alert) => (
                         <button
                           type="button"
@@ -395,6 +457,16 @@ export function Layout() {
               <div className="site-alert-bar__text">
                 <strong>{downTitle}</strong>
                 <span>{downSummary}</span>
+              </div>
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => navigate('/monitors')}>View monitors</button>
+            </div>
+          )}
+          {canViewMonitors && certWarnings.length > 0 && (
+            <div className={cx('site-alert-bar', !certDanger && 'site-alert-bar--warn')} role="alert">
+              <span className="site-alert-bar__icon"><ShieldAlert size={16} /></span>
+              <div className="site-alert-bar__text">
+                <strong>{certTitle}</strong>
+                <span>{certSummary}</span>
               </div>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => navigate('/monitors')}>View monitors</button>
             </div>

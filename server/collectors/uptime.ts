@@ -112,7 +112,12 @@ export async function checkWebsiteUrl(url: string, timeoutMs = 10000): Promise<W
     const message = cause
       ? `Connection failed (${cause})`
       : (raw && !/^fetch failed$/i.test(raw) ? raw : 'Could not connect to the website');
-    return { up: false, httpStatus: null, responseMs, error: message.slice(0, 240), certExpiresAt: null };
+    // An expired certificate makes the request fail. Read the certificate anyway so alerts can show the expiry.
+    let certExpiresAt: string | null = null;
+    if (!controller.signal.aborted && /^https:/i.test(url)) {
+      certExpiresAt = await getCertificateExpiry(url, Math.min(timeoutMs, 5000));
+    }
+    return { up: false, httpStatus: null, responseMs, error: message.slice(0, 240), certExpiresAt };
   } finally {
     clearTimeout(timer);
   }

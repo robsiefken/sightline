@@ -2839,6 +2839,57 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
   }
 });
 
+test('website alerts list active HTTPS certificate warnings from enabled monitors', async () => {
+  const now = Date.now();
+  const checkedAt = new Date(now).toISOString();
+  const farExpiry = new Date(now + 45 * 86400000).toISOString();
+  const soonExpiry = new Date(now + 12 * 86400000).toISOString();
+  const expiredExpiry = new Date(now - 2 * 86400000).toISOString();
+  const createdIds: string[] = [];
+  const configureMonitor = (id: string, url: string, expiresAt: string, enabled: boolean) => {
+    const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      db.prepare(`
+        UPDATE website_monitors
+        SET url = ?, enabled = ?, next_check_at = ?, last_cert_expires_at = ?, last_checked_at = ?, last_up = 1
+        WHERE id = ?
+      `).run(url, enabled ? 1 : 0, '2099-01-01T00:00:00.000Z', expiresAt, checkedAt, id);
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const cases = [
+      { name: 'Expired HTTPS', url: 'https://expired.example.com/', expiresAt: expiredExpiry, enabled: true },
+      { name: 'Expiring HTTPS', url: 'https://expiring.example.com/', expiresAt: soonExpiry, enabled: true },
+      { name: 'Healthy HTTPS', url: 'https://healthy.example.com/', expiresAt: farExpiry, enabled: true },
+      { name: 'HTTP near expiry', url: 'http://plain.example.com/', expiresAt: soonExpiry, enabled: true },
+      { name: 'Paused HTTPS', url: 'https://paused.example.com/', expiresAt: soonExpiry, enabled: false },
+    ];
+    for (const item of cases) {
+      const created = await api('POST', '/api/monitors', { name: item.name, url: item.url, frequencyMinutes: 60, enabled: false });
+      assert.equal(created.status, 201);
+      createdIds.push(created.json.monitor.id);
+      configureMonitor(created.json.monitor.id, item.url, item.expiresAt, item.enabled);
+    }
+
+    const alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.status, 200);
+    assert.ok(Array.isArray(alerts.json.certificates));
+    assert.deepEqual(alerts.json.certificates.map((cert: any) => cert.name), ['Expired HTTPS', 'Expiring HTTPS']);
+    const [expired, expiring] = alerts.json.certificates;
+    assert.equal(expired.expiresAt, expiredExpiry);
+    assert.equal(expired.url, 'https://expired.example.com/');
+    assert.equal(expired.lastCheckedAt, checkedAt);
+    assert.equal(expiring.expiresAt, soonExpiry);
+    assert.equal(certificateStatus(expired.expiresAt, now).pill, 'Expired');
+    assert.equal(certificateStatus(expiring.expiresAt, now).pill, 'Expires soon');
+    assert.equal(alerts.json.down.some((item: any) => item.name.endsWith('HTTPS')), false);
+  } finally {
+    for (const id of createdIds) await api('DELETE', `/api/monitors/${id}`);
+  }
+});
+
 test('website checks read HTTPS certificate expiry, store it and warn near expiry', async () => {
   const now = Date.parse('2026-12-19T00:00:00Z');
   assert.equal(certificateStatus('2027-03-01T00:00:00Z', now).tone, 'ok');

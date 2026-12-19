@@ -282,9 +282,18 @@ export interface WebsiteAlert {
   createdAt: string;
 }
 
+export interface WebsiteCertificateWarning {
+  id: string;
+  name: string;
+  url: string;
+  expiresAt: string;
+  lastCheckedAt: string | null;
+}
+
 export interface WebsiteAlertState {
   alerts: WebsiteAlert[];
   down: { id: string; name: string; url: string; error: string | null; lastCheckedAt: string | null }[];
+  certificates: WebsiteCertificateWarning[];
 }
 
 export interface Activity {

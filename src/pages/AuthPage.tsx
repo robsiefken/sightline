@@ -44,9 +44,9 @@ export function AuthPage({ mode, onAuthenticated }: { mode: 'setup' | 'login'; o
           <div className="auth-brand">
             <span className="auth-brand__mark" aria-hidden="true">
               <svg viewBox="0 0 32 32" width="34" height="34">
-                <rect width="32" height="32" rx="9" fill="#d7ff52" />
-                <path d="M8 12.5 16 8l8 4.5v7L16 24l-8-4.5v-7Z" fill="none" stroke="#0f1318" strokeWidth="2.2" strokeLinejoin="round" />
-                <circle cx="16" cy="16" r="3" fill="#0f1318" />
+                <rect width="32" height="32" rx="9" fill="var(--accent)" />
+                <path d="M8 12.5 16 8l8 4.5v7L16 24l-8-4.5v-7Z" fill="none" stroke="var(--accent-ink)" strokeWidth="2.2" strokeLinejoin="round" />
+                <circle cx="16" cy="16" r="3" fill="var(--accent-ink)" />
               </svg>
             </span>
             <span className="auth-brand__text">

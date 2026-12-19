@@ -19,7 +19,7 @@ const ACTIVITY_ICONS: Record<Activity['type'], typeof Radar> = {
   asset: Wrench,
 };
 
-const SEV_COLORS: Record<string, string> = { critical: '#d63a2f', high: '#e8792e', medium: '#d9a326', low: '#7c8a99' };
+const SEV_COLORS: Record<string, string> = { critical: '#ff6b6b', high: '#ff9a5c', medium: '#ffb454', low: '#93a4b8' };
 
 export function Overview() {
   const navigate = useNavigate();
@@ -59,7 +59,7 @@ export function Overview() {
   const unclassified = data.typeDistribution.find((t) => t.key === 'unknown')?.count ?? 0;
   const topTypes = data.typeDistribution.slice(0, 4);
   const otherCount = stats.totalAssets - topTypes.reduce((s, t) => s + t.count, 0);
-  const ringColor = onlinePct >= 85 ? '#16a37f' : onlinePct >= 60 ? '#d9a326' : '#d63a2f';
+  const ringColor = onlinePct >= 85 ? '#36d99a' : onlinePct >= 60 ? '#ffb454' : '#ff6b6b';
   const lastScanStatusLabel = stats.lastScanStatus === 'completed' ? 'Completed' : stats.lastScanStatus === 'failed' ? 'Failed' : stats.lastScanStatus === 'running' ? 'Running' : stats.lastScanStatus ?? 'No scans yet';
   const setupsNeeded = data.protocolHealth.filter((p) => p.status === 'needs_setup');
 
@@ -109,10 +109,10 @@ export function Overview() {
           </div>
           <div className="kpi-card__value">{stats.online}<span className="kpi-card__of">/ {stats.totalAssets}</span></div>
           <div className="status-bar" aria-hidden="true">
-            <span style={{ width: `${percent(stats.online, stats.totalAssets)}%`, background: '#16a37f' }} />
-            <span style={{ width: `${percent(stats.warning, stats.totalAssets)}%`, background: '#e0a42e' }} />
-            <span style={{ width: `${percent(stats.offline, stats.totalAssets)}%`, background: '#b4afa4' }} />
-            <span style={{ width: `${percent(stats.unknown, stats.totalAssets)}%`, background: '#cbd5e1' }} />
+            <span style={{ width: `${percent(stats.online, stats.totalAssets)}%`, background: '#36d99a' }} />
+            <span style={{ width: `${percent(stats.warning, stats.totalAssets)}%`, background: '#ffb454' }} />
+            <span style={{ width: `${percent(stats.offline, stats.totalAssets)}%`, background: '#7b8fa3' }} />
+            <span style={{ width: `${percent(stats.unknown, stats.totalAssets)}%`, background: '#4a6072' }} />
           </div>
           <div className="kpi-card__breakdown">
             <span><i className="dot dot--ok" /> {stats.online} online</span>
@@ -200,7 +200,7 @@ export function Overview() {
             <Link to="/integrations" className="inline-link">Collectors <ArrowRight size={14} /></Link>
           </div>
           <div className="coverage-top">
-            <Ring value={coveredPct} size={72} stroke={7} color="#0f1318" label={`${coveredPct}%`} />
+            <Ring value={coveredPct} size={72} stroke={7} color="#38d6ff" label={`${coveredPct}%`} />
             <div>
               <strong>{coveredPct}% of assets are fully inventoried</strong>
               <p>Identified through at least one credentialed protocol, not just a port probe.</p>

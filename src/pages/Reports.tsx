@@ -14,14 +14,14 @@ import {
   DonutChart, InlineNotice, PageSkeleton, Ring, SeverityBadge, TYPE_COLORS,
 } from '../components/ui';
 
-const OS_COLORS = ['#2d5bff', '#0fa697', '#f0a23a', '#8b5cf6', '#e85c3f', '#0ea5e9', '#94704a', '#475569', '#9a958a', '#16a37f'];
+const OS_COLORS = ['#38d6ff', '#36d99a', '#ffb454', '#a78bfa', '#ff7b6b', '#2dd4bf', '#c49a6c', '#94a3b8', '#758a9c', '#b8ff5c'];
 
 const SOURCE_META: Record<string, { label: string; color: string; desc: string }> = {
-  snmp: { label: 'SNMP', color: '#0fa697', desc: 'Network gear, printers, IoT' },
-  wmi: { label: 'WMI', color: '#2d5bff', desc: 'Windows workstations & servers' },
-  ssh: { label: 'SSH', color: '#8b5cf6', desc: 'Linux, macOS & appliances' },
-  cloud: { label: 'Cloud APIs', color: '#f0a23a', desc: 'AWS, Azure, Google Cloud' },
-  network: { label: 'Network probe', color: '#64748b', desc: 'Unauthenticated fingerprint' },
+  snmp: { label: 'SNMP', color: '#36d99a', desc: 'Network gear, printers, IoT' },
+  wmi: { label: 'WMI', color: '#7fa2ff', desc: 'Windows workstations & servers' },
+  ssh: { label: 'SSH', color: '#bfa8ff', desc: 'Linux, macOS & appliances' },
+  cloud: { label: 'Cloud APIs', color: '#ffb454', desc: 'AWS, Azure, Google Cloud' },
+  network: { label: 'Network probe', color: '#94a3b8', desc: 'Unauthenticated fingerprint' },
 };
 
 function ChartTooltip({ active, payload }: any) {
@@ -192,12 +192,12 @@ export function Reports() {
           </div>
           <div className="location-split">
             <div className="location-split__bar" aria-hidden="true">
-              <span style={{ width: `${percent(onPrem, stats.totalAssets)}%`, background: '#0f1318' }} />
-              <span style={{ width: `${percent(cloudAssets, stats.totalAssets)}%`, background: '#d7ff52' }} />
+              <span style={{ width: `${percent(onPrem, stats.totalAssets)}%`, background: '#38d6ff' }} />
+              <span style={{ width: `${percent(cloudAssets, stats.totalAssets)}%`, background: '#b8ff5c' }} />
             </div>
             <div className="location-split__legend">
-              <span><i style={{ background: '#0f1318' }} /> On-premises <b>{onPrem}</b></span>
-              <span><i style={{ background: '#c5ee3d' }} /> Cloud <b>{cloudAssets}</b></span>
+              <span><i style={{ background: '#38d6ff' }} /> On-premises <b>{onPrem}</b></span>
+              <span><i style={{ background: '#b8ff5c' }} /> Cloud <b>{cloudAssets}</b></span>
             </div>
           </div>
           <div className="loc-report-list">
@@ -209,7 +209,7 @@ export function Reports() {
                     <span>{/AWS|Azure|GCP/.test(loc.location) && <Cloud size={13} />}{loc.location}</span>
                     <span className="mono">{loc.count} assets · {pct}% online</span>
                   </div>
-                  <div className="loc-report__bar"><span style={{ width: `${(loc.count / stats.totalAssets) * 100}%`, background: pct >= 85 ? '#16a37f' : pct >= 60 ? '#e0a42e' : '#d63a2f' }} /></div>
+                  <div className="loc-report__bar"><span style={{ width: `${(loc.count / stats.totalAssets) * 100}%`, background: pct >= 85 ? '#36d99a' : pct >= 60 ? '#ffb454' : '#ff6b6b' }} /></div>
                 </div>
               );
             })}
@@ -226,7 +226,7 @@ export function Reports() {
           </div>
           <div className="source-report-list">
             {data.sourceDistribution.map((src) => {
-              const meta = SOURCE_META[src.key] ?? { label: src.label, color: '#64748b', desc: '' };
+              const meta = SOURCE_META[src.key] ?? { label: src.label, color: '#94a3b8', desc: '' };
               return (
                 <div className="source-report" key={src.key}>
                   <span className="source-report__dot" style={{ background: meta.color }} />
@@ -247,14 +247,14 @@ export function Reports() {
           </div>
           <div className="report-chart">
             <ResponsiveContainer width="100%" height={170}>
-              <BarChart data={data.sourceDistribution.map((s) => ({ name: SOURCE_META[s.key]?.label ?? s.label, count: s.count, color: SOURCE_META[s.key]?.color ?? '#64748b' }))} margin={{ top: 18, right: 8, left: -22, bottom: 0 }} barSize={34}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e6e1d6" />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#6f6a60', fontFamily: 'JetBrains Mono Variable, monospace' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: '#8f897d' }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip content={<ChartTooltip />} cursor={{ fill: 'rgba(15,19,24,0.04)' }} />
+              <BarChart data={data.sourceDistribution.map((s) => ({ name: SOURCE_META[s.key]?.label ?? s.label, count: s.count, color: SOURCE_META[s.key]?.color ?? '#94a3b8' }))} margin={{ top: 18, right: 8, left: -22, bottom: 0 }} barSize={34}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#1a2b3a" />
+                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#8098aa', fontFamily: 'JetBrains Mono Variable, monospace' }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#5f788b' }} axisLine={false} tickLine={false} allowDecimals={false} />
+                <Tooltip content={<ChartTooltip />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
                 <Bar dataKey="count" radius={[6, 6, 0, 0]}>
-                  {data.sourceDistribution.map((s) => <Cell key={s.key} fill={SOURCE_META[s.key]?.color ?? '#64748b'} />)}
-                  <LabelList dataKey="count" position="top" fill="#0f1318" fontSize={11} fontWeight={700} />
+                  {data.sourceDistribution.map((s) => <Cell key={s.key} fill={SOURCE_META[s.key]?.color ?? '#94a3b8'} />)}
+                  <LabelList dataKey="count" position="top" fill="#e8f2f9" fontSize={11} fontWeight={700} />
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
@@ -271,7 +271,7 @@ export function Reports() {
           </div>
           <div className="hygiene-grid">
             <div className="hygiene-item">
-              <Ring value={managedPct} size={64} stroke={6} color="#0f1318" />
+              <Ring value={managedPct} size={64} stroke={6} color="#38d6ff" />
               <div><strong>Credentialed coverage</strong><span>{managedPct}% of assets have facts beyond a port probe (target: 95%).</span></div>
             </div>
             <div className="hygiene-item">

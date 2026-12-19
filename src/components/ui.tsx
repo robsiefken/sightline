@@ -11,15 +11,15 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 }
 
 export const TYPE_COLORS: Record<AssetType, string> = {
-  server: '#2d5bff',
-  workstation: '#f0a23a',
-  switch: '#0fa697',
-  router: '#e85c3f',
-  printer: '#94704a',
-  iot: '#8b5cf6',
-  storage: '#475569',
-  access_point: '#0ea5e9',
-  unknown: '#9a958a',
+  server: '#38d6ff',
+  workstation: '#b8ff5c',
+  switch: '#ffb454',
+  router: '#ff7b6b',
+  printer: '#a78bfa',
+  iot: '#f472b6',
+  storage: '#94a3b8',
+  access_point: '#2dd4bf',
+  unknown: '#758a9c',
 };
 
 const TYPE_ICONS: Record<AssetType, LucideIcon> = {
@@ -123,7 +123,7 @@ export function Toggle({ checked, onChange, disabled, label }: { checked: boolea
   );
 }
 
-export function Ring({ value, size = 56, stroke = 6, color = '#0f1318', track = '#e8e4da', label }: { value: number; size?: number; stroke?: number; color?: string; track?: string; label?: string }) {
+export function Ring({ value, size = 56, stroke = 6, color = '#38d6ff', track = '#173043', label }: { value: number; size?: number; stroke?: number; color?: string; track?: string; label?: string }) {
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
   const clamped = Math.max(0, Math.min(100, value));
@@ -152,7 +152,7 @@ export function DonutChart({ data, size = 196, thickness = 26, centerValue, cent
   return (
     <div className="donut" style={{ width: size, height: size }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`${centerLabel ?? 'Distribution'}: ${centerValue ?? total}`}>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#eae6dc" strokeWidth={thickness} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#173043" strokeWidth={thickness} />
         {total > 0 && data.map((seg) => {
           const part = seg.value / total;
           const dash = Math.max(0, part * circ - gap);

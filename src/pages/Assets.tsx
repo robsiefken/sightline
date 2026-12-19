@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Radar, Search, X,
+  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Radar, RefreshCw, Search, X,
 } from 'lucide-react';
 import type { Asset, AssetType, Paged } from '../../shared/types';
 import { apiGet, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
@@ -22,7 +22,14 @@ const SORT_OPTIONS = [
   { value: 'firstSeen:desc', label: 'Recently discovered' },
 ];
 
-type Filters = { search: string; type: string; status: string; source: string; location: string };
+const RESTART_FILTER_LABELS: Record<string, string> = {
+  pending: 'Restart pending',
+  required: 'Restart required',
+  optional: 'Restart optional',
+  none: 'No restart pending',
+};
+
+type Filters = { search: string; type: string; status: string; source: string; location: string; restart: string };
 
 export function Assets() {
   const navigate = useNavigate();
@@ -37,6 +44,7 @@ export function Assets() {
   const [status, setStatus] = useState(searchParams.get('status') ?? 'all');
   const [source, setSource] = useState(searchParams.get('source') ?? 'all');
   const [location, setLocation] = useState(searchParams.get('location') ?? 'all');
+  const [restart, setRestart] = useState(searchParams.get('restart') ?? 'all');
   const [sort, setSort] = useState(SORT_OPTIONS.some((s) => s.value === initialSort) ? initialSort : 'hostname:asc');
   const [page, setPage] = useState(Number(searchParams.get('page')) || 1);
 
@@ -55,6 +63,7 @@ export function Assets() {
     setStatus(params.get('status') ?? 'all');
     setSource(params.get('source') ?? 'all');
     setLocation(params.get('location') ?? 'all');
+    setRestart(params.get('restart') ?? 'all');
     setPage(Number(params.get('page')) || 1);
     const nextSort = params.get('sort') ? `${params.get('sort')}:${params.get('order') ?? 'desc'}` : null;
     if (nextSort && SORT_OPTIONS.some((s) => s.value === nextSort)) setSort(nextSort);
@@ -84,10 +93,11 @@ export function Assets() {
     if (status !== 'all') params.set('status', status);
     if (source !== 'all') params.set('source', source);
     if (location !== 'all') params.set('location', location);
+    if (restart !== 'all') params.set('restart', restart);
     params.set('sort', sortKey);
     params.set('order', order);
     return params;
-  }, [search, type, status, source, location, sort]);
+  }, [search, type, status, source, location, restart, sort]);
 
   useEffect(() => {
     let active = true;
@@ -103,17 +113,18 @@ export function Assets() {
     return () => { active = false; };
   }, [queryString, page, refreshTick]);
 
-  const filters: Filters = { search, type, status, source, location };
+  const filters: Filters = { search, type, status, source, location, restart };
   const activeChips = [
     filters.search && { key: 'search', label: `“${filters.search}”`, clear: () => { setSearchInput(''); setSearch(''); setPage(1); } },
     filters.type !== 'all' && { key: 'type', label: `Type: ${ASSET_TYPE_LABELS[filters.type as AssetType] ?? filters.type}`, clear: () => { setType('all'); setPage(1); } },
     filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => { setStatus('all'); setPage(1); } },
     filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => { setSource('all'); setPage(1); } },
     filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => { setLocation('all'); setPage(1); } },
+    filters.restart !== 'all' && { key: 'restart', label: RESTART_FILTER_LABELS[filters.restart] ?? `Restart: ${filters.restart}`, clear: () => { setRestart('all'); setPage(1); } },
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
 
   function clearAll() {
-    setSearchInput(''); setSearch(''); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setPage(1);
+    setSearchInput(''); setSearch(''); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setRestart('all'); setPage(1);
   }
 
   const exportHref = `/api/export/assets.csv?${queryString.toString()}`;
@@ -164,6 +175,16 @@ export function Assets() {
               <option value="warning">Warning</option>
               <option value="offline">Offline</option>
               <option value="unknown">Unknown</option>
+            </select>
+          </label>
+          <label className="filter-select">
+            <span>Pending restart</span>
+            <select value={restart} onChange={(e) => { setRestart(e.target.value); setPage(1); }}>
+              <option value="all">Any restart</option>
+              <option value="pending">Restart pending</option>
+              <option value="required">Restart required</option>
+              <option value="optional">Restart optional</option>
+              <option value="none">No restart pending</option>
             </select>
           </label>
           <label className="filter-select">
@@ -234,6 +255,7 @@ export function Assets() {
                     <th>Discovered via</th>
                     <th>Priority</th>
                     <th>Status</th>
+                    <th>Restart</th>
                     <th>Last seen</th>
                     <th>Web page</th>
                     <th aria-label="Open" />
@@ -284,6 +306,18 @@ export function Assets() {
                       </td>
                       <td><CriticalityPill level={asset.criticality} compact /></td>
                       <td><StatusPill status={asset.status} /></td>
+                      <td>
+                        {asset.pendingRestart?.pending ? (
+                          <span
+                            className={cx('pill', asset.pendingRestart.level === 'required' ? 'pill--danger' : 'pill--amber')}
+                            title={asset.pendingRestart.reasons.length > 0 ? `Restart ${asset.pendingRestart.level ?? 'pending'}: ${asset.pendingRestart.reasons.join('; ')}` : undefined}
+                          >
+                            <RefreshCw size={11} aria-hidden="true" /> {asset.pendingRestart.level === 'required' ? 'Required' : 'Optional'}
+                          </span>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
                       <td><span className="time-cell">{timeAgo(asset.lastSeen)}</span></td>
                       <td>
                         {webUrl ? (

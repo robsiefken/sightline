@@ -96,7 +96,7 @@ The action calls `Win32_OperatingSystem.Win32Shutdown` with flags 0 (log out the
 
 ### Pending restart
 
-For Windows assets, Sightline checks common restart flags during WMI collection. The asset page shows if a restart is pending and marks it **Required** or **Optional**. **Required** means Windows Update or Windows servicing needs a restart, or a computer name or domain join change waits for a restart. **Optional** means only file replacement or removal operations wait for the next restart. The System profile card shows each reason and when Sightline ran the check. The check reads registry values only. It does not change the target.
+For Windows assets, Sightline checks common restart flags during WMI collection. The Assets page has a **Pending restart** filter and a **Restart** column to find computers that need a restart. The asset page shows if a restart is pending and marks it **Required** or **Optional**. **Required** means Windows Update or Windows servicing needs a restart, or a computer name or domain join change waits for a restart. **Optional** means only file replacement or removal operations wait for the next restart. The System profile card shows each reason and when Sightline ran the check. The check reads registry values only. It does not change the target.
 
 ### Temporary Windows scanner service
 

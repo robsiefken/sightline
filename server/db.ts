@@ -592,6 +592,7 @@ export interface AssetQuery {
   source?: string;
   location?: string;
   criticality?: string;
+  restart?: string;
   sort?: string;
   order?: string;
   page?: number;
@@ -641,6 +642,15 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
   if (query.location && query.location !== 'all') {
     where.push('location = ?');
     params.push(query.location);
+  }
+  const restart = (query.restart ?? '').trim().toLowerCase();
+  if (restart === 'pending' || restart === 'yes') {
+    where.push("pending_restart IS NOT NULL AND json_valid(pending_restart) AND json_extract(pending_restart, '$.pending') = 1");
+  } else if (restart === 'required' || restart === 'optional') {
+    where.push("pending_restart IS NOT NULL AND json_valid(pending_restart) AND json_extract(pending_restart, '$.pending') = 1 AND json_extract(pending_restart, '$.level') = ?");
+    params.push(restart);
+  } else if (restart === 'none' || restart === 'no') {
+    where.push("(pending_restart IS NULL OR NOT json_valid(pending_restart) OR IFNULL(json_extract(pending_restart, '$.pending'), 0) != 1)");
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';

@@ -1360,10 +1360,11 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
   .assets-table th:nth-child(4), .assets-table td:nth-child(4),
   .assets-table th:nth-child(5), .assets-table td:nth-child(5),
   .assets-table th:nth-child(6), .assets-table td:nth-child(6),
-  .assets-table th:nth-child(8), .assets-table td:nth-child(8) { display: none; }
-  .assets-table th:nth-child(7) { width: 88px; }
-  .assets-table th:nth-child(9) { width: 42px; }
-  .assets-table th:nth-child(10), .assets-table td:nth-child(10) { width: 30px; }
+  .assets-table th:nth-child(9), .assets-table td:nth-child(9) { display: none; }
+  .assets-table th:nth-child(7) { width: 78px; }
+  .assets-table th:nth-child(8) { width: 92px; }
+  .assets-table th:nth-child(10) { width: 40px; }
+  .assets-table th:nth-child(11), .assets-table td:nth-child(11) { width: 30px; }
   .row-web-link { justify-content: center; padding: 5px; }
   .row-web-link__label { display: none; }
   .findings-table th:nth-child(1) { width: 80px; }

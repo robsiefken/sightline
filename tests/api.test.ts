@@ -1152,6 +1152,83 @@ test('CSV and JSON exports match inventory totals and do not include secrets', a
   assert.equal(removed.status, 200);
 });
 
+test('asset API filters by pending restart and export uses the same filter', async () => {
+  const target = '10.250.30.12';
+  const created = await api('POST', '/api/scans', {
+    name: 'API test pending restart filter seed', target, mode: 'demo', profile: 'quick', protocols: ['wmi'],
+  });
+  assert.equal(created.status, 201);
+  let finished = created.json.scan;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const polled = await api('GET', `/api/scans/${created.json.scan.id}`);
+    assert.equal(polled.status, 200);
+    finished = polled.json;
+    if (finished.status === 'completed' || finished.status === 'failed') break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  assert.equal(finished.status, 'completed');
+
+  const seeded = await api('GET', '/api/assets?search=ws-ops-12&pageSize=50');
+  assert.equal(seeded.status, 200);
+  const asset = seeded.json.items.find((item: any) => item.ip === target);
+  assert.ok(asset);
+  assert.equal(asset.pendingRestart.pending, true);
+  assert.equal(asset.pendingRestart.level, 'required');
+
+  const required = await api('GET', '/api/assets?restart=required&pageSize=100');
+  assert.equal(required.status, 200);
+  assert.ok(required.json.items.some((item: any) => item.id === asset.id));
+  assert.ok(required.json.items.every((item: any) => item.pendingRestart?.pending === true && item.pendingRestart.level === 'required'));
+
+  const pending = await api('GET', '/api/assets?restart=pending&pageSize=100');
+  assert.equal(pending.status, 200);
+  assert.ok(pending.json.items.some((item: any) => item.id === asset.id));
+  assert.ok(pending.json.items.every((item: any) => item.pendingRestart?.pending === true));
+
+  const optionalBefore = await api('GET', '/api/assets?restart=optional&pageSize=100');
+  assert.equal(optionalBefore.status, 200);
+  assert.equal(optionalBefore.json.items.some((item: any) => item.id === asset.id), false);
+  assert.ok(optionalBefore.json.items.every((item: any) => item.pendingRestart?.pending === true && item.pendingRestart.level === 'optional'));
+
+  const none = await api('GET', '/api/assets?restart=none&pageSize=100');
+  assert.equal(none.status, 200);
+  assert.equal(none.json.items.some((item: any) => item.id === asset.id), false);
+  assert.ok(none.json.items.every((item: any) => item.pendingRestart?.pending !== true));
+  assert.ok(none.json.total >= 1);
+
+  const requiredCsv = await api('GET', '/api/export/assets.csv?restart=required');
+  assert.equal(requiredCsv.status, 200);
+  assert.equal(Number(requiredCsv.headers.get('x-total-count')), required.json.total);
+  const requiredJson = await api('GET', '/api/export/assets.json?restart=required');
+  assert.equal(requiredJson.status, 200);
+  assert.equal(requiredJson.json.count, required.json.total);
+  assert.ok(requiredJson.json.assets.every((item: any) => item.pendingRestart?.pending === true && item.pendingRestart.level === 'required'));
+
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    const optionalState = {
+      pending: true, level: 'optional', reasons: ['File changes are waiting for a restart'],
+      requiredReasons: [], optionalReasons: ['File changes are waiting for a restart'], collectedAt: new Date().toISOString(),
+    };
+    db.prepare('UPDATE assets SET pending_restart = ? WHERE id = ?').run(JSON.stringify(optionalState), asset.id);
+    const optionalAfter = await api('GET', '/api/assets?restart=optional&pageSize=100');
+    assert.equal(optionalAfter.status, 200);
+    assert.ok(optionalAfter.json.items.some((item: any) => item.id === asset.id));
+    assert.ok(optionalAfter.json.items.every((item: any) => item.pendingRestart?.pending === true && item.pendingRestart.level === 'optional'));
+    const pendingAfter = await api('GET', '/api/assets?restart=pending&pageSize=100');
+    assert.ok(pendingAfter.json.items.some((item: any) => item.id === asset.id));
+    const requiredAfter = await api('GET', '/api/assets?restart=required&pageSize=100');
+    assert.equal(requiredAfter.json.items.some((item: any) => item.id === asset.id), false);
+  } finally {
+    const requiredState = {
+      pending: true, level: 'required', reasons: ['Windows Update needs a restart'],
+      requiredReasons: ['Windows Update needs a restart'], optionalReasons: [], collectedAt: new Date().toISOString(),
+    };
+    db.prepare('UPDATE assets SET pending_restart = ? WHERE id = ?').run(JSON.stringify(requiredState), asset.id);
+    db.close();
+  }
+});
+
 test('auth setup is guarded, APIs require sign-in and sessions can end', async () => {
   const statusAnon = await request('GET', '/api/auth/status', undefined, '');
   assert.equal(statusAnon.status, 200);

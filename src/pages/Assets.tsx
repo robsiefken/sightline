@@ -29,7 +29,18 @@ const RESTART_FILTER_LABELS: Record<string, string> = {
   none: 'No restart pending',
 };
 
-type Filters = { search: string; type: string; status: string; source: string; location: string; restart: string };
+const ASSET_CATEGORY_OPTIONS = [
+  { value: 'computers', label: 'Computers' },
+  { value: 'network', label: 'Network equipment' },
+  { value: 'printers', label: 'Printers' },
+  { value: 'iot', label: 'IoT and sensors' },
+  { value: 'storage', label: 'Storage' },
+  { value: 'unclassified', label: 'Unclassified' },
+];
+
+const ASSET_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(ASSET_CATEGORY_OPTIONS.map((option) => [option.value, option.label]));
+
+type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; restart: string };
 
 export function Assets() {
   const navigate = useNavigate();
@@ -40,6 +51,7 @@ export function Assets() {
   const initialSort = searchParams.get('sort') ? `${searchParams.get('sort')}:${searchParams.get('order') ?? 'desc'}` : 'hostname:asc';
   const [searchInput, setSearchInput] = useState(searchParams.get('search') ?? '');
   const [search, setSearch] = useState(searchParams.get('search') ?? '');
+  const [category, setCategory] = useState(searchParams.get('category') ?? 'all');
   const [type, setType] = useState(searchParams.get('type') ?? 'all');
   const [status, setStatus] = useState(searchParams.get('status') ?? 'all');
   const [source, setSource] = useState(searchParams.get('source') ?? 'all');
@@ -59,6 +71,7 @@ export function Assets() {
     const nextSearch = params.get('search') ?? '';
     setSearchInput(nextSearch);
     setSearch(nextSearch);
+    setCategory(params.get('category') ?? 'all');
     setType(params.get('type') ?? 'all');
     setStatus(params.get('status') ?? 'all');
     setSource(params.get('source') ?? 'all');
@@ -89,6 +102,7 @@ export function Assets() {
     const [sortKey, order] = sort.split(':');
     const params = new URLSearchParams();
     if (search.trim()) params.set('search', search.trim());
+    if (category !== 'all') params.set('category', category);
     if (type !== 'all') params.set('type', type);
     if (status !== 'all') params.set('status', status);
     if (source !== 'all') params.set('source', source);
@@ -97,7 +111,7 @@ export function Assets() {
     params.set('sort', sortKey);
     params.set('order', order);
     return params;
-  }, [search, type, status, source, location, restart, sort]);
+  }, [search, category, type, status, source, location, restart, sort]);
 
   useEffect(() => {
     let active = true;
@@ -113,9 +127,10 @@ export function Assets() {
     return () => { active = false; };
   }, [queryString, page, refreshTick]);
 
-  const filters: Filters = { search, type, status, source, location, restart };
+  const filters: Filters = { search, category, type, status, source, location, restart };
   const activeChips = [
     filters.search && { key: 'search', label: `“${filters.search}”`, clear: () => { setSearchInput(''); setSearch(''); setPage(1); } },
+    filters.category !== 'all' && { key: 'category', label: `Category: ${ASSET_CATEGORY_LABELS[filters.category] ?? filters.category}`, clear: () => { setCategory('all'); setPage(1); } },
     filters.type !== 'all' && { key: 'type', label: `Type: ${ASSET_TYPE_LABELS[filters.type as AssetType] ?? filters.type}`, clear: () => { setType('all'); setPage(1); } },
     filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => { setStatus('all'); setPage(1); } },
     filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => { setSource('all'); setPage(1); } },
@@ -124,7 +139,7 @@ export function Assets() {
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
 
   function clearAll() {
-    setSearchInput(''); setSearch(''); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setRestart('all'); setPage(1);
+    setSearchInput(''); setSearch(''); setCategory('all'); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setRestart('all'); setPage(1);
   }
 
   const exportHref = `/api/export/assets.csv?${queryString.toString()}`;
@@ -160,6 +175,13 @@ export function Assets() {
             />
             {searchInput && <button type="button" className="filter-search__clear" onClick={() => setSearchInput('')} aria-label="Clear search"><X size={14} /></button>}
           </div>
+          <label className="filter-select">
+            <span>Category</span>
+            <select value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+              <option value="all">All categories</option>
+              {ASSET_CATEGORY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
           <label className="filter-select">
             <span>Type</span>
             <select value={type} onChange={(e) => { setType(e.target.value); setPage(1); }}>

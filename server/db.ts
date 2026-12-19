@@ -585,8 +585,18 @@ function rowToAsset(row: Row): Asset {
   };
 }
 
+const ASSET_CATEGORY_TYPES: Record<string, AssetType[]> = {
+  computers: ['server', 'workstation'],
+  network: ['switch', 'router', 'access_point'],
+  printers: ['printer'],
+  iot: ['iot'],
+  storage: ['storage'],
+  unclassified: ['unknown'],
+};
+
 export interface AssetQuery {
   search?: string;
+  category?: string;
   type?: string;
   status?: string;
   source?: string;
@@ -618,6 +628,14 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
       OR installed_apps LIKE ? ESCAPE '\\' OR ip_configurations LIKE ? ESCAPE '\\'
     )`);
     params.push(like, like, like, like, like, like, like, like, like, like, like);
+  }
+  const category = (query.category ?? '').trim().toLowerCase();
+  if (category && category !== 'all') {
+    const categoryTypes = ASSET_CATEGORY_TYPES[category] ?? (ASSET_TYPES.includes(category as AssetType) ? [category as AssetType] : []);
+    if (categoryTypes.length) {
+      where.push(`type IN (${categoryTypes.map(() => '?').join(',')})`);
+      params.push(...categoryTypes);
+    }
   }
   if (query.type && query.type !== 'all') {
     const types = query.type.split(',').filter((t) => ASSET_TYPES.includes(t as AssetType));

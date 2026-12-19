@@ -247,6 +247,7 @@ app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => 
 function exportQuery(req: Request): AssetQuery {
   return {
     search: str(req.query.search, 120) || undefined,
+    category: str(req.query.category, 40) || undefined,
     type: str(req.query.type, 60) || undefined,
     status: str(req.query.status, 20) || undefined,
     source: str(req.query.source, 20) || undefined,
@@ -297,6 +298,7 @@ app.get('/api/export/assets.json', requirePermission('inventory.view'), (req, re
 app.get('/api/assets', requirePermission('inventory.view'), (req, res) => {
   const query: AssetQuery = {
     search: str(req.query.search, 120) || undefined,
+    category: str(req.query.category, 40) || undefined,
     type: str(req.query.type, 60) || undefined,
     status: str(req.query.status, 20) || undefined,
     source: str(req.query.source, 20) || undefined,

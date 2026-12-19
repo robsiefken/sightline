@@ -1136,6 +1136,23 @@ test('CSV and JSON exports match inventory totals and do not include secrets', a
   const printers = printerInventory.json.total;
   assert.ok(printers >= 1);
 
+  const categoryPrinters = await api('GET', '/api/assets?category=printers&pageSize=500');
+  assert.equal(categoryPrinters.status, 200);
+  assert.equal(categoryPrinters.json.total, printers);
+  assert.ok(categoryPrinters.json.items.every((asset: any) => asset.type === 'printer'));
+  const categoryPrinterType = await api('GET', '/api/assets?category=printer&pageSize=500');
+  assert.equal(categoryPrinterType.status, 200);
+  assert.equal(categoryPrinterType.json.total, printers);
+  const categoryNetwork = await api('GET', '/api/assets?category=network&pageSize=500');
+  assert.equal(categoryNetwork.status, 200);
+  assert.ok(categoryNetwork.json.items.every((asset: any) => ['switch', 'router', 'access_point'].includes(asset.type)));
+  const categoryPrintersJson = await api('GET', '/api/export/assets.json?category=printers');
+  assert.equal(categoryPrintersJson.status, 200);
+  assert.equal(categoryPrintersJson.json.count, printers);
+  const categoryPrintersCsv = await api('GET', '/api/export/assets.csv?category=printers');
+  assert.equal(categoryPrintersCsv.status, 200);
+  assert.equal(Number(categoryPrintersCsv.headers.get('x-total-count')), printers);
+
   const filteredJson = await api('GET', '/api/export/assets.json?type=printer');
   assert.equal(filteredJson.status, 200);
   assert.equal(filteredJson.json.count, printers);

@@ -761,6 +761,10 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .source-stack { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
 .source-stack__names { flex-basis: 100%; font-family: var(--font-mono); font-size: 8px; letter-spacing: 0.05em; color: var(--muted-2); margin-top: 1px; }
 .time-cell { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.row-web-link { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--ink); font-size: 11px; font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap; transition: border-color 0.15s ease, background 0.15s ease; }
+.row-web-link:hover { border-color: var(--ink); background: var(--card-2); }
+.row-web-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.row-web-link__none { color: #b5afa2; font-size: 11.5px; }
 .row-arrow { display: inline-flex; color: #b5afa2; transition: transform 0.15s ease, color 0.15s ease; }
 .data-table__row:hover .row-arrow { color: var(--ink); transform: translateX(2px); }
 .table-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 13px 21px; border-top: 1px solid var(--line); background: rgba(245, 242, 234, 0.5); }
@@ -1357,7 +1361,10 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
   .assets-table th:nth-child(6), .assets-table td:nth-child(6),
   .assets-table th:nth-child(8), .assets-table td:nth-child(8) { display: none; }
   .assets-table th:nth-child(7) { width: 88px; }
-  .assets-table th:nth-child(9) { width: 30px; }
+  .assets-table th:nth-child(9) { width: 42px; }
+  .assets-table th:nth-child(10), .assets-table td:nth-child(10) { width: 30px; }
+  .row-web-link { justify-content: center; padding: 5px; }
+  .row-web-link__label { display: none; }
   .findings-table th:nth-child(1) { width: 80px; }
   .findings-table th:last-child { width: 92px; }
   .findings-table td:last-child { padding-right: 10px; }

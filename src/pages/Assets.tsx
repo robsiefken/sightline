@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ListFilter, Radar, Search, X,
+  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Radar, Search, X,
 } from 'lucide-react';
 import type { Asset, AssetType, Paged } from '../../shared/types';
-import { apiGet, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
+import { apiGet, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import {
   CriticalityPill, EmptyState, SourcePill, StatusPill, TYPE_COLORS, TypeGlyph, cx,
@@ -235,11 +235,14 @@ export function Assets() {
                     <th>Priority</th>
                     <th>Status</th>
                     <th>Last seen</th>
+                    <th>Web page</th>
                     <th aria-label="Open" />
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((asset) => (
+                  {items.map((asset) => {
+                    const webUrl = assetWebUrl(asset);
+                    return (
                     <tr
                       key={asset.id}
                       className="data-table__row"
@@ -282,9 +285,29 @@ export function Assets() {
                       <td><CriticalityPill level={asset.criticality} compact /></td>
                       <td><StatusPill status={asset.status} /></td>
                       <td><span className="time-cell">{timeAgo(asset.lastSeen)}</span></td>
+                      <td>
+                        {webUrl ? (
+                          <a
+                            className="row-web-link"
+                            href={webUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Open web page for ${asset.hostname}: ${webUrl}`}
+                            aria-label={`Open web page for ${asset.hostname}`}
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            <ExternalLink size={14} aria-hidden="true" />
+                            <span className="row-web-link__label">Open web page</span>
+                          </a>
+                        ) : (
+                          <span className="row-web-link__none" aria-hidden="true">—</span>
+                        )}
+                      </td>
                       <td><span className="row-arrow"><ChevronRight size={17} /></span></td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

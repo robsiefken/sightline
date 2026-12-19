@@ -1,0 +1,27 @@
+name: Windows tests
+
+on:
+  push:
+    paths:
+      - 'scripts/windows/scanner.ps1'
+      - 'tests/windows-pending-restart.test.ps1'
+      - '.github/workflows/windows-tests.yml'
+  pull_request:
+    paths:
+      - 'scripts/windows/scanner.ps1'
+      - 'tests/windows-pending-restart.test.ps1'
+      - '.github/workflows/windows-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pending-restart:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Test Get-PendingRestart classification
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./tests/windows-pending-restart.test.ps1

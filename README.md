@@ -248,6 +248,16 @@ The tests start a separate Sightline server on a free port with a temporary data
 
 They cover first-run setup, sign-in and logout, users, roles, permission checks, scan target validation and a demo scan, secret encryption and redaction, sample credential and cloud errors, schedules, findings, and CSV and JSON exports.
 
+### Windows runner test
+
+The GitHub Actions workflow `.github/workflows/windows-tests.yml` runs on a Windows runner. It runs `tests/windows-pending-restart.test.ps1`, which loads `Get-PendingRestart` from `scripts/windows/scanner.ps1` and checks the required and optional restart classification. To run it locally on Windows:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-pending-restart.test.ps1
+```
+
+The test uses a mock registry state, so it does not change Windows registry keys or request a real restart.
+
 ## Environment variables
 
 | Variable | Default | Purpose |

@@ -623,6 +623,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .span-4 { grid-column: span 4; }
 .span-5 { grid-column: span 5; }
 .span-7 { grid-column: span 7; }
+.span-12 { grid-column: span 12; }
 .span-8 { grid-column: span 8; }
 
 .mix-body { display: flex; align-items: center; gap: 18px; }
@@ -1294,6 +1295,13 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .export-note svg { flex-shrink: 0; margin-top: 1px; }
 .export-meta { display: flex; justify-content: space-between; gap: 10px; margin-top: 11px; font-size: 10.5px; color: var(--muted); }
 .export-meta strong { font-size: 10.5px; font-weight: 600; color: var(--ink); }
+.report-findings-list { display: flex; flex-direction: column; gap: 10px; }
+.report-finding__meta { align-items: center; gap: 8px 12px; font-family: inherit; font-size: 10.5px; letter-spacing: 0; text-transform: none; }
+.report-finding__asset { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; color: var(--ink); text-decoration: none; font-size: 11.5px; font-weight: 650; }
+.report-finding__asset:hover { text-decoration: underline; text-underline-offset: 2px; }
+.report-finding__asset small { font-size: 9.5px; font-weight: 500; color: var(--muted); }
+.report-finding__meta .category-chip { font-family: inherit; font-size: 9.5px; letter-spacing: 0; text-transform: none; }
+.report-finding__link { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
 
 /* ── Animations ────────────────────────────────────────────── */
 

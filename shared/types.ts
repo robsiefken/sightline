@@ -391,6 +391,7 @@ export interface OverviewData {
   };
   typeDistribution: { key: AssetType; label: string; count: number }[];
   sourceDistribution: { key: DiscoverySource; label: string; count: number }[];
+  printerHealthFindings: Finding[];
   statusDistribution: { key: AssetStatus; label: string; count: number }[];
   locationDistribution: { location: string; count: number; online: number }[];
   severityDistribution: { key: Severity; label: string; count: number }[];

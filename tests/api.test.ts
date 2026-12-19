@@ -934,6 +934,12 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   const overviewWithPrinter = await api('GET', '/api/overview');
   assert.ok(overviewWithPrinter.json.stats.openFindings >= printerFindings.json.items.length);
   assert.ok(overviewWithPrinter.json.attention.some((item: any) => item.assetId === demoPrinter.id && item.title === 'Printer part needs replacement'));
+  assert.ok(overviewWithPrinter.json.printerHealthFindings.length >= printerFindings.json.items.length);
+  assert.ok(overviewWithPrinter.json.printerHealthFindings.every((finding: any) => finding.category === 'Printer health' && finding.status === 'open' && finding.description.length > 0 && finding.remediation.length > 0));
+  const overviewPartFinding = overviewWithPrinter.json.printerHealthFindings.find((finding: any) => finding.assetId === demoPrinter.id && finding.title === 'Printer part needs replacement');
+  assert.ok(overviewPartFinding);
+  assert.match(overviewPartFinding.description, /Fuser maintenance kit needs replacement/);
+  assert.ok(overviewPartFinding.remediation.length > 0);
 
   const printerRescan = await api('POST', '/api/scans', {
     name: 'API test demo printer refresh', target: demoPrinter.ip, mode: 'demo', profile: 'quick', protocols: ['snmp'],

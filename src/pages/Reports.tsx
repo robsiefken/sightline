@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowUpRight, Boxes, Cloud, FileJson, FileSpreadsheet, Globe, Layers, ShieldAlert,
+  ArrowDownToLine, ArrowUpRight, Boxes, CircleCheck, Cloud, FileJson, FileSpreadsheet, Globe, Layers, Printer, ShieldAlert,
 } from 'lucide-react';
 import {
   Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
-  apiGet, formatDateTime, percent, pluralize, todayLabel, type OverviewResponse,
+  apiGet, formatDateTime, percent, pluralize, timeAgo, todayLabel, type OverviewResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import {
-  DonutChart, InlineNotice, PageSkeleton, Ring, TYPE_COLORS,
+  DonutChart, InlineNotice, PageSkeleton, Ring, SeverityBadge, TYPE_COLORS,
 } from '../components/ui';
 
 const OS_COLORS = ['#2d5bff', '#0fa697', '#f0a23a', '#8b5cf6', '#e85c3f', '#0ea5e9', '#94704a', '#475569', '#9a958a', '#16a37f'];
@@ -66,6 +67,7 @@ export function Reports() {
   const managedPct = stats.coveragePercent;
   const sites = data.locationDistribution.filter((l) => l.location !== 'Unassigned' && !/AWS|Azure|GCP/.test(l.location)).length;
   const openPct = percent(stats.openFindings, stats.totalAssets);
+  const printerFindings = data.printerHealthFindings ?? [];
 
   return (
     <div className="page-stack reports-page">
@@ -97,6 +99,45 @@ export function Reports() {
       </section>
 
       <div className="reports-grid">
+        <section className="card span-12 printer-health-report">
+          <div className="card__head">
+            <div>
+              <h2 className="card__title">Printer health findings</h2>
+              <p className="card__sub">Open printer problems from SNMP health checks, with details and suggested fixes</p>
+            </div>
+            <span className="card__stamp"><Printer size={13} /> {printerFindings.length} open</span>
+          </div>
+          {printerFindings.length === 0 ? (
+            <div className="empty-inline"><CircleCheck size={16} /> No open printer health findings. SNMP health checks did not report a printer problem.</div>
+          ) : (
+            <div className="report-findings-list">
+              {printerFindings.map((finding) => (
+                <article key={finding.id} className="finding-card">
+                  <div className="finding-card__head">
+                    <SeverityBadge severity={finding.severity} />
+                    <h3>{finding.title}</h3>
+                    <span className="finding-card__age" title={formatDateTime(finding.detectedAt)}>Detected {timeAgo(finding.detectedAt)}</span>
+                  </div>
+                  <p className="finding-card__desc">{finding.description}</p>
+                  <div className="finding-card__fix">
+                    <span className="finding-card__fix-label">Suggested fix</span>
+                    <p>{finding.remediation}</p>
+                  </div>
+                  <div className="finding-card__meta report-finding__meta">
+                    <Link to={`/assets/${finding.assetId}`} className="report-finding__asset">
+                      <Printer size={12} aria-hidden="true" />
+                      <span>{finding.assetHostname ?? 'Unknown asset'}</span>
+                      {finding.assetIp && <small className="mono">{finding.assetIp}</small>}
+                    </Link>
+                    <span className="category-chip">{finding.category}</span>
+                    <Link to={`/assets/${finding.assetId}`} className="link-btn report-finding__link">Open asset <ArrowUpRight size={12} /></Link>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
         <section className="card span-7">
           <div className="card__head">
             <div>

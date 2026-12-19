@@ -1721,6 +1721,7 @@ export function getOverviewData(): OverviewData {
   const assets = (db.prepare('SELECT * FROM assets').all() as Row[]).map(rowToAsset);
   const scans = listScans(6);
   const findings = listFindings({ status: 'open' });
+  const printerHealthFindings = findings.filter((finding) => finding.category === 'Printer health');
   const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
 
   const countBy = <T extends string>(items: T[]): Record<string, number> =>
@@ -1823,6 +1824,7 @@ export function getOverviewData(): OverviewData {
     sourceDistribution: (Object.keys(SOURCE_LABELS) as DiscoverySource[])
       .filter((key) => sourceCounts[key])
       .map((key) => ({ key, label: SOURCE_LABELS[key], count: sourceCounts[key] })),
+    printerHealthFindings,
     statusDistribution: STATUSES.map((key) => ({
       key,
       label: key.charAt(0).toUpperCase() + key.slice(1),

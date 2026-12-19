@@ -1,4 +1,5 @@
-import type { WebsiteAlert } from '../../shared/types';
+import type { WebsiteAlert, WebsiteCertificateWarning } from '../../shared/types';
+import { certificateStatus } from './api';
 
 export interface WebsiteAlertNotificationContent {
   title: string;
@@ -14,6 +15,19 @@ export function websiteAlertNotification(
     title: alert.kind === 'down' ? `Website down: ${alert.name}` : `Website recovered: ${alert.name}`,
     body: `${alert.url} · ${alert.detail}`,
     tag: `sightline-website-${alert.id}`,
+  };
+}
+
+export function websiteCertificateNotification(
+  cert: Pick<WebsiteCertificateWarning, 'id' | 'name' | 'url' | 'expiresAt'>,
+  now = Date.now(),
+): WebsiteAlertNotificationContent {
+  const status = certificateStatus(cert.expiresAt, now);
+  const expired = Date.parse(cert.expiresAt) <= now;
+  return {
+    title: expired ? `SSL certificate expired: ${cert.name}` : `SSL certificate expires soon: ${cert.name}`,
+    body: `${cert.url} · ${status.detail}`,
+    tag: `sightline-certificate-${cert.id}-${cert.expiresAt}-${expired ? 'expired' : 'expiring'}`,
   };
 }
 

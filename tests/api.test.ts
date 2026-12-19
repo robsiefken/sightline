@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import snmp from 'net-snmp';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
-import { shouldShowDesktopNotification, websiteAlertNotification } from '../src/lib/website-alert-notifications';
+import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification } from '../src/lib/website-alert-notifications';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
@@ -3091,6 +3091,20 @@ test('browser notifications describe website down and recovery alerts for a back
   assert.equal(shouldShowDesktopNotification(false, 'granted', 'hidden'), false);
   assert.equal(shouldShowDesktopNotification(true, 'default', 'hidden'), false);
   assert.equal(shouldShowDesktopNotification(true, 'denied', 'hidden'), false);
+});
+
+test('browser notifications describe expiring and expired HTTPS certificates for a background tab', () => {
+  const now = Date.parse('2026-12-19T00:00:00Z');
+  const expiring = websiteCertificateNotification({ id: 'web_cert', name: 'Shop', url: 'https://shop.example/', expiresAt: '2026-12-26T00:00:00Z' }, now);
+  assert.equal(expiring.title, 'SSL certificate expires soon: Shop');
+  assert.match(expiring.body, /^https:\/\/shop\.example\/ · /);
+  assert.match(expiring.body, /7 days left/);
+  assert.equal(expiring.tag, 'sightline-certificate-web_cert-2026-12-26T00:00:00Z-expiring');
+  const expired = websiteCertificateNotification({ id: 'web_cert', name: 'Shop', url: 'https://shop.example/', expiresAt: '2026-12-18T00:00:00Z' }, now);
+  assert.equal(expired.title, 'SSL certificate expired: Shop');
+  assert.match(expired.body, /^https:\/\/shop\.example\/ · /);
+  assert.match(expired.body, /expired 1 day ago/);
+  assert.equal(expired.tag, 'sightline-certificate-web_cert-2026-12-18T00:00:00Z-expired');
 });
 
 test('manual website checks suppress only their own duplicate alert toast', () => {

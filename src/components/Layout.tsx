@@ -5,11 +5,11 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
-import type { WebsiteAlert, WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
+import type { WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
 import { apiGet, apiPatch, certificateStatus, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { shouldSuppressWebsiteAlertToast } from '../lib/website-alert-notices';
-import { shouldShowDesktopNotification, websiteAlertNotification } from '../lib/website-alert-notifications';
+import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification, type WebsiteAlertNotificationContent } from '../lib/website-alert-notifications';
 import { Field, Kbd, Modal, Spinner, cx } from './ui';
 
 type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean; key: string; any: Permission[] };
@@ -111,8 +111,7 @@ export function Layout() {
     return () => window.removeEventListener('focus', refreshPermission);
   }, [desktopPermission]);
 
-  function showDesktopAlert(alert: WebsiteAlert): void {
-    const content = websiteAlertNotification(alert);
+  function showDesktopContent(content: WebsiteAlertNotificationContent | null): void {
     if (!content) return;
     try {
       const notification = new Notification(content.title, { body: content.body, tag: content.tag });
@@ -136,7 +135,7 @@ export function Layout() {
     if (permission === 'granted') {
       setDesktopNotificationsEnabled(true);
       try { window.localStorage.setItem(`sightline:desktop-notifications:${user.id}`, 'on'); } catch { /* storage is optional */ }
-      toast('Desktop notifications are on for website down and recovery alerts.', 'success');
+      toast('Desktop notifications are on for website down, recovery and certificate alerts.', 'success');
     } else if (permission === 'denied') {
       toast('Desktop notifications are blocked in your browser settings.', 'error');
     } else {
@@ -176,7 +175,7 @@ export function Layout() {
           known.add(alert.id);
           if (shouldSuppressWebsiteAlertToast(alert)) continue;
           if (shouldShowDesktopNotification(desktopNotificationsEnabled, desktopPermission, document.visibilityState)) {
-            showDesktopAlert(alert);
+            showDesktopContent(websiteAlertNotification(alert));
             continue;
           }
           if (alert.kind === 'down') toast(`Website down: ${alert.name} · ${alert.detail}`, 'error');
@@ -187,6 +186,10 @@ export function Layout() {
         const freshCerts = certEntries.filter((entry) => !knownCerts.has(entry.key));
         for (const { cert, key } of freshCerts) {
           knownCerts.add(key);
+          if (shouldShowDesktopNotification(desktopNotificationsEnabled, desktopPermission, document.visibilityState)) {
+            showDesktopContent(websiteCertificateNotification(cert));
+            continue;
+          }
           const status = certificateStatus(cert.expiresAt);
           if (Date.parse(cert.expiresAt) <= Date.now()) {
             toast(`SSL certificate expired: ${cert.name} · ${status.detail}`, 'error');
@@ -479,7 +482,7 @@ export function Layout() {
                         <span className="alerts-menu__notify-text">Desktop notifications are blocked in your browser settings.</span>
                       ) : desktopNotificationsEnabled ? (
                         <>
-                          <span className="alerts-menu__notify-text"><Bell size={13} /> Desktop notifications are on for down and recovery alerts.</span>
+                          <span className="alerts-menu__notify-text"><Bell size={13} /> Desktop notifications are on for down, recovery and certificate alerts.</span>
                           <button type="button" className="btn btn--ghost btn--xs" onClick={disableDesktopNotifications}>Turn off</button>
                         </>
                       ) : (

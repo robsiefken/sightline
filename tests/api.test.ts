@@ -906,17 +906,22 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.equal(demoPrinter.printerHealth.pageCount, 48213);
   assert.equal(demoPrinter.printerHealth.supplies.length, 5);
   assert.equal(demoPrinter.printerHealth.supplies.find((supply: any) => supply.color === 'Cyan').status, 'low');
-  assert.equal(demoPrinter.printerHealth.alerts.length, 2);
+  assert.equal(demoPrinter.printerHealth.alerts.length, 3);
   assert.equal(demoPrinter.printerHealth.alerts[0].label, 'Paper jam');
+  assert.equal(demoPrinter.printerHealth.alerts[2].label, 'Part life over — replace part');
   assert.equal(demoPrinter.printerHealth.trays.find((tray: any) => tray.name === 'Tray 2').status, 'empty');
   assert.deepEqual(demoPrinter.printerHealth.errorStates, ['Paper jam', 'Out of paper']);
 
   const printerFindings = await api('GET', `/api/findings?status=open&assetId=${demoPrinter.id}`);
   assert.equal(printerFindings.status, 200);
   const printerFindingTitles = printerFindings.json.items.map((finding: any) => finding.title);
-  for (const title of ['Printer error', 'Printer paper jam', 'Printer out of paper', 'Printer toner low']) {
+  for (const title of ['Printer error', 'Printer part needs replacement', 'Printer paper jam', 'Printer out of paper', 'Printer toner low']) {
     assert.ok(printerFindingTitles.includes(title), `missing printer finding: ${title}`);
   }
+  const partFinding = printerFindings.json.items.find((finding: any) => finding.title === 'Printer part needs replacement');
+  assert.match(partFinding.description, /Fuser maintenance kit needs replacement/);
+  assert.equal(partFinding.severity, 'high');
+  assert.ok(partFinding.remediation.length > 0);
   assert.equal(printerFindingTitles.includes('Printer toner empty'), false);
   assert.ok(printerFindings.json.items.every((finding: any) => finding.category === 'Printer health' && finding.assetId === demoPrinter.id && finding.assetHostname === demoPrinter.hostname));
   const lowTonerFinding = printerFindings.json.items.find((finding: any) => finding.title === 'Printer toner low');
@@ -928,6 +933,7 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.ok(healthFindings.json.items.some((finding: any) => finding.assetId === demoPrinter.id));
   const overviewWithPrinter = await api('GET', '/api/overview');
   assert.ok(overviewWithPrinter.json.stats.openFindings >= printerFindings.json.items.length);
+  assert.ok(overviewWithPrinter.json.attention.some((item: any) => item.assetId === demoPrinter.id && item.title === 'Printer part needs replacement'));
 
   const printerRescan = await api('POST', '/api/scans', {
     name: 'API test demo printer refresh', target: demoPrinter.ip, mode: 'demo', profile: 'quick', protocols: ['snmp'],
@@ -2259,6 +2265,35 @@ test('SNMP printer health reads supplies, alerts, trays, error state and page co
     assert.match(builtLow.description, /Cyan Toner Cartridge \(7%\)/);
     assert.equal(builtLow.category, 'Printer health');
     assert.ok(built.every((finding) => finding.category === 'Printer health' && finding.remediation.length > 0));
+
+    const partAlert = buildPrinterFindings('mock-printer', normalizePrinterHealth({
+      state: 'ready',
+      alerts: [{ severity: 'warning', code: 11, label: 'Part life over — replace part', description: 'Fuser life over' }],
+    }));
+    assert.deepEqual(partAlert.map((finding) => finding.title), ['Printer part needs replacement']);
+    assert.equal(partAlert[0].severity, 'high');
+    assert.match(partAlert[0].description, /Fuser life over/);
+    assert.equal(partAlert[0].category, 'Printer health');
+
+    const partSupplies = buildPrinterFindings('mock-printer', normalizePrinterHealth({
+      state: 'ready',
+      supplies: [
+        { name: 'Waste Toner Container', type: 'Waste toner', supplyClass: 'receptacle', percent: 100, status: 'full' },
+        { name: 'Photoconductor Drum', type: 'Photoconductor drum', supplyClass: 'consumed', percent: 0, status: 'empty' },
+        { name: 'Black Toner Cartridge', type: 'Toner cartridge', supplyClass: 'consumed', percent: 100, status: 'ok' },
+      ],
+    }));
+    assert.deepEqual(partSupplies.map((finding) => finding.title), ['Printer part needs replacement']);
+    assert.match(partSupplies[0].description, /Waste Toner Container \(100%\) is full/);
+    assert.match(partSupplies[0].description, /Photoconductor Drum \(0%\) is empty/);
+
+    const tonerNotPart = buildPrinterFindings('mock-printer', normalizePrinterHealth({
+      state: 'ready',
+      supplies: [{ name: 'Cyan Toner Cartridge', type: 'Toner cartridge', supplyClass: 'consumed', percent: 7, status: 'low' }],
+      alerts: [{ severity: 'warning', code: 1104, label: 'Toner almost empty — replace soon', description: 'Cyan toner cartridge is low' }],
+    }));
+    assert.ok(tonerNotPart.some((finding) => finding.title === 'Printer toner low'));
+    assert.equal(tonerNotPart.some((finding) => finding.title === 'Printer part needs replacement'), false);
 
     const emptyToner = buildPrinterFindings('mock-printer', normalizePrinterHealth({
       state: 'unknown',

@@ -476,6 +476,7 @@ function demoSpecs(octet: number, index: number, existing?: Asset): DemoSpec[] {
         alerts: [
           { index: '1', severity: 'critical', code: 8, label: 'Paper jam', description: 'Paper jam in Tray 1', ageSeconds: 120 },
           { index: '2', severity: 'warning', code: 1104, label: 'Toner almost empty — replace soon', description: 'Cyan toner cartridge is low', ageSeconds: 3600 },
+          { index: '3', severity: 'critical', code: 11, label: 'Part life over — replace part', description: 'Fuser maintenance kit needs replacement', ageSeconds: 7200 },
         ],
         trays: [
           { index: '1', name: 'Tray 1', media: 'A4 plain', level: 420, maxCapacity: 550, percent: 76, status: 'ok', statusLabel: 'Ready' },

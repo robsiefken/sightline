@@ -717,6 +717,7 @@ export function formatPrinterHealthLog(host: string, health: PrinterHealth | nul
 const PRINTER_JAM_PATTERN = /paper\s*jam|jam(?:med)?\s*paper/i;
 const PRINTER_OUT_OF_PAPER_PATTERN = /out of paper|no paper|input tray empty|paper tray empty|tray .*\bempty\b|load paper|add paper/i;
 const PRINTER_TONER_PATTERN = /toner|ink/i;
+const PRINTER_PART_REPLACEMENT_PATTERN = /replace(?:ment)?\s+(?:part|parts|container|drum|fuser|developer|photoconductor|transfer|cleaner|maintenance|kit|roller|belt|stapler|staple)|replace\s+(?:the\s+)?(?:fuser|drum|developer|photoconductor|transfer|cleaner|maintenance|kit|roller|belt|stapler|staple|waste)|part life (?:almost )?over|part (?:near|at) limit|parts? (?:need|needs|require)|maintenance (?:due|kit|needed)|preventive maintenance|service requested|photoconductor life|(?:fuser|drum|developer|photoconductor|maintenance kit|roller|belt).*(?:life|limit|end of life|replace)|waste (?:toner |ink )?container (?:is )?(?:almost )?full|developer (?:almost )?empty/i;
 
 function uniquePrinterText(values: (string | null | undefined)[], limit = 6): string[] {
   const seen = new Set<string>();
@@ -760,6 +761,21 @@ function formatPrinterSupply(supply: PrinterSupply): string {
   if (supply.percent !== null) return `${supply.name} (${supply.percent}%)`;
   if (supply.level !== null) return `${supply.name} (level ${supply.level})`;
   return supply.name;
+}
+
+function isReplacementPartSupply(supply: PrinterSupply): boolean {
+  if (isTonerSupply(supply)) return false;
+  const label = `${supply.type ?? ''} ${supply.name}`;
+  if (supply.supplyClass === 'receptacle') return supply.status === 'full' && /waste|container/i.test(label);
+  if (supply.status !== 'low' && supply.status !== 'empty') return false;
+  return /waste|drum|fuser|developer|photoconductor|cleaner|transfer|maintenance|kit|roller|belt|stapler|staple|corona|oiler|pad|unit/i.test(label) || supply.supplyClass === 'consumed';
+}
+
+function formatPrinterPartSupply(supply: PrinterSupply): string {
+  const detail = formatPrinterSupply(supply);
+  if (supply.status === 'full') return `${detail} is full`;
+  if (supply.status === 'empty') return `${detail} is empty`;
+  return `${detail} is low`;
 }
 
 function tonerTextLevel(text: string): 'empty' | 'low' | null {
@@ -807,15 +823,20 @@ export function buildPrinterFindings(hostname: string, health: PrinterHealth | n
   const hasLowToner = lowTonerDetails.length > 0;
   const hasEmptyToner = emptyTonerDetails.length > 0;
 
+  const partTexts = uniquePrinterText([...conditionTexts, ...panelTexts].filter((text) => PRINTER_PART_REPLACEMENT_PATTERN.test(text)), 10);
+  const partSupplyDetails = health.supplies.filter(isReplacementPartSupply).map(formatPrinterPartSupply);
+  const partDetails = uniquePrinterText([...partTexts, ...partSupplyDetails], 10);
+  const hasPartReplacement = partDetails.length > 0;
+
   const hasReportedError = health.state === 'error' || health.state === 'offline' || health.alerts.some((alert) => alert.severity === 'critical') || health.errorStates.length > 0;
-  const isCoveredCondition = (text: string): boolean => PRINTER_JAM_PATTERN.test(text) || PRINTER_OUT_OF_PAPER_PATTERN.test(text) || PRINTER_TONER_PATTERN.test(text);
+  const isCoveredCondition = (text: string): boolean => PRINTER_JAM_PATTERN.test(text) || PRINTER_OUT_OF_PAPER_PATTERN.test(text) || PRINTER_TONER_PATTERN.test(text) || PRINTER_PART_REPLACEMENT_PATTERN.test(text);
   const otherAlertDetails = uniquePrinterText(alertTexts.filter((text) => !isCoveredCondition(text)));
   const otherStateDetails = uniquePrinterText(health.errorStates.filter((text) => !isCoveredCondition(text)));
   const otherPanelDetails = hasReportedError
     ? uniquePrinterText(panelTexts.filter((text) => !isCoveredCondition(text) && !/^(ready|sleep|idle|warming up|processing|online)\b/i.test(text)))
     : [];
   const errorDetails = uniquePrinterText([...otherAlertDetails, ...otherStateDetails, ...otherPanelDetails], 8);
-  const unexplainedError = (health.state === 'error' || health.state === 'offline') && !hasJam && !hasOutOfPaper && !hasLowToner && !hasEmptyToner;
+  const unexplainedError = (health.state === 'error' || health.state === 'offline') && !hasJam && !hasOutOfPaper && !hasLowToner && !hasEmptyToner && !hasPartReplacement;
   const hasPrinterError = errorDetails.length > 0 || unexplainedError;
 
   if (hasPrinterError) {
@@ -827,6 +848,17 @@ export function buildPrinterFindings(hostname: string, health: PrinterHealth | n
       severity: severe ? 'high' : 'medium',
       category: 'Printer health',
       remediation: 'Check the printer panel message and error details. Clear the error or restart the printer, then run a new scan to confirm the printer is ready.',
+    });
+  }
+  if (hasPartReplacement) {
+    const criticalPartAlert = health.alerts.some((alert) => alert.severity === 'critical' && PRINTER_PART_REPLACEMENT_PATTERN.test(formatPrinterAlertText(alert)));
+    const urgentPart = partDetails.some((text) => /life over|replace part|replace container|replace drum|replace (?:the )?(?:fuser|developer|photoconductor|transfer|cleaner|maintenance|kit|roller|belt|stapler|staple)|waste .*container full|part at limit|service requested|is full|is empty/i.test(text));
+    findings.push({
+      title: 'Printer part needs replacement',
+      description: `${name} reports a printer part that needs replacement. ${printerSentence(partDetails)}`,
+      severity: criticalPartAlert || urgentPart ? 'high' : 'medium',
+      category: 'Printer health',
+      remediation: 'Order or replace the listed printer part or maintenance kit. Check the printer service documentation, then run a new scan after the repair.',
     });
   }
   if (hasJam) {

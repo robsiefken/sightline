@@ -2625,3 +2625,8 @@ body::after {
 .page-btn:disabled { opacity: 0.55; }
 .trace-map__zoom-btn:disabled { opacity: 0.55; }
 
+/* Sign-in readability */
+.auth-card .eyebrow { font-size: 11px; color: #9fb6c8; }
+.auth-sub { color: #a4bbcd; }
+.auth-foot { font-size: 10px; letter-spacing: 0.08em; color: #9fb6c8; }
+

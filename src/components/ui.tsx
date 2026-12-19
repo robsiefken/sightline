@@ -242,6 +242,44 @@ export function InlineNotice({ tone = 'info', children, icon }: { tone?: 'info' 
   );
 }
 
+export function ConfirmDialog({ open, onClose, title, subtitle, icon, confirmIcon, children, confirmLabel, busyLabel = 'Working…', busy = false, error, onConfirm }: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  icon?: ReactNode;
+  confirmIcon?: ReactNode;
+  children: ReactNode;
+  confirmLabel: string;
+  busyLabel?: string;
+  busy?: boolean;
+  error?: string | null;
+  onConfirm: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <Modal
+      open
+      onClose={() => { if (!busy) onClose(); }}
+      title={title}
+      subtitle={subtitle}
+      icon={icon}
+      size="sm"
+      footer={
+        <>
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" className="btn btn--ghost btn--danger-text" onClick={onConfirm} disabled={busy}>
+            {busy ? <Spinner size={14} /> : confirmIcon} {busy ? busyLabel : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      {children}
+    </Modal>
+  );
+}
+
 export function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="kbd">{children}</kbd>;
 }

@@ -7,7 +7,7 @@ import { isPrivateIp, isValidHostname, isValidHostTarget } from '../../shared/ne
 import type { CloudAccount, CloudProvider, Credential } from '../../shared/types';
 import { apiDelete, apiGet, apiPost, formatDate, timeAgo, type CloudResponse, type CredentialsResponse, type RuntimeInfo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
-import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
+import { ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
 const PROTOCOL_CARDS: { key: 'snmp' | 'ssh' | 'wmi'; name: string; kicker: string; icon: typeof Network; desc: string; addLabel: string; note: string }[] = [
   {
@@ -59,6 +59,9 @@ export function Integrations() {
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'credential'; cred: Credential } | { kind: 'cloud'; account: CloudAccount } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletingTarget = !!deleteTarget && deletingId === (deleteTarget.kind === 'credential' ? deleteTarget.cred.id : deleteTarget.account.id);
 
   function load() {
     setError(null);
@@ -78,30 +81,36 @@ export function Integrations() {
   }, [refreshTick]);
 
   async function deleteCredential(cred: Credential) {
-    if (!window.confirm(`Delete credential profile "${cred.name}"? Scans that use it will fall back to unauthenticated discovery.`)) return;
     setDeletingId(cred.id);
+    setDeleteError(null);
     try {
       await apiDelete(`/api/credentials/${cred.id}`);
       setCredentials((prev) => prev.filter((c) => c.id !== cred.id));
+      setDeleteTarget(null);
       toast('Credential profile deleted.', 'success');
       bumpRefresh();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not delete the profile.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not delete the profile.';
+      setDeleteError(message);
+      toast(message, 'error');
     } finally {
       setDeletingId(null);
     }
   }
 
   async function deleteCloud(account: CloudAccount) {
-    if (!window.confirm(`Remove cloud account "${account.name}"? Existing assets stay in the inventory.`)) return;
     setDeletingId(account.id);
+    setDeleteError(null);
     try {
       await apiDelete(`/api/cloud/${account.id}`);
       setClouds((prev) => prev.filter((c) => c.id !== account.id));
+      setDeleteTarget(null);
       toast('Cloud account removed. Its assets remain in the inventory.', 'success');
       bumpRefresh();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not remove the account.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not remove the account.';
+      setDeleteError(message);
+      toast(message, 'error');
     } finally {
       setDeletingId(null);
     }
@@ -223,7 +232,7 @@ export function Integrations() {
                       {canManage && (
                         <div className="cred-row__actions">
                           {!cred.isDemo && <button type="button" className="btn btn--ghost btn--xs" onClick={() => setTestCred(cred)}><Activity size={13} /> Test</button>}
-                          <button type="button" className="icon-btn icon-btn--sm" onClick={() => deleteCredential(cred)} disabled={deletingId === cred.id} aria-label={`Delete ${cred.name}`}>{deletingId === cred.id ? <Spinner size={13} /> : <Trash2 size={14} />}</button>
+                          <button type="button" className="icon-btn icon-btn--sm" onClick={() => { setDeleteError(null); setDeleteTarget({ kind: 'credential', cred }); }} disabled={deletingId === cred.id} aria-label={`Delete ${cred.name}`}>{deletingId === cred.id ? <Spinner size={13} /> : <Trash2 size={14} />}</button>
                         </div>
                       )}
                     </div>
@@ -300,7 +309,7 @@ export function Integrations() {
                       <button type="button" className="btn btn--secondary btn--sm" disabled={account.isDemo || syncing} onClick={() => syncCloud(account)} title={account.isDemo ? 'Sample accounts cannot be synced. Add a real account with read-only credentials.' : 'Pull fresh inventory from this provider'}>
                         {syncing ? <Spinner size={13} /> : <RefreshCw size={14} />} {syncing ? 'Syncing…' : 'Sync now'}
                       </button>
-                      <button type="button" className="btn btn--ghost btn--sm btn--danger-text" onClick={() => deleteCloud(account)} disabled={deletingId === account.id}>
+                      <button type="button" className="btn btn--ghost btn--sm btn--danger-text" onClick={() => { setDeleteError(null); setDeleteTarget({ kind: 'cloud', account }); }} disabled={deletingId === account.id}>
                         {deletingId === account.id ? <Spinner size={13} /> : <Trash2 size={14} />} Remove
                       </button>
                     </div>
@@ -364,6 +373,34 @@ export function Integrations() {
             bumpRefresh();
           }}
         />
+      )}
+      {canManage && deleteTarget && (
+        <ConfirmDialog
+          open
+          onClose={() => { if (!deletingTarget) { setDeleteTarget(null); setDeleteError(null); } }}
+          title={deleteTarget.kind === 'credential' ? 'Delete credential profile' : 'Remove cloud account'}
+          subtitle={deleteTarget.kind === 'credential' ? deleteTarget.cred.name : deleteTarget.account.name}
+          icon={<Trash2 size={20} />}
+          confirmIcon={<Trash2 size={14} />}
+          confirmLabel={deleteTarget.kind === 'credential' ? 'Delete profile' : 'Remove account'}
+          busyLabel={deleteTarget.kind === 'credential' ? 'Deleting…' : 'Removing…'}
+          busy={deletingTarget}
+          error={deleteError}
+          onConfirm={() => {
+            if (deleteTarget.kind === 'credential') void deleteCredential(deleteTarget.cred);
+            else void deleteCloud(deleteTarget.account);
+          }}
+        >
+          {deleteTarget.kind === 'credential' ? (
+            <InlineNotice tone="warn">
+              Scans that use <strong>{deleteTarget.cred.name}</strong> will fall back to unauthenticated discovery. This cannot be undone.
+            </InlineNotice>
+          ) : (
+            <InlineNotice tone="warn">
+              Sightline will stop syncing <strong>{deleteTarget.account.name}</strong>. Existing assets stay in the inventory.
+            </InlineNotice>
+          )}
+        </ConfirmDialog>
       )}
     </div>
   );

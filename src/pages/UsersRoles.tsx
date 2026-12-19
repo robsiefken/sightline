@@ -4,7 +4,7 @@ import type { Permission, Role, User, UserSession } from '../../shared/auth';
 import { ALL_PERMISSIONS, BUILTIN_ROLES, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
-import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
+import { ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
 const PERMISSION_LABEL: Record<string, string> = Object.fromEntries(PERMISSIONS.map((permission) => [permission.key, permission.label]));
 const DEFAULT_ROLE_BY_ID = new Map(BUILTIN_ROLES.map((role) => [role.id, role]));
@@ -22,6 +22,11 @@ function initials(name: string, fallback: string): string {
   return (name.trim().charAt(0) || fallback.charAt(0) || 'U').toUpperCase();
 }
 
+type ConfirmAction =
+  | { kind: 'delete-user'; user: User }
+  | { kind: 'delete-role'; role: Role }
+  | { kind: 'reset-role'; role: Role };
+
 export function UsersRoles() {
   const { toast, user: currentUser } = useAppActions();
   const [users, setUsers] = useState<User[]>([]);
@@ -33,7 +38,16 @@ export function UsersRoles() {
   const [deletingUser, setDeletingUser] = useState<string | null>(null);
   const [deletingRole, setDeletingRole] = useState<string | null>(null);
   const [resettingRole, setResettingRole] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [sessionsFor, setSessionsFor] = useState<User | null>(null);
+  const confirmBusy = !!confirmAction && (
+    confirmAction.kind === 'delete-user'
+      ? deletingUser === confirmAction.user.id
+      : confirmAction.kind === 'delete-role'
+        ? deletingRole === confirmAction.role.id
+        : resettingRole === confirmAction.role.id
+  );
 
   const load = useCallback(() => {
     setError(null);
@@ -51,28 +65,34 @@ export function UsersRoles() {
   }, [load]);
 
   async function removeUser(target: User) {
-    if (!window.confirm(`Delete user "${target.displayName}"? Their sessions end immediately.`)) return;
     setDeletingUser(target.id);
+    setConfirmError(null);
     try {
       await apiDelete(`/api/users/${target.id}`);
       toast('User deleted.', 'success');
+      setConfirmAction(null);
       load();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not delete the user.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not delete the user.';
+      setConfirmError(message);
+      toast(message, 'error');
     } finally {
       setDeletingUser(null);
     }
   }
 
   async function removeRole(role: Role) {
-    if (!window.confirm(`Delete role "${role.name}"? This cannot be undone.`)) return;
     setDeletingRole(role.id);
+    setConfirmError(null);
     try {
       await apiDelete(`/api/roles/${role.id}`);
       toast('Role deleted.', 'success');
+      setConfirmAction(null);
       load();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not delete the role.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not delete the role.';
+      setConfirmError(message);
+      toast(message, 'error');
     } finally {
       setDeletingRole(null);
     }
@@ -81,15 +101,18 @@ export function UsersRoles() {
   async function resetRole(role: Role) {
     const defaults = DEFAULT_ROLE_BY_ID.get(role.id);
     const label = defaults?.name ?? role.name;
-    if (!window.confirm(`Reset "${role.name}" to the default ${label} role? This restores its default name, description and permissions.`)) return;
     setResettingRole(role.id);
+    setConfirmError(null);
     try {
       await apiPost(`/api/roles/${role.id}/reset`, {});
       toast(`${label} reset to defaults.`, 'success');
+      setConfirmAction(null);
       window.dispatchEvent(new Event('sightline:refresh-auth'));
       load();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not reset the role.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not reset the role.';
+      setConfirmError(message);
+      toast(message, 'error');
     } finally {
       setResettingRole(null);
     }
@@ -174,7 +197,7 @@ export function UsersRoles() {
                             <button
                               type="button"
                               className="icon-btn icon-btn--sm"
-                              onClick={() => removeUser(account)}
+                              onClick={() => { setConfirmError(null); setConfirmAction({ kind: 'delete-user', user: account }); }}
                               disabled={isSelf || deletingUser === account.id}
                               title={isSelf ? 'You cannot delete your own account.' : 'Delete user'}
                               aria-label={`Delete ${account.displayName}`}
@@ -227,7 +250,7 @@ export function UsersRoles() {
                     <button
                       type="button"
                       className="btn btn--ghost btn--xs"
-                      onClick={() => resetRole(role)}
+                      onClick={() => { setConfirmError(null); setConfirmAction({ kind: 'reset-role', role }); }}
                       disabled={roleIsDefault || resettingRole === role.id}
                       title={roleIsDefault ? 'This role already uses the default values.' : 'Restore default name, description and permissions.'}
                     >
@@ -238,7 +261,7 @@ export function UsersRoles() {
                     <button
                       type="button"
                       className="btn btn--ghost btn--xs btn--danger-text"
-                      onClick={() => removeRole(role)}
+                      onClick={() => { setConfirmError(null); setConfirmAction({ kind: 'delete-role', role }); }}
                       disabled={deletingRole === role.id || role.userCount > 0}
                       title={role.userCount > 0 ? 'Move users to another role first.' : 'Delete role'}
                     >
@@ -292,6 +315,41 @@ export function UsersRoles() {
           onClose={() => setSessionsFor(null)}
         />
       )}
+      {confirmAction && (
+        <ConfirmDialog
+          open
+          onClose={() => { if (!confirmBusy) { setConfirmAction(null); setConfirmError(null); } }}
+          title={confirmAction.kind === 'delete-user' ? 'Delete user' : confirmAction.kind === 'delete-role' ? 'Delete role' : 'Reset role to defaults'}
+          subtitle={confirmAction.kind === 'delete-user' ? confirmAction.user.displayName : confirmAction.role.name}
+          icon={confirmAction.kind === 'reset-role' ? <RotateCcw size={20} /> : <Trash2 size={20} />}
+          confirmIcon={confirmAction.kind === 'reset-role' ? <RotateCcw size={14} /> : <Trash2 size={14} />}
+          confirmLabel={confirmAction.kind === 'delete-user' ? 'Delete user' : confirmAction.kind === 'delete-role' ? 'Delete role' : 'Reset role'}
+          busyLabel={confirmAction.kind === 'reset-role' ? 'Resetting…' : 'Deleting…'}
+          busy={confirmBusy}
+          error={confirmError}
+          onConfirm={() => {
+            if (confirmAction.kind === 'delete-user') void removeUser(confirmAction.user);
+            else if (confirmAction.kind === 'delete-role') void removeRole(confirmAction.role);
+            else void resetRole(confirmAction.role);
+          }}
+        >
+          {confirmAction.kind === 'delete-user' && (
+            <InlineNotice tone="warn">
+              Sightline will delete the account for <strong>{confirmAction.user.displayName}</strong> and end their active sessions immediately. This cannot be undone.
+            </InlineNotice>
+          )}
+          {confirmAction.kind === 'delete-role' && (
+            <InlineNotice tone="warn">
+              Sightline will delete the custom role <strong>{confirmAction.role.name}</strong>. This cannot be undone.
+            </InlineNotice>
+          )}
+          {confirmAction.kind === 'reset-role' && (
+            <InlineNotice tone="warn">
+              Reset <strong>{confirmAction.role.name}</strong> to the default {DEFAULT_ROLE_BY_ID.get(confirmAction.role.id)?.name ?? confirmAction.role.name} role? This restores its default name, description and permissions.
+            </InlineNotice>
+          )}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
@@ -302,6 +360,8 @@ function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmEndAll, setConfirmEndAll] = useState(false);
+  const [endAllError, setEndAllError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -337,11 +397,9 @@ function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
 
   async function endAll() {
     if (!sessions.length) return;
-    const includesCurrent = sessions.some((session) => session.current);
-    const prompt = `End all active sessions for ${user.displayName}?${includesCurrent ? ' This includes your current session, so you will be signed out.' : ''}`;
-    if (!window.confirm(prompt)) return;
     setBusy('all');
     setError(null);
+    setEndAllError(null);
     try {
       const res = await apiDelete<{ ok: boolean; endedCurrent: boolean; ended: number }>(`/api/users/${user.id}/sessions`);
       if (res.endedCurrent) {
@@ -350,12 +408,38 @@ function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
         return;
       }
       setSessions([]);
+      setConfirmEndAll(false);
       toast(`${pluralize(res.ended, 'session')} ended.`, 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not end the sessions.');
+      const message = err instanceof Error ? err.message : 'Could not end the sessions.';
+      setError(message);
+      setEndAllError(message);
     } finally {
       setBusy(null);
     }
+  }
+
+  if (confirmEndAll) {
+    const includesCurrent = sessions.some((session) => session.current);
+    return (
+      <ConfirmDialog
+        open
+        onClose={() => { if (busy !== 'all') { setConfirmEndAll(false); setEndAllError(null); } }}
+        title="End all active sessions"
+        subtitle={user.displayName}
+        icon={<LogOut size={20} />}
+        confirmIcon={<LogOut size={14} />}
+        confirmLabel="End all sessions"
+        busyLabel="Ending sessions…"
+        busy={busy === 'all'}
+        error={endAllError}
+        onConfirm={() => { void endAll(); }}
+      >
+        <InlineNotice tone="warn">
+          End every active session for <strong>{user.displayName}</strong>?{includesCurrent ? ' This includes your current session, so you will be signed out.' : ' Each device must sign in again.'}
+        </InlineNotice>
+      </ConfirmDialog>
+    );
   }
 
   return (
@@ -369,7 +453,7 @@ function SessionsModal({ user, onClose }: { user: User; onClose: () => void }) {
       footer={
         <>
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={!!busy}>Close</button>
-          <button type="button" className="btn btn--ghost btn--danger-text" onClick={endAll} disabled={!sessions.length || !!busy}>
+          <button type="button" className="btn btn--ghost btn--danger-text" onClick={() => { setEndAllError(null); setConfirmEndAll(true); }} disabled={!sessions.length || !!busy}>
             {busy === 'all' ? <Spinner size={13} /> : <LogOut size={13} />} End all sessions
           </button>
         </>

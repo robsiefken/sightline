@@ -12,7 +12,7 @@ import {
 import { useAppActions } from '../lib/app-context';
 import { SCAN_PROFILES } from '../components/ScanModal';
 import {
-  EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, Toggle, cx,
+  ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, Toggle, cx,
 } from '../components/ui';
 
 const QUICK_PLAYBOOKS = [
@@ -49,7 +49,10 @@ export function Discovery() {
   const [selectedId, setSelectedId] = useState<string | null>(scanParam);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [deletingSchedule, setDeletingSchedule] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Schedule | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [togglingSchedule, setTogglingSchedule] = useState<string | null>(null);
+  const deletingTarget = !!deleteTarget && deletingSchedule === deleteTarget.id;
 
   const prevActive = useRef<Set<string>>(new Set());
   const firstLoad = useRef(true);
@@ -161,14 +164,17 @@ export function Discovery() {
   }
 
   async function removeSchedule(schedule: Schedule) {
-    if (!window.confirm(`Delete schedule "${schedule.name}"?`)) return;
     setDeletingSchedule(schedule.id);
+    setDeleteError(null);
     try {
       await apiDelete(`/api/schedules/${schedule.id}`);
       setSchedules((prev) => prev.filter((s) => s.id !== schedule.id));
+      setDeleteTarget(null);
       toast('Schedule deleted.', 'success');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not delete the schedule.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not delete the schedule.';
+      setDeleteError(message);
+      toast(message, 'error');
     } finally {
       setDeletingSchedule(null);
     }
@@ -383,7 +389,7 @@ export function Discovery() {
                     {canRun && (
                       <>
                         <Toggle checked={s.enabled} onChange={() => toggleSchedule(s)} disabled={s.isDemo || togglingSchedule === s.id} label={`Toggle schedule ${s.name}`} />
-                        <button type="button" className="icon-btn icon-btn--sm" onClick={() => removeSchedule(s)} disabled={deletingSchedule === s.id} aria-label={`Delete schedule ${s.name}`}>{deletingSchedule === s.id ? <Spinner size={14} /> : <Trash2 size={15} />}</button>
+                        <button type="button" className="icon-btn icon-btn--sm" onClick={() => { setDeleteError(null); setDeleteTarget(s); }} disabled={deletingSchedule === s.id} aria-label={`Delete schedule ${s.name}`}>{deletingSchedule === s.id ? <Spinner size={14} /> : <Trash2 size={15} />}</button>
                       </>
                     )}
                   </div>
@@ -413,6 +419,25 @@ export function Discovery() {
             toast('Schedule created. It will run automatically while Sightline is online.', 'success');
           }}
         />
+      )}
+      {canRun && deleteTarget && (
+        <ConfirmDialog
+          open
+          onClose={() => { if (!deletingTarget) { setDeleteTarget(null); setDeleteError(null); } }}
+          title="Delete discovery schedule"
+          subtitle={deleteTarget.name}
+          icon={<Trash2 size={20} />}
+          confirmIcon={<Trash2 size={14} />}
+          confirmLabel="Delete schedule"
+          busyLabel="Deleting…"
+          busy={deletingTarget}
+          error={deleteError}
+          onConfirm={() => { void removeSchedule(deleteTarget); }}
+        >
+          <InlineNotice tone="warn">
+            Sightline will stop running <strong>{deleteTarget.name}</strong> on its schedule. Existing scans stay in history.
+          </InlineNotice>
+        </ConfirmDialog>
       )}
     </div>
   );

@@ -1167,6 +1167,13 @@ button {
   opacity: 0.65;
 }
 
+.name-text {
+  color: var(--ink);
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -1192,6 +1199,14 @@ button {
 .status-pill:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.status-pill--static {
+  cursor: default;
+}
+
+.status-pill--static:hover {
+  transform: none;
 }
 
 .status-pill--active {

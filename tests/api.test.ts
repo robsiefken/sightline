@@ -4384,6 +4384,7 @@ test('shared contacts manager uses the Sightline session and stores contacts in 
   assert.equal(session.status, 200);
   assert.equal(session.json.authenticated, undefined);
   assert.equal(session.json.mustChangePassword, undefined);
+  assert.equal(session.json.canEdit, true);
   assert.equal(typeof session.json.setup.google.configured, 'boolean');
 
   const html = fs.readFileSync(path.join(ROOT, 'public/shared-contacts/index.html'), 'utf8');
@@ -4448,6 +4449,55 @@ test('shared contacts manager uses the Sightline session and stores contacts in 
 
   const localLogin = await api('POST', '/api/shared-contacts/auth/local/login', { username: 'admin', password: 'password' });
   assert.equal(localLogin.status, 404);
+});
+
+test('shared contacts read-only users can read contacts but cannot change them or Google settings', async () => {
+  const viewerRole = await api('POST', '/api/roles', { name: 'Contacts viewer', permissions: ['inventory.view'] });
+  assert.equal(viewerRole.status, 201);
+  const viewer = await api('POST', '/api/users', {
+    username: 'contacts-viewer@example.com', displayName: 'Contacts Viewer', roleId: viewerRole.json.role.id, password: 'Viewer-Password-1!',
+  });
+  assert.equal(viewer.status, 201);
+  const viewerCookie = await loginCookie('contacts-viewer@example.com', 'Viewer-Password-1!');
+
+  const viewerSession = await request('GET', '/api/shared-contacts/session', undefined, viewerCookie);
+  assert.equal(viewerSession.status, 200);
+  assert.equal(viewerSession.json.canEdit, false);
+
+  const contacts = await request('GET', '/api/shared-contacts/contacts', undefined, viewerCookie);
+  assert.equal(contacts.status, 200);
+  assert.ok(Array.isArray(contacts.json.contacts));
+  const exported = await fetch(`${baseUrl}/api/shared-contacts/csv/export`, { headers: { Cookie: viewerCookie } });
+  assert.equal(exported.status, 200);
+  assert.match(await exported.text(), /first_name,last_name,email,department,active/);
+  assert.equal((await request('GET', '/api/shared-contacts/settings/google', undefined, viewerCookie)).status, 200);
+  assert.equal((await request('GET', '/api/shared-contacts/schedule', undefined, viewerCookie)).status, 200);
+
+  const writes: Array<[string, string, unknown?]> = [
+    ['POST', '/api/shared-contacts/contacts', { first_name: 'Grace', last_name: 'Hopper', email: 'grace@example.com' }],
+    ['PUT', '/api/shared-contacts/contacts/1', { first_name: 'Grace', last_name: 'Hopper', email: 'grace@example.com' }],
+    ['PATCH', '/api/shared-contacts/contacts/1/status', { active: false }],
+    ['DELETE', '/api/shared-contacts/contacts/1'],
+    ['PUT', '/api/shared-contacts/settings/google', { domain: 'example.com', client_id: 'x', client_secret: 'y', refresh_token: 'z' }],
+    ['PUT', '/api/shared-contacts/schedule', { enabled: true }],
+    ['POST', '/api/shared-contacts/import', {}],
+    ['POST', '/api/shared-contacts/sync', {}],
+  ];
+  for (const [method, route, body] of writes) {
+    const res = await request(method, route, body, viewerCookie);
+    assert.equal(res.status, 403, `${method} ${route} must be forbidden for view-only users`);
+    assert.match(res.json.error, /permission to edit inventory/);
+  }
+  const csvImport = await fetch(`${baseUrl}/api/shared-contacts/csv/import`, {
+    method: 'POST',
+    headers: { Cookie: viewerCookie, 'Content-Type': 'text/csv; charset=utf-8' },
+    body: 'first_name,last_name,email,department,active\nGrace,Hopper,grace@example.com,Operations,true\n',
+  });
+  assert.equal(csvImport.status, 403);
+
+  const listAfter = await request('GET', '/api/shared-contacts/contacts', undefined, viewerCookie);
+  assert.ok(listAfter.json.contacts.some((item: any) => item.email === 'grace@example.com'));
+  assert.equal(listAfter.json.contacts.some((item: any) => item.email === 'ada@example.com'), false);
 });
 
 // This test runs last because it disables the first administrator.

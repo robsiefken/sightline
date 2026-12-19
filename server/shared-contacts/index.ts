@@ -191,9 +191,9 @@ async function handleGoogleOperation(
   }
 }
 
-async function handleSessionStatus(env: Env): Promise<Response> {
+async function handleSessionStatus(env: Env, canEdit: boolean): Promise<Response> {
   const { setup } = resolveGoogleConfig(env);
-  return jsonResponse({ setup: { google: setup } });
+  return jsonResponse({ canEdit, setup: { google: setup } });
 }
 
 
@@ -427,6 +427,11 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
 
+  const canEdit = request.headers.get('x-sightline-inventory-manage') === 'true';
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !canEdit) {
+    return errorResponse('You need permission to edit inventory to change Shared Contacts.', 403);
+  }
+
   // Block cross-site state-changing requests. Same-origin fetch sends this header.
   if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
     const origin = request.headers.get('Origin');
@@ -441,7 +446,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   // Sightline signs in the user and guards /api/shared-contacts before this handler runs.
   if (path === '/api/session') {
     if (method !== 'GET') return methodNotAllowed('GET');
-    return await handleSessionStatus(env);
+    return await handleSessionStatus(env, canEdit);
   }
 
   if (path === '/api/settings/google') {

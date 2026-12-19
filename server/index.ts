@@ -100,12 +100,18 @@ app.disable('x-powered-by');
 // Mount the Google Workspace Shared Contacts Manager API before express.json so raw CSV and
 // JSON bodies reach its own request handler unchanged. Sightline handles sign-in and access.
 app.use('/api/shared-contacts', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const canEdit = !!req.authUser?.permissions.includes('inventory.manage');
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !canEdit) {
+    res.status(403).json({ error: 'You need permission to edit inventory to change Shared Contacts.' });
+    return;
+  }
   const chunks: Buffer[] = [];
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   const raw = Buffer.concat(chunks);
   const headers = new Headers();
+  headers.set('x-sightline-inventory-manage', canEdit ? 'true' : 'false');
   for (const [key, value] of Object.entries(req.headers)) {
     if (value === undefined) continue;
     headers.set(key, Array.isArray(value) ? value.join(', ') : value);

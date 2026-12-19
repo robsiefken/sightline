@@ -32,6 +32,7 @@ const SCHEDULE_STATUS = {
 };
 
 const state = {
+  canEdit: false,
   contacts: [],
   filter: 'all',
   syncFilter: 'all',
@@ -116,6 +117,10 @@ function avatarClassOf(contact) {
 
 function googleConfigured() {
   return Boolean(state.setup?.google?.configured);
+}
+
+function canEdit() {
+  return state.canEdit === true;
 }
 
 function computeCounts() {
@@ -269,10 +274,21 @@ function resultChip(label, value, tone = '') {
   return `<div class="result-chip ${tone ? `result-chip--${tone}` : ''}"><strong>${esc(value)}</strong><span>${esc(label)}</span></div>`;
 }
 
+function applyPermissions() {
+  const editable = canEdit();
+  $('google-settings-btn').hidden = !editable;
+  $('hero-actions').hidden = !editable;
+  $('schedule-card').hidden = !editable;
+  $('csv-import-btn').hidden = !editable;
+  $('add-btn').hidden = !editable;
+  $('actions-head').hidden = !editable;
+}
+
 function showApp() {
   closeAllDialogs();
   $('boot').hidden = true;
   $('app').hidden = false;
+  applyPermissions();
   renderAll();
 }
 
@@ -392,9 +408,17 @@ function renderSetup() {
   if (!configured) {
     const problems = Array.isArray(google.problems) && google.problems.length > 0
       ? google.problems.map((problem) => `<span>${esc(problem)}</span>`).join(' ')
-      : '<span>Open Google Settings and save your OAuth settings. Empty fields use <code>.dev.vars</code>.</span>';
+      : canEdit()
+        ? '<span>Open Google Settings and save your OAuth settings. Empty fields use <code>.dev.vars</code>.</span>'
+        : '';
     banner.hidden = false;
-    banner.innerHTML = `${icon('warning')}<div><strong>Google is not connected yet.</strong><p>You can add and edit contacts in SQLite. Import and Sync need Google credentials. ${problems}</p><div class="banner-actions"><button class="btn btn--primary btn--small" type="button" data-open-google-settings>Open Google Settings</button></div></div>`;
+    const copy = canEdit()
+      ? `You can add and edit contacts in SQLite. Import and Sync need Google credentials. ${problems}`
+      : `You can read contacts here. Ask a user who can edit inventory to connect Google. ${problems}`;
+    const action = canEdit()
+      ? '<div class="banner-actions"><button class="btn btn--primary btn--small" type="button" data-open-google-settings>Open Google Settings</button></div>'
+      : '';
+    banner.innerHTML = `${icon('warning')}<div><strong>Google is not connected yet.</strong><p>${copy}</p>${action}</div>`;
   } else {
     banner.hidden = true;
     banner.innerHTML = '';
@@ -473,6 +497,7 @@ function renderSchedule() {
 function renderActions() {
   const configured = googleConfigured();
   const busy = state.busyAction !== null;
+  if (!canEdit()) return;
   const importBtn = $('import-btn');
   const syncBtn = $('sync-btn');
   const addBtn = $('add-btn');
@@ -528,6 +553,29 @@ function contactRowHtml(contact) {
   const avatarClass = avatarClassOf(contact);
   const disabled = state.busyAction !== null ? ' disabled' : '';
   const statusAction = contact.active ? 'inactive' : 'active';
+  const editable = canEdit();
+  const nameHtml = editable
+    ? `<button class="name-link" type="button" data-action="edit" data-id="${contact.id}"${disabled}>${esc(name)}</button>`
+    : `<span class="name-text">${esc(name)}</span>`;
+  const statusClass = `status-pill ${contact.active ? 'status-pill--active' : 'status-pill--inactive'}${editable ? '' : ' status-pill--static'}`;
+  const statusHtml = editable
+    ? `<button
+          class="${statusClass}"
+          type="button"
+          data-action="toggle"
+          data-id="${contact.id}"
+          aria-label="Mark ${esc(name)} ${statusAction}"
+          title="Click to mark ${statusAction}"
+          ${disabled}
+        ><span class="status-dot"></span>${contact.active ? 'Active' : 'Inactive'}</button>`
+    : `<span class="${statusClass}"><span class="status-dot"></span>${contact.active ? 'Active' : 'Inactive'}</span>`;
+  const actionsHtml = editable
+    ? `<td class="cell-actions">
+        <button class="icon-btn" type="button" data-action="edit" data-id="${contact.id}" aria-label="Edit ${esc(name)}" title="Edit contact"${disabled}>
+          ${icon('edit')}
+        </button>
+      </td>`
+    : '';
 
   return `
     <tr class="contact-row" data-id="${contact.id}">
@@ -535,29 +583,17 @@ function contactRowHtml(contact) {
         <div class="person">
           <span class="avatar ${avatarClass}" aria-hidden="true">${esc(initialsOf(contact))}</span>
           <div class="person-text">
-            <button class="name-link" type="button" data-action="edit" data-id="${contact.id}"${disabled}>${esc(name)}</button>
+            ${nameHtml}
           </div>
         </div>
       </td>
       <td class="cell-status" data-label="Active">
-        <button
-          class="status-pill ${contact.active ? 'status-pill--active' : 'status-pill--inactive'}"
-          type="button"
-          data-action="toggle"
-          data-id="${contact.id}"
-          aria-label="Mark ${esc(name)} ${statusAction}"
-          title="Click to mark ${statusAction}"
-          ${disabled}
-        ><span class="status-dot"></span>${contact.active ? 'Active' : 'Inactive'}</button>
+        ${statusHtml}
       </td>
       <td class="cell-google" data-label="Sync">
         <span class="sync-badge sync-badge--${esc(contact.sync_state)}" title="${esc(sync.hint)}"><span class="sync-dot"></span>${esc(sync.label)}</span>
       </td>
-      <td class="cell-actions">
-        <button class="icon-btn" type="button" data-action="edit" data-id="${contact.id}" aria-label="Edit ${esc(name)}" title="Edit contact"${disabled}>
-          ${icon('edit')}
-        </button>
-      </td>
+      ${actionsHtml}
     </tr>`;
 }
 
@@ -579,14 +615,20 @@ function renderEmpty(visible) {
   const configured = googleConfigured();
 
   if (!hasAny) {
+    const actions = canEdit()
+      ? `<div class="empty-actions">
+          <button class="btn btn--primary" type="button" data-empty-action="import"${configured ? '' : ' disabled title="Connect Google first"'}>${icon('import')}<span>Import from Google</span></button>
+          <button class="btn btn--ghost" type="button" data-empty-action="add">${icon('plus')}<span>Add contact</span></button>
+        </div>`
+      : '';
+    const copy = canEdit()
+      ? 'Start with the shared contacts that already exist in Google Workspace, or add the first one by hand.'
+      : 'There are no contacts to show yet.';
     empty.innerHTML = `
       <span class="empty-icon">${icon('mark')}</span>
       <h3>No contacts yet</h3>
-      <p>Start with the shared contacts that already exist in Google Workspace, or add the first one by hand.</p>
-      <div class="empty-actions">
-        <button class="btn btn--primary" type="button" data-empty-action="import"${configured ? '' : ' disabled title="Connect Google first"'}>${icon('import')}<span>Import from Google</span></button>
-        <button class="btn btn--ghost" type="button" data-empty-action="add">${icon('plus')}<span>Add contact</span></button>
-      </div>`;
+      <p>${copy}</p>
+      ${actions}`;
     return;
   }
 
@@ -611,6 +653,7 @@ function renderRowCount(visible) {
 }
 
 function renderAll() {
+  applyPermissions();
   const counts = computeCounts();
   const scoped = contactsInScope();
   const visible = visibleContacts(scoped);
@@ -1552,6 +1595,7 @@ $('schedule-toggle').addEventListener('change', async (event) => {
 // ---------------------------------------------------------------------------
 
 function applySetup(data) {
+  state.canEdit = data.canEdit === true;
   state.setup = data.setup || { google: { ...EMPTY_GOOGLE } };
   state.setup.google = state.setup.google || { ...EMPTY_GOOGLE };
 }
@@ -1560,7 +1604,7 @@ async function boot() {
   try {
     applySetup(await api('/api/session'));
     showApp();
-    await Promise.all([loadContacts(), loadSchedule()]);
+    await Promise.all([loadContacts(), ...(canEdit() ? [loadSchedule()] : [])]);
   } catch (error) {
     bootFailure(error);
   }

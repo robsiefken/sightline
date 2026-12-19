@@ -2493,3 +2493,67 @@ body::after {
   .input, .textarea, .select, .filter-search, .filter-select select { background-color: var(--card-2); }
 }
 
+/* ── Small-screen fit fixes ────────────────────────────────── */
+
+@media (max-width: 600px) {
+  .assets-table, .assets-table tbody { display: block; width: 100%; }
+  .assets-table thead { display: none; }
+  .assets-table tr.data-table__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .assets-table tr.data-table__row:last-child { border-bottom: 0; }
+  .assets-table td { display: block; padding: 0 !important; border: 0; min-width: 0; }
+  .assets-table td:nth-child(1) { grid-column: 1 / -1; }
+  .assets-table td:nth-child(7) { grid-column: 1; }
+  .assets-table td:nth-child(10) { grid-column: 2; justify-self: end; }
+  .assets-table td:nth-child(8), .assets-table td:nth-child(11) { display: none; }
+}
+
+@media (max-width: 560px) {
+  .attention-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "sev main arrow" "sev time arrow";
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 3px;
+  }
+  .attention-row .sev-badge { grid-area: sev; align-self: center; }
+  .attention-row__main { grid-area: main; }
+  .attention-row__time { grid-area: time; align-self: start; }
+  .attention-row__arrow { grid-area: arrow; align-self: center; }
+}
+
+@media (max-width: 420px) {
+  .mini-table__head, .mini-table__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 10px;
+  }
+  .mini-table__head > span:nth-child(1),
+  .mini-table__row > span:nth-child(1) { grid-column: 1 / -1; grid-row: 1; }
+  .mini-table__head > span:nth-child(3),
+  .mini-table__row > span:nth-child(3) { grid-column: 1; grid-row: 2; }
+  .mini-table__head > span:nth-child(5),
+  .mini-table__row > span:nth-child(5) { grid-column: 2; grid-row: 2; justify-self: end; }
+  .export-option {
+    display: grid;
+    grid-template-columns: 39px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px 10px;
+  }
+  .export-option > .btn { grid-column: 2; grid-row: 2; justify-self: start; margin-top: 2px; }
+}
+
+@media (max-width: 380px) {
+  .topbar { gap: 6px; padding: 0 12px; }
+  .topbar__left { gap: 6px; }
+  .topbar__brand-mobile .brand__text { display: none; }
+  .topbar__actions { gap: 6px; }
+  .topbar__scan { padding: 9px 10px; }
+}
+

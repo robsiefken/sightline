@@ -272,22 +272,70 @@ export function parseGeoResponse(data: unknown): HopGeo | null {
   };
 }
 
-async function lookupIpGeo(ip: string, timeoutMs = 4000): Promise<HopGeo | null> {
-  if (!canLookupGeo(ip)) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,ip,country,country_code,region,city,latitude,longitude,connection`, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Sightline-NetworkTools/1.0' },
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    return parseGeoResponse(await response.json());
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+const DEFAULT_GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const GEO_CACHE_MAX_ENTRIES = 2000;
+
+interface GeoCacheEntry {
+  geo: HopGeo;
+  expiresAt: number;
+}
+
+const geoCache = new Map<string, GeoCacheEntry>();
+const geoPending = new Map<string, Promise<HopGeo | null>>();
+
+export function clearGeoCache(): void {
+  geoCache.clear();
+  geoPending.clear();
+}
+
+function geoCacheTtlMs(): number {
+  const value = Number(process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS);
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_GEO_CACHE_TTL_MS;
+}
+
+function trimGeoCache(now: number): void {
+  if (geoCache.size < GEO_CACHE_MAX_ENTRIES) return;
+  for (const [key, entry] of geoCache) {
+    if (entry.expiresAt <= now || geoCache.size >= GEO_CACHE_MAX_ENTRIES) geoCache.delete(key);
   }
+}
+
+export async function lookupIpGeo(ip: string, timeoutMs = 4000): Promise<HopGeo | null> {
+  if (!canLookupGeo(ip)) return null;
+  const key = ip.toLowerCase();
+  const cached = geoCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) return cached.geo;
+    geoCache.delete(key);
+  }
+  const pending = geoPending.get(key);
+  if (pending) return pending;
+  const task = (async (): Promise<HopGeo | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,ip,country,country_code,region,city,latitude,longitude,connection`, {
+        headers: { Accept: 'application/json', 'User-Agent': 'Sightline-NetworkTools/1.0' },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const geo = parseGeoResponse(await response.json());
+      if (!geo) return null;
+      const ttl = geoCacheTtlMs();
+      if (ttl > 0) {
+        const now = Date.now();
+        trimGeoCache(now);
+        geoCache.set(key, { geo, expiresAt: now + ttl });
+      }
+      return geo;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  })().finally(() => { geoPending.delete(key); });
+  geoPending.set(key, task);
+  return task;
 }
 
 async function addHopGeolocation(hops: TraceHop[]): Promise<TraceHop[]> {

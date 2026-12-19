@@ -23,7 +23,7 @@ import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 import { buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog } from '../server/collectors/printer-info';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
-import { parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
+import { clearGeoCache, lookupIpGeo, parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -3701,6 +3701,61 @@ test('network tools parse WHOIS records and hop location replies', () => {
   });
   assert.equal(parseGeoResponse({ success: false, message: 'reserved range' }), null);
   assert.equal(parseGeoResponse({ success: true, latitude: 200, longitude: 0 }), null);
+});
+
+test('IP location lookups cache ipwho.is results for the cache time', async () => {
+  const originalFetch = globalThis.fetch;
+  const previousTtl = process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS;
+  let calls = 0;
+  clearGeoCache();
+  process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS = '150';
+  globalThis.fetch = (async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith('https://ipwho.is/')) {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return new Response(JSON.stringify({
+        success: true,
+        ip: '8.8.8.8',
+        country: 'United States',
+        country_code: 'US',
+        region: 'California',
+        city: 'San Jose',
+        latitude: 37.3393939,
+        longitude: -121.8949553,
+        connection: { isp: 'Google LLC', org: 'Google LLC' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  const expected = {
+    latitude: 37.3393939,
+    longitude: -121.8949553,
+    city: 'San Jose',
+    region: 'California',
+    country: 'United States',
+    countryCode: 'US',
+    isp: 'Google LLC',
+    org: 'Google LLC',
+  };
+  try {
+    const [first, second] = await Promise.all([lookupIpGeo('8.8.8.8'), lookupIpGeo('8.8.8.8')]);
+    assert.deepEqual(first, expected);
+    assert.deepEqual(second, expected);
+    assert.equal(calls, 1);
+    assert.deepEqual(await lookupIpGeo('8.8.8.8'), expected);
+    assert.equal(calls, 1);
+    assert.equal(await lookupIpGeo('10.0.0.1'), null);
+    assert.equal(calls, 1);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.deepEqual(await lookupIpGeo('8.8.8.8'), expected);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousTtl === undefined) delete process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS;
+    else process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS = previousTtl;
+    clearGeoCache();
+  }
 });
 
 test('network tools URL status checker reports status, redirect and errors', async () => {

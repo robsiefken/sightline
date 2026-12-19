@@ -2646,6 +2646,24 @@ body::after {
   .users-table th:nth-child(6) { width: 106px; }
 }
 
+/* Narrow tablets: hide secondary columns so row actions stay visible */
+@media (min-width: 600px) and (max-width: 759px) {
+  .users-table { min-width: 0; }
+  .users-table th:nth-child(5), .users-table td:nth-child(5) { display: none; }
+  .users-table th:nth-child(1) { width: 196px; }
+  .users-table th:nth-child(2) { width: 124px; }
+  .users-table th:nth-child(3) { width: 70px; }
+  .users-table th:nth-child(4) { width: 94px; }
+  .users-table th:nth-child(6) { width: 112px; }
+}
+@media (min-width: 600px) and (max-width: 659px) {
+  .users-table th:nth-child(4), .users-table td:nth-child(4) { display: none; }
+  .users-table th:nth-child(1) { width: 205px; }
+  .users-table th:nth-child(2) { width: 128px; }
+  .users-table th:nth-child(3) { width: 66px; }
+  .users-table th:nth-child(6) { width: 108px; }
+}
+
 /* Lower blur cost on phones and tablets */
 @media (max-width: 820px) {
   body::after { filter: none; animation: none; }

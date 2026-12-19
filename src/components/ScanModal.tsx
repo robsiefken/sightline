@@ -150,7 +150,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
               className="input mono"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              placeholder="192.168.10.0/24 or server.example.local"
+              placeholder="192.168.10.0/24 or host"
               maxLength={253}
               spellCheck={false}
               autoComplete="off"

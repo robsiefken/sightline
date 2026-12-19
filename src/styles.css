@@ -2630,3 +2630,8 @@ body::after {
 .auth-sub { color: #a4bbcd; }
 .auth-foot { font-size: 10px; letter-spacing: 0.08em; color: #9fb6c8; }
 
+/* Long values in notices and mobile Network Tools cards */
+.notice__body { overflow-wrap: anywhere; }
+.tool-card .card__head { flex-wrap: nowrap; }
+.tool-card .card__head > div:first-child { flex: 1 1 0; }
+

@@ -717,7 +717,7 @@ function CloudModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a
         {provider === 'azure' && (
           <>
             <div className="form-grid form-grid--2">
-              <Field label="Tenant ID" required><input className="input mono" value={v.tenantId} onChange={(e) => set('tenantId', e.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} /></Field>
+              <Field label="Tenant ID" required><input className="input mono" value={v.tenantId} onChange={(e) => set('tenantId', e.target.value)} placeholder="Enter tenant GUID" spellCheck={false} /></Field>
               <Field label="Client ID" required><input className="input mono" value={v.clientId} onChange={(e) => set('clientId', e.target.value)} placeholder="Application (client) ID" spellCheck={false} /></Field>
             </div>
             <div className="form-grid form-grid--2">

@@ -18,6 +18,7 @@ import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collect
 import { classifySnmp, formatSnmpMibLog } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 import { normalizeWebsiteUrl } from '../server/collectors/uptime';
+import { parsePingOutput, parseTracerouteOutput } from '../server/network-tools';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -2727,6 +2728,84 @@ test('network tools resolve hosts and check TCP ports', async () => {
   } finally {
     await new Promise<void>((resolve) => { target.close(() => resolve()); });
   }
+});
+
+test('network tools parse ping and traceroute output and validate hosts', async () => {
+  const winPing = [
+    'Pinging 10.0.0.5 with 32 bytes of data:',
+    'Reply from 10.0.0.5: bytes=32 time=1ms TTL=64',
+    'Reply from 10.0.0.5: bytes=32 time=2ms TTL=64',
+    'Reply from 10.0.0.5: bytes=32 time=3ms TTL=64',
+    'Reply from 10.0.0.5: bytes=32 time=2ms TTL=64',
+    '',
+    'Ping statistics for 10.0.0.5:',
+    '    Packets: Sent = 4, Received = 4, Lost = 0 (0% loss),',
+    'Approximate round trip times in milli-seconds:',
+    '    Minimum = 1ms, Maximum = 3ms, Average = 2ms',
+  ].join('\r\n');
+  assert.deepEqual(parsePingOutput(winPing), {
+    sent: 4, received: 4, lossPercent: 0, minMs: 1, avgMs: 2, maxMs: 3,
+  });
+
+  const unixPing = [
+    'PING localhost (127.0.0.1) 56(84) bytes of data.',
+    '64 bytes from localhost (127.0.0.1): icmp_seq=1 ttl=64 time=0.028 ms',
+    '--- localhost ping statistics ---',
+    '2 packets transmitted, 1 received, 50% packet loss, time 1002ms',
+    'rtt min/avg/max/mdev = 0.026/0.028/0.030/0.002 ms',
+  ].join('\n');
+  assert.deepEqual(parsePingOutput(unixPing), {
+    sent: 2, received: 1, lossPercent: 50, minMs: 0.026, avgMs: 0.028, maxMs: 0.03,
+  });
+
+  const winTrace = [
+    'Tracing route to 10.0.0.5 over a maximum of 15 hops',
+    '',
+    '  1    <1 ms    <1 ms    <1 ms  10.0.0.1',
+    '  2     2 ms     1 ms     2 ms  10.0.0.5',
+    '  3     *        *        *     Request timed out.',
+    '',
+    'Trace complete.',
+  ].join('\r\n');
+  const winHops = parseTracerouteOutput(winTrace);
+  assert.equal(winHops.length, 3);
+  assert.deepEqual(winHops[0], { hop: 1, host: '10.0.0.1', timesMs: [0.5, 0.5, 0.5] });
+  assert.deepEqual(winHops[1], { hop: 2, host: '10.0.0.5', timesMs: [2, 1, 2] });
+  assert.deepEqual(winHops[2], { hop: 3, host: null, timesMs: [null] });
+
+  const unixTrace = [
+    'traceroute to example.local (10.0.0.5), 15 hops max, 60 byte packets',
+    ' 1  10.0.0.1  0.500 ms',
+    ' 2  *',
+    ' 3  10.0.0.5  1.25 ms',
+  ].join('\n');
+  const unixHops = parseTracerouteOutput(unixTrace);
+  assert.equal(unixHops.length, 3);
+  assert.deepEqual(unixHops[0], { hop: 1, host: '10.0.0.1', timesMs: [0.5] });
+  assert.deepEqual(unixHops[1], { hop: 2, host: null, timesMs: [null] });
+  assert.deepEqual(unixHops[2], { hop: 3, host: '10.0.0.5', timesMs: [1.25] });
+
+  assert.equal((await api('POST', '/api/tools/ping', { host: 'bad host!' })).status, 400);
+  assert.equal((await api('POST', '/api/tools/ping', { host: '' })).status, 400);
+  assert.equal((await api('POST', '/api/tools/traceroute', { host: 'bad;host' })).status, 400);
+  assert.equal((await api('POST', '/api/tools/traceroute', { host: '' })).status, 400);
+
+  const ping = await api('POST', '/api/tools/ping', { host: 'localhost' });
+  assert.equal(ping.status, 200);
+  assert.equal(ping.json.host, 'localhost');
+  assert.equal(typeof ping.json.ok, 'boolean');
+  assert.ok(ping.json.durationMs >= 0);
+  assert.equal(typeof ping.json.raw, 'string');
+  if (ping.json.ok) assert.ok(ping.json.received >= 1);
+  else assert.ok(typeof ping.json.error === 'string' && ping.json.error.length > 0);
+
+  const trace = await api('POST', '/api/tools/traceroute', { host: 'localhost' });
+  assert.equal(trace.status, 200);
+  assert.equal(trace.json.host, 'localhost');
+  assert.equal(typeof trace.json.ok, 'boolean');
+  assert.ok(Array.isArray(trace.json.hops));
+  assert.ok(trace.json.durationMs >= 0);
+  if (!trace.json.ok) assert.ok(typeof trace.json.error === 'string' && trace.json.error.length > 0);
 });
 
 // This test runs last because it disables the first administrator.

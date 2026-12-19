@@ -76,7 +76,7 @@ import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
-import { lookupTool, checkPortTool } from './network-tools';
+import { lookupTool, checkPortTool, pingTool, tracerouteTool } from './network-tools';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { normalizeMemoryModules } from './collectors/wmi';
 
@@ -876,6 +876,28 @@ app.post('/api/tools/port', requirePermission('inventory.view'), asyncRoute(asyn
   }
   try {
     res.json(await checkPortTool(host, port));
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid host name or IP address.');
+  }
+}));
+
+app.post('/api/tools/ping', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const body = req.body ?? {};
+  const host = str(body.host, 253);
+  if (!host) throw new HttpError(400, 'Enter a host name or IP address.');
+  try {
+    res.json(await pingTool(host));
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid host name or IP address.');
+  }
+}));
+
+app.post('/api/tools/traceroute', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const body = req.body ?? {};
+  const host = str(body.host, 253);
+  if (!host) throw new HttpError(400, 'Enter a host name or IP address.');
+  try {
+    res.json(await tracerouteTool(host));
   } catch (err) {
     throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid host name or IP address.');
   }

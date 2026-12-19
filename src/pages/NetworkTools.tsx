@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
-  CheckCircle2, Clock, Globe, Network, Search, Server, XCircle,
+  Activity, CheckCircle2, Clock, Globe, Network, Route, Search, Server, XCircle,
 } from 'lucide-react';
 import { apiPost, pluralize } from '../lib/api';
 import { Field, InlineNotice, Spinner, cx } from '../components/ui';
@@ -23,6 +23,46 @@ interface PortResult {
   error?: string;
 }
 
+interface PingResult {
+  ok: boolean;
+  host: string;
+  sent: number;
+  received: number;
+  lossPercent: number;
+  minMs: number | null;
+  avgMs: number | null;
+  maxMs: number | null;
+  durationMs: number;
+  raw: string;
+  error?: string;
+}
+
+interface TraceHop {
+  hop: number;
+  host: string | null;
+  timesMs: (number | null)[];
+}
+
+interface TracerouteResult {
+  ok: boolean;
+  host: string;
+  hops: TraceHop[];
+  reached: boolean;
+  durationMs: number;
+  raw: string;
+  error?: string;
+}
+
+function formatLatency(value: number | null): string {
+  if (value === null) return '—';
+  return `${value} ms`;
+}
+
+function formatHopTime(value: number | null): string {
+  if (value === null) return '*';
+  return value === 0.5 ? '<1 ms' : `${value} ms`;
+}
+
 export function NetworkTools() {
   const [dnsHost, setDnsHost] = useState('');
   const [dnsBusy, setDnsBusy] = useState(false);
@@ -34,6 +74,16 @@ export function NetworkTools() {
   const [portBusy, setPortBusy] = useState(false);
   const [portError, setPortError] = useState<string | null>(null);
   const [portResult, setPortResult] = useState<PortResult | null>(null);
+
+  const [pingHost, setPingHost] = useState('');
+  const [pingBusy, setPingBusy] = useState(false);
+  const [pingError, setPingError] = useState<string | null>(null);
+  const [pingResult, setPingResult] = useState<PingResult | null>(null);
+
+  const [traceHost, setTraceHost] = useState('');
+  const [traceBusy, setTraceBusy] = useState(false);
+  const [traceError, setTraceError] = useState<string | null>(null);
+  const [traceResult, setTraceResult] = useState<TracerouteResult | null>(null);
 
   async function runDns(e: FormEvent) {
     e.preventDefault();
@@ -70,13 +120,43 @@ export function NetworkTools() {
     }
   }
 
+  async function runPing(e: FormEvent) {
+    e.preventDefault();
+    setPingError(null);
+    setPingResult(null);
+    if (!pingHost.trim()) { setPingError('Enter a host name or IP address.'); return; }
+    setPingBusy(true);
+    try {
+      setPingResult(await apiPost<PingResult>('/api/tools/ping', { host: pingHost.trim() }));
+    } catch (err) {
+      setPingError(err instanceof Error ? err.message : 'Could not run the ping test.');
+    } finally {
+      setPingBusy(false);
+    }
+  }
+
+  async function runTraceroute(e: FormEvent) {
+    e.preventDefault();
+    setTraceError(null);
+    setTraceResult(null);
+    if (!traceHost.trim()) { setTraceError('Enter a host name or IP address.'); return; }
+    setTraceBusy(true);
+    try {
+      setTraceResult(await apiPost<TracerouteResult>('/api/tools/traceroute', { host: traceHost.trim() }));
+    } catch (err) {
+      setTraceError(err instanceof Error ? err.message : 'Could not run the traceroute test.');
+    } finally {
+      setTraceBusy(false);
+    }
+  }
+
   return (
     <div className="page-stack network-tools-page">
       <div className="page-head">
         <div>
           <div className="eyebrow">Network Tools <span className="eyebrow__sep">/</span> Diagnostics</div>
           <h1>Network Tools</h1>
-          <p className="page-sub">Run quick read-only checks on host names, IP addresses and TCP ports from the Sightline server.</p>
+          <p className="page-sub">Run quick read-only checks on host names, IP addresses, TCP ports and network paths from the Sightline server.</p>
         </div>
       </div>
 
@@ -200,6 +280,121 @@ export function NetworkTools() {
                 <span className={cx('pill', portResult.open ? 'pill--ok' : 'pill--danger')}>{portResult.open ? 'Open' : 'Closed'}</span>
               </div>
               {portResult.error && <p className="tool-result__error">{portResult.error}</p>}
+            </div>
+          )}
+        </section>
+
+        <section className="card tool-card">
+          <div className="card__head">
+            <div>
+              <h2 className="card__title">Ping test</h2>
+              <p className="card__sub">Send four ICMP echo requests to a host and measure the reply time. Some hosts and firewalls block these requests.</p>
+            </div>
+            <span className="tool-card__icon"><Activity size={18} /></span>
+          </div>
+          <form className="tool-form" onSubmit={runPing} noValidate>
+            <Field label="Host name or IP address" required>
+              <input
+                className="input mono"
+                value={pingHost}
+                onChange={(e) => setPingHost(e.target.value)}
+                placeholder="example.local or 10.0.0.10"
+                maxLength={253}
+              />
+            </Field>
+            <button type="submit" className="btn btn--primary" disabled={pingBusy}>
+              {pingBusy ? <Spinner size={14} /> : <Activity size={15} />} {pingBusy ? 'Pinging…' : 'Run ping'}
+            </button>
+          </form>
+
+          {pingError && <InlineNotice tone="error">{pingError}</InlineNotice>}
+          {pingResult && (
+            <div className={cx('tool-result', !pingResult.ok && 'tool-result--fail')}>
+              <div className="tool-result__head">
+                <span className={cx('tool-result__icon', pingResult.ok ? 'tool-result__icon--ok' : 'tool-result__icon--fail')}>
+                  {pingResult.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                </span>
+                <div>
+                  <strong>{pingResult.host} {pingResult.ok ? 'replied' : 'did not reply'}</strong>
+                  <small><Clock size={11} /> {pingResult.durationMs} ms</small>
+                </div>
+                <span className={cx('pill', pingResult.ok ? 'pill--ok' : 'pill--danger')}>
+                  {pingResult.received}/{pingResult.sent} replies
+                </span>
+              </div>
+              {pingResult.error && <p className="tool-result__error">{pingResult.error}</p>}
+              {pingResult.sent > 0 && (
+                <div className="tool-stats">
+                  <div className="tool-stat"><span>Sent</span><strong>{pingResult.sent}</strong></div>
+                  <div className="tool-stat"><span>Received</span><strong>{pingResult.received}</strong></div>
+                  <div className="tool-stat"><span>Loss</span><strong>{pingResult.lossPercent}%</strong></div>
+                  <div className="tool-stat"><span>Min</span><strong>{formatLatency(pingResult.minMs)}</strong></div>
+                  <div className="tool-stat"><span>Avg</span><strong>{formatLatency(pingResult.avgMs)}</strong></div>
+                  <div className="tool-stat"><span>Max</span><strong>{formatLatency(pingResult.maxMs)}</strong></div>
+                </div>
+              )}
+              {pingResult.raw && <pre className="tool-output">{pingResult.raw}</pre>}
+            </div>
+          )}
+        </section>
+
+        <section className="card tool-card">
+          <div className="card__head">
+            <div>
+              <h2 className="card__title">Traceroute test</h2>
+              <p className="card__sub">Trace the network path to a host, up to 15 hops. A hop that does not answer shows *.</p>
+            </div>
+            <span className="tool-card__icon"><Route size={18} /></span>
+          </div>
+          <form className="tool-form" onSubmit={runTraceroute} noValidate>
+            <Field label="Host name or IP address" required>
+              <input
+                className="input mono"
+                value={traceHost}
+                onChange={(e) => setTraceHost(e.target.value)}
+                placeholder="example.local or 10.0.0.10"
+                maxLength={253}
+              />
+            </Field>
+            <button type="submit" className="btn btn--primary" disabled={traceBusy}>
+              {traceBusy ? <Spinner size={14} /> : <Route size={15} />} {traceBusy ? 'Tracing…' : 'Trace route'}
+            </button>
+          </form>
+
+          {traceError && <InlineNotice tone="error">{traceError}</InlineNotice>}
+          {traceResult && (
+            <div className={cx('tool-result', !traceResult.ok && 'tool-result--fail')}>
+              <div className="tool-result__head">
+                <span className={cx('tool-result__icon', traceResult.ok ? 'tool-result__icon--ok' : 'tool-result__icon--fail')}>
+                  {traceResult.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                </span>
+                <div>
+                  <strong>
+                    {traceResult.reached
+                      ? `Reached ${traceResult.host} in ${pluralize(traceResult.hops.length, 'hop', 'hops')}`
+                      : `Did not reach ${traceResult.host}`}
+                  </strong>
+                  <small><Clock size={11} /> {traceResult.durationMs} ms</small>
+                </div>
+                <span className={cx('pill', traceResult.ok ? 'pill--ok' : 'pill--danger')}>
+                  {traceResult.reached ? 'Reached' : 'Not reached'}
+                </span>
+              </div>
+              {traceResult.error && <p className="tool-result__error">{traceResult.error}</p>}
+              {traceResult.hops.length > 0 && (
+                <div className="tool-hops">
+                  {traceResult.hops.map((hop) => {
+                    const timedOut = !hop.host && hop.timesMs.every((value) => value === null);
+                    return (
+                      <div className={cx('tool-hop', timedOut && 'tool-hop--timeout')} key={hop.hop}>
+                        <span className="tool-hop__num">{hop.hop}</span>
+                        <strong className="tool-hop__host">{hop.host ?? 'No reply'}</strong>
+                        <span className="tool-hop__times">{hop.timesMs.map(formatHopTime).join(' · ')}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </section>

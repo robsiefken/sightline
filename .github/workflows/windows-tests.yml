@@ -4,12 +4,18 @@ on:
   push:
     paths:
       - 'scripts/windows/scanner.ps1'
+      - 'server/collectors/wmi.ts'
       - 'tests/windows-pending-restart.test.ps1'
+      - 'tests/windows-wmi-pending-restart.test.ps1'
+      - 'tests/wmi-pending-restart-script.mjs'
       - '.github/workflows/windows-tests.yml'
   pull_request:
     paths:
       - 'scripts/windows/scanner.ps1'
+      - 'server/collectors/wmi.ts'
       - 'tests/windows-pending-restart.test.ps1'
+      - 'tests/windows-wmi-pending-restart.test.ps1'
+      - 'tests/wmi-pending-restart-script.mjs'
       - '.github/workflows/windows-tests.yml'
   workflow_dispatch:
 
@@ -22,6 +28,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-      - name: Test Get-PendingRestart classification
+      - name: Test local scanner Get-PendingRestart classification
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./tests/windows-pending-restart.test.ps1
+      - name: Test remote WMI Get-PendingRestart classification
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./tests/windows-wmi-pending-restart.test.ps1

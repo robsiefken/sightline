@@ -2005,6 +2005,7 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(directScript, /Get-WindowsShares -Session \$s/);
   assert.match(directScript, /Win32_Printer/);
   assert.match(directScript, /Get-InstalledPrinters -Session \$s/);
+  assert.match(directScript, /Get-PendingRestart -Session \$s/);
   assert.match(directScript, /Namespace 'root\/default' -ClassName StdRegProv/);
   assert.match(directScript, /MethodName EnumKey/);
   assert.match(directScript, /MethodName GetStringValue/);

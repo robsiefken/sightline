@@ -333,7 +333,7 @@ function pendingRestartPowerShell(): string {
       $res = Invoke-CimMethod -CimSession $Session -Namespace 'root/default' -ClassName StdRegProv -MethodName EnumKey -Arguments @{ hDefKey = $hklm; sSubKeyName = $Path } -ErrorAction SilentlyContinue
       return ($null -ne $res -and [int]$res.ReturnValue -eq 0)
     }
-    try { return (Test-Path -LiteralPath ('HKLM:\' + $Path)) } catch { return $false }
+    try { return (Test-Path -LiteralPath ('HKLM:\\' + $Path)) } catch { return $false }
   }
   function Get-SightlineRegistryString {
     param($Session, [string]$Path, [string]$Name)
@@ -343,7 +343,7 @@ function pendingRestartPowerShell(): string {
       return ([string]$res.sValue).Trim()
     }
     try {
-      $item = Get-ItemProperty -LiteralPath ('HKLM:\' + $Path) -Name $Name -ErrorAction SilentlyContinue
+      $item = Get-ItemProperty -LiteralPath ('HKLM:\\' + $Path) -Name $Name -ErrorAction SilentlyContinue
       return ([string]$item.$Name).Trim()
     } catch { return '' }
   }
@@ -355,7 +355,7 @@ function pendingRestartPowerShell(): string {
       return (@($res.sValue | Where-Object { $_ }).Count -gt 0)
     }
     try {
-      $item = Get-ItemProperty -LiteralPath ('HKLM:\' + $Path) -Name $Name -ErrorAction SilentlyContinue
+      $item = Get-ItemProperty -LiteralPath ('HKLM:\\' + $Path) -Name $Name -ErrorAction SilentlyContinue
       return (@($item.$Name | Where-Object { $_ }).Count -gt 0)
     } catch { return $false }
   }
@@ -367,35 +367,35 @@ function pendingRestartPowerShell(): string {
       return @($res.sNames)
     }
     try {
-      if (-not (Test-Path -LiteralPath ('HKLM:\' + $Path))) { return @() }
-      return @(Get-ChildItem -LiteralPath ('HKLM:\' + $Path) -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+      if (-not (Test-Path -LiteralPath ('HKLM:\\' + $Path))) { return @() }
+      return @(Get-ChildItem -LiteralPath ('HKLM:\\' + $Path) -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
     } catch { return @() }
   }
   try {
-    if (Test-SightlineRegistryKey $Session 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
+    if (Test-SightlineRegistryKey $Session 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired') {
       $requiredReasons += 'Windows Update needs a restart'
     }
   } catch { }
   try {
-    if (Test-SightlineRegistryKey $Session 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') {
+    if (Test-SightlineRegistryKey $Session 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') {
       $requiredReasons += 'Windows servicing needs a restart'
     }
   } catch { }
   try {
-    $activeName = Get-SightlineRegistryString $Session 'SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' 'ComputerName'
-    $pendingName = Get-SightlineRegistryString $Session 'SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName'
+    $activeName = Get-SightlineRegistryString $Session 'SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName' 'ComputerName'
+    $pendingName = Get-SightlineRegistryString $Session 'SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName' 'ComputerName'
     if ($activeName -and $pendingName -and $activeName -ne $pendingName) {
       $requiredReasons += 'Computer name change needs a restart'
     }
   } catch { }
   try {
-    $netlogonKeys = @(Get-SightlineRegistrySubKeyNames $Session 'SYSTEM\CurrentControlSet\Services\Netlogon')
+    $netlogonKeys = @(Get-SightlineRegistrySubKeyNames $Session 'SYSTEM\\CurrentControlSet\\Services\\Netlogon')
     if (($netlogonKeys -contains 'JoinDomain') -or ($netlogonKeys -contains 'AvoidSpnSet')) {
       $requiredReasons += 'Domain join needs a restart'
     }
   } catch { }
   try {
-    $pendingFiles = (Test-SightlineRegistryMultiString $Session 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations') -or (Test-SightlineRegistryMultiString $Session 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations2')
+    $pendingFiles = (Test-SightlineRegistryMultiString $Session 'SYSTEM\\CurrentControlSet\\Control\\Session Manager' 'PendingFileRenameOperations') -or (Test-SightlineRegistryMultiString $Session 'SYSTEM\\CurrentControlSet\\Control\\Session Manager' 'PendingFileRenameOperations2')
     if ($pendingFiles) {
       $optionalReasons += 'File changes are waiting for a restart'
     }

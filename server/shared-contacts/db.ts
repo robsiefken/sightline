@@ -1,5 +1,5 @@
 import type { ContactFields } from './contacts';
-import type { AdminAccountRow, ContactRow, Database, GoogleSettingsRow, LoginAttemptRow } from './types';
+import type { ContactRow, Database, GoogleSettingsRow } from './types';
 
 const COLUMNS = `id, first_name, last_name, email, department, active,
   google_id, google_self_url, google_edit_url, google_synced_at, created_at, updated_at`;
@@ -268,38 +268,6 @@ export async function upsertImportedContact(
   return 'updated';
 }
 
-export async function insertSessionRow(
-  db: Database,
-  tokenHash: string,
-  expiresAt: number,
-  now: string,
-): Promise<void> {
-  await db
-    .prepare(`INSERT INTO sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)`)
-    .bind(tokenHash, expiresAt, now)
-    .run();
-}
-
-export async function getSessionExpiry(db: Database, tokenHash: string): Promise<number | null> {
-  const row = await db
-    .prepare(`SELECT expires_at FROM sessions WHERE token_hash = ?`)
-    .bind(tokenHash)
-    .first<{ expires_at: number }>();
-  return row ? Number(row.expires_at) : null;
-}
-
-export async function deleteSessionRow(db: Database, tokenHash: string): Promise<void> {
-  await db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash).run();
-}
-
-export async function deleteExpiredSessions(db: Database, nowMs: number): Promise<void> {
-  await db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).bind(nowMs).run();
-}
-
-export async function deleteAllSessionsRow(db: Database): Promise<void> {
-  await db.prepare('DELETE FROM sessions').run();
-}
-
 export const SCHEDULED_RUN_HISTORY_LIMIT = 5;
 
 export interface ScheduledSyncRow {
@@ -406,44 +374,6 @@ export async function saveGoogleSettingsRow(
       updatedAt,
     )
     .run();
-}
-
-export async function getAdminAccountRow(db: Database): Promise<AdminAccountRow | null> {
-  return await db
-    .prepare('SELECT id, username, password_hash, must_change_password, updated_at FROM admin_account WHERE id = 1')
-    .first<AdminAccountRow>();
-}
-
-export async function setAdminPasswordRow(db: Database, passwordHash: string, updatedAt: string): Promise<void> {
-  await db
-    .prepare('UPDATE admin_account SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = 1')
-    .bind(passwordHash, updatedAt)
-    .run();
-}
-
-export async function getLoginAttemptRow(db: Database, clientKey: string): Promise<LoginAttemptRow | null> {
-  return await db
-    .prepare('SELECT client_key, failures, window_started_at, blocked_until FROM login_attempts WHERE client_key = ?')
-    .bind(clientKey)
-    .first<LoginAttemptRow>();
-}
-
-export async function saveLoginAttemptRow(db: Database, row: LoginAttemptRow): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO login_attempts (client_key, failures, window_started_at, blocked_until)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(client_key) DO UPDATE SET
-         failures = excluded.failures,
-         window_started_at = excluded.window_started_at,
-         blocked_until = excluded.blocked_until`,
-    )
-    .bind(row.client_key, row.failures, row.window_started_at, row.blocked_until)
-    .run();
-}
-
-export async function deleteLoginAttemptRow(db: Database, clientKey: string): Promise<void> {
-  await db.prepare('DELETE FROM login_attempts WHERE client_key = ?').bind(clientKey).run();
 }
 
 export function isUniqueConstraintError(error: unknown): boolean {

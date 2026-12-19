@@ -21,11 +21,3 @@ CREATE UNIQUE INDEX idx_contacts_google_id
   ON contacts (google_id)
   WHERE google_id IS NOT NULL;
 
--- Admin sessions. Only a SHA-256 hash of the cookie token is stored.
-CREATE TABLE sessions (
-  token_hash TEXT PRIMARY KEY,
-  expires_at INTEGER NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE INDEX idx_sessions_expires_at ON sessions (expires_at);

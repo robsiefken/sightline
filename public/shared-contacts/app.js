@@ -37,16 +37,9 @@ const state = {
   syncFilter: 'all',
   sort: 'last_asc',
   search: '',
-  authenticated: false,
-  mustChangePassword: false,
-  localLoginBusy: false,
-  changingPassword: false,
-  setupConfigured: false,
-  setupSaved: false,
   setup: { google: { ...EMPTY_GOOGLE } },
   busyAction: null,
   progress: null,
-  authNotice: '',
   editingId: null,
   confirmResolver: null,
   savingContact: false,
@@ -181,7 +174,7 @@ async function api(path, options = {}) {
 
   if (!response.ok) {
     const error = new ApiError(data.error || `Request failed (${response.status}).`, response.status, data);
-    if (response.status === 401 && path !== '/api/session' && options.authRedirect !== false) {
+    if (response.status === 401 && options.authRedirect !== false) {
       // The Sightline session ended. Return to the Sightline sign-in page.
       error.silent = true;
       returnToSightlineLogin();
@@ -276,123 +269,10 @@ function resultChip(label, value, tone = '') {
   return `<div class="result-chip ${tone ? `result-chip--${tone}` : ''}"><strong>${esc(value)}</strong><span>${esc(label)}</span></div>`;
 }
 
-// ---------------------------------------------------------------------------
-// Authentication view
-// ---------------------------------------------------------------------------
-
-function hideLoginError() {
-  const box = $('login-error');
-  box.hidden = true;
-  box.textContent = '';
-}
-
-function showLoginError(message) {
-  const box = $('login-error');
-  box.textContent = message;
-  box.hidden = false;
-}
-
-function renderAuthSetup() {
-  const note = $('auth-setup-note');
-  const configured = Boolean(state.setupConfigured);
-
-  if (!configured) {
-    note.hidden = false;
-    const help = state.setupSaved
-      ? 'The saved Google settings do not work. Sign in with the local admin account and check Google Settings, or check the app environment settings.'
-      : 'Select Google setup to add your Workspace domain and OAuth client values. You can still sign in with the local admin account.';
-    note.innerHTML = `${icon('warning')}<div><strong>Google is not set up.</strong><p>${help}</p></div>`;
-  } else {
-    note.hidden = true;
-    note.innerHTML = '';
-  }
-
-  // Show first-time setup only when there is no Google configuration at all.
-  $('auth-google-settings-btn').hidden = configured || Boolean(state.setupSaved);
-}
-
-function showAuthShell() {
-  closeAllDialogs();
-  $('boot').hidden = true;
-  $('app').hidden = true;
-  $('auth-view').hidden = false;
-  renderAuthSetup();
-}
-
-function setPasswordDialogMode(mustChange) {
-  $('change-password-current-field').hidden = mustChange;
-  $('change-password-cancel-btn').hidden = mustChange;
-  $('change-password-eyebrow').textContent = mustChange ? 'First sign in' : 'Account';
-  $('change-password-note').textContent = mustChange
-    ? 'This local admin account still uses the default password. Choose a new password before you continue.'
-    : 'Enter your current password, then choose a new one.';
-}
-
-function openPasswordChangeDialog(mustChange = false) {
-  $('change-password-form').reset();
-  clearPasswordChangeErrors();
-  setPasswordDialogMode(mustChange);
-  openDialog($('change-password-dialog'));
-  $(mustChange ? 'change-password-new' : 'change-password-current').focus();
-}
-
-function showAuthView() {
-  showAuthShell();
-  if (state.authenticated && state.mustChangePassword) {
-    hideLoginError();
-    openPasswordChangeDialog(true);
-    return;
-  }
-  if (state.authNotice) {
-    showLoginError(state.authNotice);
-    state.authNotice = '';
-  } else {
-    hideLoginError();
-  }
-  $('login-password').focus();
-}
-
-function showPasswordChangeRequired() {
-  showAuthShell();
-  hideLoginError();
-  openPasswordChangeDialog(true);
-}
-
-const PASSWORD_FIELD_ERRORS = {
-  'change-password-current': 'change-password-current-error',
-  'change-password-new': 'change-password-new-error',
-  'change-password-confirm': 'change-password-confirm-error',
-};
-
-function clearPasswordChangeErrors() {
-  for (const id of ['change-password-error', ...Object.values(PASSWORD_FIELD_ERRORS)]) {
-    const element = $(id);
-    element.hidden = id === 'change-password-error';
-    element.textContent = '';
-  }
-  for (const id of Object.keys(PASSWORD_FIELD_ERRORS)) {
-    $(id).removeAttribute('aria-invalid');
-  }
-}
-
-function showPasswordChangeError(message, fieldId = '') {
-  const box = $('change-password-error');
-  box.textContent = message;
-  box.hidden = false;
-  if (fieldId) {
-    const input = $(fieldId);
-    input.setAttribute('aria-invalid', 'true');
-    $(PASSWORD_FIELD_ERRORS[fieldId] || 'change-password-new-error').textContent = message;
-    input.focus();
-  }
-}
-
 function showApp() {
   closeAllDialogs();
   $('boot').hidden = true;
-  $('auth-view').hidden = true;
   $('app').hidden = false;
-  hideLoginError();
   renderAll();
 }
 
@@ -407,135 +287,6 @@ function bootFailure(error) {
     </div>`;
   $('boot-retry').addEventListener('click', () => window.location.reload());
 }
-
-async function submitLocalLogin(event) {
-  event.preventDefault();
-  if (state.localLoginBusy) return;
-  hideLoginError();
-  const username = $('login-username').value.trim();
-  const password = $('login-password').value;
-  if (!username || !password) {
-    showLoginError('Enter your user name and password.');
-    $(username ? 'login-password' : 'login-username').focus();
-    return;
-  }
-  const button = $('local-login-btn');
-  state.localLoginBusy = true;
-  button.disabled = true;
-  button.textContent = 'Signing in...';
-  try {
-    const data = await api('/api/auth/local/login', {
-      method: 'POST',
-      body: { username, password },
-      authRedirect: false,
-    });
-    applySession(data);
-    $('login-password').value = '';
-    if (state.mustChangePassword) {
-      showPasswordChangeRequired();
-      return;
-    }
-    showApp();
-    await Promise.all([loadContacts(), loadSchedule()]);
-  } catch (error) {
-    showLoginError(error.message);
-    $('login-password').focus();
-  } finally {
-    state.localLoginBusy = false;
-    button.disabled = false;
-    button.textContent = 'Sign in';
-  }
-}
-
-$('local-login-form').addEventListener('submit', submitLocalLogin);
-
-async function submitPasswordChange(event) {
-  event.preventDefault();
-  if (state.changingPassword) return;
-  clearPasswordChangeErrors();
-  const forced = state.mustChangePassword;
-  const currentPassword = $('change-password-current').value;
-  const newPassword = $('change-password-new').value;
-  const confirmPassword = $('change-password-confirm').value;
-  if (!forced && !currentPassword) {
-    showPasswordChangeError('Enter your current password.', 'change-password-current');
-    return;
-  }
-  if (!newPassword) {
-    showPasswordChangeError('Enter a new password.', 'change-password-new');
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    showPasswordChangeError('The passwords do not match.', 'change-password-confirm');
-    return;
-  }
-
-  const button = $('change-password-save-btn');
-  state.changingPassword = true;
-  button.disabled = true;
-  button.textContent = 'Saving...';
-  try {
-    const body = forced ? { new_password: newPassword } : { current_password: currentPassword, new_password: newPassword };
-    const data = await api('/api/auth/local/change-password', {
-      method: 'POST',
-      body,
-    });
-    applySession(data);
-    $('change-password-dialog').close();
-    if (forced) {
-      showApp();
-      await Promise.all([loadContacts(), loadSchedule()]);
-    }
-    toast('Password changed.', 'success');
-  } catch (error) {
-    if (error.silent) return;
-    if (error.data?.fields?.current_password) {
-      showPasswordChangeError(error.message, 'change-password-current');
-    } else if (error.data?.fields?.new_password) {
-      showPasswordChangeError(error.message, 'change-password-new');
-    } else {
-      showPasswordChangeError(error.message);
-    }
-  } finally {
-    state.changingPassword = false;
-    button.disabled = false;
-    button.textContent = 'Save new password';
-  }
-}
-
-$('change-password-form').addEventListener('submit', submitPasswordChange);
-$('change-password-btn').addEventListener('click', () => openPasswordChangeDialog(false));
-$('change-password-dialog').addEventListener('cancel', (event) => {
-  if (state.authenticated && state.mustChangePassword) event.preventDefault();
-});
-$('change-password-dialog').addEventListener('close', () => {
-  $('change-password-form').reset();
-  clearPasswordChangeErrors();
-});
-
-$('logout-btn').addEventListener('click', async () => {
-  try {
-    await api('/api/logout', { method: 'POST', authRedirect: false });
-  } catch {
-    // The local session is cleared even if the server cannot be reached.
-  }
-  state.authenticated = false;
-  state.mustChangePassword = false;
-  state.contacts = [];
-  state.schedule = { enabled: false, last_run_at: null, last_status: null, last_message: null, runs: [] };
-  state.savingSchedule = false;
-  state.progress = null;
-  resetListControls(true);
-  try {
-    applySession(await api('/api/session', { authRedirect: false }));
-  } catch {
-    state.setupConfigured = false;
-    state.setupSaved = false;
-  }
-  $('login-username').value = 'admin';
-  $('login-password').value = '';
-  showAuthView();
-});
 
 // ---------------------------------------------------------------------------
 // Dashboard rendering
@@ -1712,14 +1463,8 @@ async function saveGoogleSettings(event) {
       },
     });
     const configured = Boolean(data.setup?.configured);
-    if (state.authenticated) {
-      state.setup.google = data.setup || { ...EMPTY_GOOGLE };
-      renderAll();
-    } else {
-      applySession(await api('/api/session', { authRedirect: false }));
-      renderAuthSetup();
-      $('login-password').focus();
-    }
+    state.setup.google = data.setup || { ...EMPTY_GOOGLE };
+    renderAll();
     googleSettingsDialog.close();
     toast(configured ? 'Google settings saved. Google is connected.' : 'Google settings saved.', 'success');
   } catch (error) {
@@ -1737,7 +1482,6 @@ async function saveGoogleSettings(event) {
 }
 
 $('google-settings-btn').addEventListener('click', openGoogleSettings);
-$('auth-google-settings-btn').addEventListener('click', openGoogleSettings);
 document.addEventListener('click', (event) => {
   const opener = event.target.closest('[data-open-google-settings]');
   if (opener) openGoogleSettings();
@@ -1807,26 +1551,16 @@ $('schedule-toggle').addEventListener('change', async (event) => {
 // Boot
 // ---------------------------------------------------------------------------
 
-function applySession(data) {
-  state.authenticated = Boolean(data.authenticated);
-  state.mustChangePassword = Boolean(data.mustChangePassword);
-  state.setupConfigured = Boolean(data.setupConfigured);
-  state.setupSaved = Boolean(data.setupSaved);
+function applySetup(data) {
   state.setup = data.setup || { google: { ...EMPTY_GOOGLE } };
   state.setup.google = state.setup.google || { ...EMPTY_GOOGLE };
 }
 
 async function boot() {
   try {
-    applySession(await api('/api/session'));
-    if (state.authenticated && state.mustChangePassword) {
-      showPasswordChangeRequired();
-    } else if (state.authenticated) {
-      showApp();
-      await Promise.all([loadContacts(), loadSchedule()]);
-    } else {
-      showAuthView();
-    }
+    applySetup(await api('/api/session'));
+    showApp();
+    await Promise.all([loadContacts(), loadSchedule()]);
   } catch (error) {
     bootFailure(error);
   }

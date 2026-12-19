@@ -4382,12 +4382,24 @@ test('shared contacts manager uses the Sightline session and stores contacts in 
 
   const session = await api('GET', '/api/shared-contacts/session');
   assert.equal(session.status, 200);
-  assert.equal(session.json.authenticated, true);
-  assert.equal(session.json.mustChangePassword, false);
+  assert.equal(session.json.authenticated, undefined);
+  assert.equal(session.json.mustChangePassword, undefined);
+  assert.equal(typeof session.json.setup.google.configured, 'boolean');
 
   const html = fs.readFileSync(path.join(ROOT, 'public/shared-contacts/index.html'), 'utf8');
   assert.match(html, /\/shared-contacts\/app\.js/);
   assert.match(html, /\/shared-contacts\/styles\.css/);
+  assert.doesNotMatch(html, /local-login-form|change-password-dialog|id="logout-btn"|id="auth-view"/);
+
+  const sharedDb = new DatabaseSync(path.join(dataDir, 'shared-contacts.sqlite'));
+  try {
+    const authTables = sharedDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('sessions', 'login_attempts', 'admin_account') ORDER BY name",
+    ).all() as Array<{ name: string }>;
+    assert.deepEqual(authTables, []);
+  } finally {
+    sharedDb.close();
+  }
 
   const created = await api('POST', '/api/shared-contacts/contacts', {
     first_name: 'Ada', last_name: 'Lovelace', email: 'Ada@Example.com', department: 'Engineering',

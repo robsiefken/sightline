@@ -1114,7 +1114,14 @@ app.get('/api/meta', (_req, res) => {
 
 const distDir = path.join(ROOT, 'dist');
 if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+  app.use(express.static(distDir, {
+    index: false,
+    maxAge: '1h',
+    setHeaders: (res, filePath) => {
+      // The embedded contacts app is small and changes with Sightline updates. Do not cache it for an hour.
+      if (filePath.includes(`${path.sep}shared-contacts${path.sep}`)) res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api/')) return next();
     res.sendFile(path.join(distDir, 'index.html'));

@@ -29,7 +29,6 @@ import {
 import { GOOGLE_OPERATION_LOCK_MS, getScheduledSyncState, runScheduledSync } from './schedule';
 import {
   applyGoogleSettingsRow,
-  hasGoogleSetupConfig,
   loadEffectiveEnv,
   toPublicGoogleSettings,
   validateGoogleSettingsInput,
@@ -194,13 +193,7 @@ async function handleGoogleOperation(
 
 async function handleSessionStatus(env: Env): Promise<Response> {
   const { setup } = resolveGoogleConfig(env);
-  return jsonResponse({
-    authenticated: true,
-    setupConfigured: hasGoogleSetupConfig(env),
-    setupSaved: Boolean(await getGoogleSettingsRow(env.DB)),
-    mustChangePassword: false,
-    setup: { google: setup },
-  });
+  return jsonResponse({ setup: { google: setup } });
 }
 
 

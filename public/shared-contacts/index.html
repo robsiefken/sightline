@@ -14,7 +14,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23126b52'/%3E%3Ccircle cx='12' cy='12.5' r='4' fill='%23fffdf8'/%3E%3Cpath d='M5.5 23.2c.9-3.2 3.4-4.9 6.5-4.9s5.6 1.7 6.5 4.9' fill='none' stroke='%23fffdf8' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M19.5 11h6M19.5 15.5h6M19.5 20h4' stroke='%23d7ef6b' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/shared-contacts/styles.css" />
+    <link rel="stylesheet" href="/shared-contacts/styles.css?v=2" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
@@ -62,121 +62,16 @@
         <path d="m6.5 7 .8 12.5h9.4L17.5 7" />
         <path d="M10 11v5M14 11v5" />
       </symbol>
-      <symbol id="icon-logout" viewBox="0 0 24 24">
-        <path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" />
-        <path d="m14 8 4 4-4 4" />
-        <path d="M18 12H9" />
-      </symbol>
       <symbol id="icon-info" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="8.5" />
         <path d="M12 11v5" />
         <circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none" />
-      </symbol>
-      <symbol id="icon-lock" viewBox="0 0 24 24">
-        <rect x="5" y="10.5" width="14" height="10" rx="2.5" />
-        <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" />
       </symbol>
     </svg>
 
     <div id="boot" class="boot" role="status">
       <span class="brand-mark brand-mark--pulse"><svg><use href="#icon-mark"></use></svg></span>
       <p>Opening your directory...</p>
-    </div>
-
-    <!-- Sign in -->
-    <div id="auth-view" class="auth-shell" hidden>
-      <section class="auth-art" aria-label="About this app">
-        <div class="art-top">
-          <div class="brand brand--light">
-            <span class="brand-mark"><svg><use href="#icon-mark"></use></svg></span>
-            <span>Google Workspace Shared Contacts Manager</span>
-          </div>
-          <span class="art-tag">Directory manager</span>
-        </div>
-
-        <div class="art-main">
-          <p class="eyebrow eyebrow--lime">SQLite meets Google Workspace</p>
-          <h1>One contact list.<br />Everyone in step.</h1>
-          <p class="art-copy">
-            Import what is already in Google Workspace, keep every detail in SQLite, and push only the
-            changes you choose.
-          </p>
-        </div>
-
-        <div class="art-cards" aria-hidden="true">
-          <div class="art-card art-card--back">
-            <span class="art-avatar">SC</span>
-            <div><strong>Shared contact</strong><small>Directory</small></div>
-          </div>
-          <div class="art-card art-card--mid">
-            <span class="art-avatar">TC</span>
-            <div><strong>Team contact</strong><small>Shared list</small></div>
-          </div>
-          <div class="art-card art-card--front">
-            <span class="art-avatar">DC</span>
-            <div><strong>Domain contact</strong><small>Google Workspace</small></div>
-            <span class="art-status">Active</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="auth-panel">
-        <div class="auth-card">
-          <div class="brand auth-panel-brand">
-            <span class="brand-mark"><svg><use href="#icon-mark"></use></svg></span>
-            <span>Google Workspace Shared Contacts Manager</span>
-          </div>
-          <p class="eyebrow">Admin sign in</p>
-          <h2 class="auth-title">Welcome back.</h2>
-          <p class="auth-copy">
-            Sign in to manage the shared address book and sync it with your Google Workspace domain.
-          </p>
-
-          <div id="auth-setup-note" class="banner banner--warning" role="alert" hidden></div>
-
-          <div class="form-stack">
-            <form id="local-login-form" class="form-stack local-login-form" novalidate>
-              <div class="field">
-                <label for="login-username">User name</label>
-                <input
-                  id="login-username"
-                  name="username"
-                  value="admin"
-                  maxlength="100"
-                  autocomplete="username"
-                  autocapitalize="none"
-                  spellcheck="false"
-                  required
-                />
-              </div>
-              <div class="field">
-                <label for="login-password">Password</label>
-                <input
-                  id="login-password"
-                  name="password"
-                  type="password"
-                  maxlength="128"
-                  autocomplete="current-password"
-                  required
-                />
-              </div>
-              <p class="field-hint">First sign-in uses <code>admin</code> and <code>password</code>. You must change the password before you continue.</p>
-              <button id="local-login-btn" class="btn btn--primary btn--large btn--full" type="submit">
-                Sign in
-              </button>
-            </form>
-            <p id="login-error" class="form-alert" role="alert" hidden></p>
-            <button id="auth-google-settings-btn" class="btn btn--ghost btn--full" type="button" hidden>
-              <svg class="icon"><use href="#icon-info"></use></svg>
-              <span>Google setup</span>
-            </button>
-          </div>
-          <p class="auth-foot">
-            <svg class="icon"><use href="#icon-lock"></use></svg>
-            Sign-in keeps this browser open for seven days.
-          </p>
-        </div>
-      </section>
     </div>
 
     <!-- App -->
@@ -191,13 +86,6 @@
           <button id="google-settings-btn" class="btn btn--ghost btn--small" type="button">
             <svg class="icon"><use href="#icon-info"></use></svg>
             <span>Google Settings</span>
-          </button>
-          <button id="change-password-btn" class="btn btn--ghost btn--small" type="button" hidden>
-            <span>Change password</span>
-          </button>
-          <button id="logout-btn" class="btn btn--ghost btn--small" type="button" hidden>
-            <svg class="icon"><use href="#icon-logout"></use></svg>
-            <span>Sign out</span>
           </button>
         </div>
       </header>
@@ -508,67 +396,6 @@
       </form>
     </dialog>
 
-    <!-- Required first sign-in password change -->
-    <dialog id="change-password-dialog" class="modal modal--narrow" aria-labelledby="change-password-title">
-      <form id="change-password-form" class="modal-card" novalidate>
-        <header class="modal-head">
-          <div>
-            <p id="change-password-eyebrow" class="eyebrow">First sign in</p>
-            <h2 id="change-password-title">Change your password</h2>
-          </div>
-        </header>
-        <div class="modal-body">
-          <p id="change-password-note" class="confirm-note">This local admin account still uses the default password. Choose a new password before you continue.</p>
-          <div id="change-password-error" class="form-alert" role="alert" hidden></div>
-          <div id="change-password-current-field" class="field" hidden>
-            <label for="change-password-current">Current password</label>
-            <input
-              id="change-password-current"
-              name="current_password"
-              type="password"
-              maxlength="128"
-              autocomplete="current-password"
-              aria-describedby="change-password-current-error"
-            />
-            <p id="change-password-current-error" class="field-error"></p>
-          </div>
-          <div class="field">
-            <label for="change-password-new">New password</label>
-            <input
-              id="change-password-new"
-              name="new_password"
-              type="password"
-              maxlength="128"
-              autocomplete="new-password"
-              aria-required="true"
-              aria-describedby="change-password-hint change-password-new-error"
-            />
-            <p id="change-password-hint" class="field-hint">Use at least 8 characters. Do not use <code>password</code> or your user name.</p>
-            <p id="change-password-new-error" class="field-error"></p>
-          </div>
-          <div class="field">
-            <label for="change-password-confirm">Confirm new password</label>
-            <input
-              id="change-password-confirm"
-              name="confirm_password"
-              type="password"
-              maxlength="128"
-              autocomplete="new-password"
-              aria-required="true"
-              aria-describedby="change-password-confirm-error"
-            />
-            <p id="change-password-confirm-error" class="field-error"></p>
-          </div>
-        </div>
-        <footer class="modal-foot">
-          <div class="modal-foot-right">
-            <button id="change-password-cancel-btn" class="btn btn--ghost" type="button" data-close-dialog hidden>Cancel</button>
-            <button id="change-password-save-btn" class="btn btn--primary" type="submit">Save new password</button>
-          </div>
-        </footer>
-      </form>
-    </dialog>
-
     <!-- Generic confirmation -->
     <dialog id="confirm-dialog" class="modal modal--narrow" aria-labelledby="confirm-title">
       <div class="modal-card">
@@ -614,6 +441,6 @@
 
     <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/shared-contacts/app.js"></script>
+    <script type="module" src="/shared-contacts/app.js?v=2"></script>
   </body>
 </html>

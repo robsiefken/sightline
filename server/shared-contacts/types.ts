@@ -36,21 +36,6 @@ export interface Env {
   GOOGLE_TOKEN_URL?: string;
 }
 
-export interface AdminAccountRow {
-  id: number;
-  username: string;
-  password_hash: string;
-  must_change_password: number;
-  updated_at: string;
-}
-
-export interface LoginAttemptRow {
-  client_key: string;
-  failures: number;
-  window_started_at: number;
-  blocked_until: number;
-}
-
 export interface GoogleSettingsRow {
   domain: string;
   client_id: string;

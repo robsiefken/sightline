@@ -1707,12 +1707,38 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .tool-stat strong { font-family: var(--font-mono); font-size: 13px; font-weight: 650; }
 .tool-output { margin: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; color: #3d3932; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
 .tool-hops { display: flex; flex-direction: column; gap: 4px; }
-.tool-hop { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 11px; }
-.tool-hop__num { width: 24px; flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; font-weight: 600; color: var(--muted); }
-.tool-hop__host { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; overflow-wrap: anywhere; }
-.tool-hop__times { flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
+.tool-card--wide { grid-column: 1 / -1; }
+.tool-form--inline { flex-direction: row; align-items: flex-end; flex-wrap: wrap; }
+.tool-form--inline .field { flex: 1 1 280px; width: auto; }
+.tool-hop { display: flex; align-items: flex-start; gap: 9px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 11px; }
+.tool-hop__num { width: 24px; flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; font-weight: 600; color: var(--muted); padding-top: 1px; }
+.tool-hop__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tool-hop__host { min-width: 0; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; overflow-wrap: anywhere; }
+.tool-hop__geo { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.tool-hop__geo svg { flex-shrink: 0; }
+.tool-hop__times { flex-shrink: 0; padding-top: 1px; font-family: var(--font-mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
 .tool-hop--timeout .tool-hop__host { color: var(--muted); font-weight: 500; }
+.trace-map { width: 100%; max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 7px; }
+.trace-map__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.trace-map__title { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 650; color: var(--ink); }
+.trace-map__zoom { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.trace-map__zoom-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; }
+.trace-map__zoom-btn:hover:not(:disabled) { background: var(--card-2); }
+.trace-map__zoom-btn:disabled { opacity: 0.35; cursor: default; }
+.trace-map__zoom-value { min-width: 38px; text-align: center; font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+.trace-map__canvas { width: 100%; aspect-ratio: 2 / 1; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: #dceaf4; }
+.trace-map__canvas svg { display: block; width: 100%; height: 100%; }
+.trace-map__ocean { fill: #dceaf4; }
+.trace-map__grid { stroke: #c2d5e3; }
+.trace-map__land { fill: #f5f3ec; stroke: #b9c9d2; stroke-linejoin: round; }
+.trace-map__path { fill: none; stroke: #2d5bff; stroke-linecap: round; stroke-linejoin: round; opacity: 0.78; }
+.trace-map__marker circle { fill: #0f1318; stroke: #fff; }
+.trace-map__marker text { fill: #fff; }
+.trace-map__marker--target circle { fill: #0f876d; }
+.trace-map__empty { fill: #6f6a60; font-family: var(--font-body); }
+.trace-map__note { font-size: 10.5px; color: var(--muted); text-align: center; }
 @media (max-width: 900px) { .network-tools-grid { grid-template-columns: 1fr; } }
+@media (max-width: 620px) { .tool-form--inline { flex-direction: column; align-items: stretch; } .tool-form--inline .field { flex: 1 1 auto; } .trace-map__canvas { aspect-ratio: 4 / 3; } }
 
 /* ── Website monitors ──────────────────────────────────────── */
 .monitor-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }

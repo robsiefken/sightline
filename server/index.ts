@@ -79,7 +79,7 @@ import { resolveTargets } from './collectors/network';
 import { runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime } from './scanner';
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
-import { lookupTool, checkPortTool, pingTool, tracerouteTool } from './network-tools';
+import { lookupTool, checkPortTool, pingTool, tracerouteTool, urlStatusTool, whoisTool } from './network-tools';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { normalizeMemoryModules } from './collectors/wmi';
 
@@ -911,6 +911,26 @@ app.post('/api/tools/traceroute', requirePermission('inventory.view'), asyncRout
     res.json(await tracerouteTool(host));
   } catch (err) {
     throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid host name or IP address.');
+  }
+}));
+
+app.post('/api/tools/url', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const url = str(req.body?.url, 2048);
+  if (!url) throw new HttpError(400, 'Enter a website URL.');
+  try {
+    res.json(await urlStatusTool(url));
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid website URL.');
+  }
+}));
+
+app.post('/api/tools/whois', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const query = str(req.body?.query, 253);
+  if (!query) throw new HttpError(400, 'Enter a domain name or IP address.');
+  try {
+    res.json(await whoisTool(query));
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Enter a valid domain name or IP address.');
   }
 }));
 

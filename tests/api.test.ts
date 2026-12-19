@@ -22,7 +22,7 @@ import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collect
 import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
-import { parsePingOutput, parseTracerouteOutput } from '../server/network-tools';
+import { parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -3125,6 +3125,124 @@ test('network tools resolve hosts and check TCP ports', async () => {
   }
 });
 
+test('network tools parse WHOIS records and hop location replies', () => {
+  const domain = parseRdapRecord({
+    objectClassName: 'domain',
+    ldhName: 'EXAMPLE.COM',
+    status: ['client delete prohibited', 'client transfer prohibited'],
+    nameservers: [{ ldhName: 'A.IANA-SERVERS.NET' }, { ldhName: 'B.IANA-SERVERS.NET' }],
+    events: [
+      { eventAction: 'registration', eventDate: '1995-08-14T04:00:00Z' },
+      { eventAction: 'expiration', eventDate: '2027-08-13T04:00:00Z' },
+      { eventAction: 'last changed', eventDate: '2026-08-14T07:01:34Z' },
+    ],
+    entities: [
+      {
+        roles: ['registrar'],
+        vcardArray: ['vcard', [['version', {}, 'text', '4.0'], ['fn', {}, 'text', 'RESERVED-Internet Assigned Numbers Authority']]],
+      },
+    ],
+  }, 'domain');
+  assert.ok(domain);
+  assert.equal(domain.name, 'EXAMPLE.COM');
+  assert.equal(domain.registrar, 'RESERVED-Internet Assigned Numbers Authority');
+  assert.equal(domain.createdAt, '1995-08-14T04:00:00Z');
+  assert.equal(domain.expiresAt, '2027-08-13T04:00:00Z');
+  assert.equal(domain.updatedAt, '2026-08-14T07:01:34Z');
+  assert.deepEqual(domain.statuses, ['client delete prohibited', 'client transfer prohibited']);
+  assert.deepEqual(domain.nameservers, ['a.iana-servers.net', 'b.iana-servers.net']);
+
+  const ip = parseRdapRecord({
+    handle: 'NET-8-8-8-0-1',
+    name: 'LVL3',
+    startAddress: '8.8.8.0',
+    endAddress: '8.8.8.255',
+    country: 'US',
+    status: ['active'],
+    events: [{ eventAction: 'last changed', eventDate: '2023-12-28T00:00:00Z' }],
+    entities: [],
+  }, 'ip');
+  assert.ok(ip);
+  assert.equal(ip.name, 'LVL3');
+  assert.equal(ip.network, '8.8.8.0 – 8.8.8.255');
+  assert.equal(ip.country, 'US');
+  assert.equal(ip.registrar, null);
+  assert.deepEqual(ip.statuses, ['active']);
+  assert.equal(parseRdapRecord(null, 'domain'), null);
+  assert.equal(parseRdapRecord({}, 'domain'), null);
+
+  const geo = parseGeoResponse({
+    success: true,
+    ip: '8.8.8.8',
+    country: 'United States',
+    country_code: 'US',
+    region: 'Iowa',
+    city: 'Kane',
+    latitude: 41.2615195,
+    longitude: -95.8304271,
+    connection: { isp: 'Google LLC', org: 'Google Public DNS' },
+  });
+  assert.deepEqual(geo, {
+    latitude: 41.2615195,
+    longitude: -95.8304271,
+    city: 'Kane',
+    region: 'Iowa',
+    country: 'United States',
+    countryCode: 'US',
+    isp: 'Google LLC',
+    org: 'Google Public DNS',
+  });
+  assert.equal(parseGeoResponse({ success: false, message: 'reserved range' }), null);
+  assert.equal(parseGeoResponse({ success: true, latitude: 200, longitude: 0 }), null);
+});
+
+test('network tools URL status checker reports status, redirect and errors', async () => {
+  const target = http.createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: '/ok' });
+      res.end();
+      return;
+    }
+    if (req.url === '/missing') {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('missing');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+  });
+  await new Promise<void>((resolve) => { target.listen(0, '127.0.0.1', () => resolve()); });
+  const address = target.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  try {
+    const ok = await api('POST', '/api/tools/url', { url: `http://127.0.0.1:${port}/ok` });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.ok, true);
+    assert.equal(ok.json.status, 200);
+    assert.equal(ok.json.up, true);
+    assert.equal(ok.json.finalUrl, `http://127.0.0.1:${port}/ok`);
+    assert.ok(ok.json.responseMs >= 0);
+
+    const redirect = await api('POST', '/api/tools/url', { url: `http://127.0.0.1:${port}/redirect` });
+    assert.equal(redirect.status, 200);
+    assert.equal(redirect.json.status, 200);
+    assert.equal(redirect.json.up, true);
+    assert.equal(redirect.json.finalUrl, `http://127.0.0.1:${port}/ok`);
+
+    const missing = await api('POST', '/api/tools/url', { url: `http://127.0.0.1:${port}/missing` });
+    assert.equal(missing.status, 200);
+    assert.equal(missing.json.ok, true);
+    assert.equal(missing.json.status, 404);
+    assert.equal(missing.json.up, false);
+    assert.match(missing.json.error, /HTTP 404/);
+
+    assert.equal((await api('POST', '/api/tools/url', { url: 'ftp://example.com' })).status, 400);
+    assert.equal((await api('POST', '/api/tools/url', { url: '' })).status, 400);
+  } finally {
+    await new Promise<void>((resolve) => { target.close(() => resolve()); });
+  }
+});
+
 test('network tools parse ping and traceroute output and validate hosts', async () => {
   const winPing = [
     'Pinging 10.0.0.5 with 32 bytes of data:',
@@ -3184,6 +3302,9 @@ test('network tools parse ping and traceroute output and validate hosts', async 
   assert.equal((await api('POST', '/api/tools/ping', { host: '' })).status, 400);
   assert.equal((await api('POST', '/api/tools/traceroute', { host: 'bad;host' })).status, 400);
   assert.equal((await api('POST', '/api/tools/traceroute', { host: '' })).status, 400);
+  assert.equal((await api('POST', '/api/tools/whois', { query: 'bad host!' })).status, 400);
+  assert.equal((await api('POST', '/api/tools/whois', { query: '' })).status, 400);
+  assert.equal((await api('POST', '/api/tools/whois', { query: 'http://example.com' })).status, 400);
 
   const ping = await api('POST', '/api/tools/ping', { host: 'localhost' });
   assert.equal(ping.status, 200);
@@ -3199,6 +3320,7 @@ test('network tools parse ping and traceroute output and validate hosts', async 
   assert.equal(trace.json.host, 'localhost');
   assert.equal(typeof trace.json.ok, 'boolean');
   assert.ok(Array.isArray(trace.json.hops));
+  assert.equal(trace.json.hops.every((hop: any) => 'geo' in hop), true);
   assert.ok(trace.json.durationMs >= 0);
   if (!trace.json.ok) assert.ok(typeof trace.json.error === 'string' && trace.json.error.length > 0);
 });

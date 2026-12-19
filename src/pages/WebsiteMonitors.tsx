@@ -120,7 +120,10 @@ export function WebsiteMonitors() {
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<WebsiteMonitor | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WebsiteMonitor | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const deleting = !!deleteTarget && busy === `delete:${deleteTarget.id}`;
 
   const load = useCallback(async (quiet = false) => {
     try {
@@ -188,16 +191,19 @@ export function WebsiteMonitors() {
   }
 
   async function deleteMonitor(monitor: WebsiteMonitor) {
-    if (!window.confirm(`Delete the monitor for ${monitor.url}? Its check history will be removed.`)) return;
     const key = `delete:${monitor.id}`;
     setBusy(key);
+    setDeleteError(null);
     try {
       await apiDelete(`/api/monitors/${monitor.id}`);
       setMonitors((prev) => prev.filter((item) => item.id !== monitor.id));
+      setDeleteTarget(null);
       toast(`${monitor.name} monitor deleted.`, 'success');
       bumpRefresh();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not delete this website monitor.', 'error');
+      const message = err instanceof Error ? err.message : 'Could not delete this website monitor.';
+      setDeleteError(message);
+      toast(message, 'error');
     } finally {
       setBusy(null);
     }
@@ -354,7 +360,7 @@ export function WebsiteMonitors() {
                       <button type="button" className="icon-btn icon-btn--sm" onClick={() => { setEditing(monitor); setModalOpen(true); }} aria-label={`Edit ${monitor.name}`} title="Edit monitor">
                         <Pencil size={14} />
                       </button>
-                      <button type="button" className="icon-btn icon-btn--sm" onClick={() => { void deleteMonitor(monitor); }} disabled={busy === `delete:${monitor.id}`} aria-label={`Delete ${monitor.name}`} title="Delete monitor">
+                      <button type="button" className="icon-btn icon-btn--sm" onClick={() => { setDeleteError(null); setDeleteTarget(monitor); }} disabled={busy === `delete:${monitor.id}`} aria-label={`Delete ${monitor.name}`} title="Delete monitor">
                         {busy === `delete:${monitor.id}` ? <Spinner size={14} /> : <Trash2 size={14} />}
                       </button>
                     </div>
@@ -372,6 +378,30 @@ export function WebsiteMonitors() {
           onClose={() => { setModalOpen(false); setEditing(null); }}
           onSaved={() => { setModalOpen(false); setEditing(null); void load(true); bumpRefresh(); }}
         />
+      )}
+
+      {deleteTarget && (
+        <Modal
+          open
+          onClose={() => { if (!deleting) setDeleteTarget(null); }}
+          title="Delete website monitor"
+          subtitle={deleteTarget.name}
+          icon={<Trash2 size={20} />}
+          size="sm"
+          footer={
+            <>
+              <button type="button" className="btn btn--ghost" onClick={() => setDeleteTarget(null)} disabled={deleting}>Cancel</button>
+              <button type="button" className="btn btn--ghost btn--danger-text" onClick={() => { void deleteMonitor(deleteTarget); }} disabled={deleting}>
+                {deleting ? <Spinner size={14} /> : <Trash2 size={14} />} {deleting ? 'Deleting…' : 'Delete monitor'}
+              </button>
+            </>
+          }
+        >
+          {deleteError && <InlineNotice tone="error">{deleteError}</InlineNotice>}
+          <InlineNotice tone="warn">
+            Sightline will stop checking <strong>{deleteTarget.url}</strong>. Its check history and alerts will be removed. This cannot be undone.
+          </InlineNotice>
+        </Modal>
       )}
     </div>
   );

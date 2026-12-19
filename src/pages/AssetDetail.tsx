@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
+  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, Pencil, Plus, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
 import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray } from '../../shared/types';
 import {
-  ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
+  ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, assetWebUrl, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
@@ -317,6 +317,7 @@ export function AssetDetail() {
 
   const { asset, findings, activity, lastScan, pendingChanges } = data;
   const iconColor = TYPE_COLORS[asset.type];
+  const webUrl = assetWebUrl(asset);
   const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
   const installedApps = asset.installedApps ?? [];
   const shares = asset.shares ?? [];
@@ -442,6 +443,11 @@ export function AssetDetail() {
           </div>
         </div>
         <div className="asset-hero__actions">
+          {webUrl && (
+            <a className="btn btn--lime" href={webUrl} target="_blank" rel="noopener noreferrer" title={`Open ${webUrl}`}>
+              <ExternalLink size={15} /> Open web page
+            </a>
+          )}
           {can('discovery.run') && !asset.cloudProvider && asset.ip && (
             <button type="button" className="btn btn--lime" onClick={() => openScan({ target: asset.ip ?? undefined, profile: 'deep', mode: 'live', name: `${asset.hostname} — targeted scan` })}>
               <Radar size={16} /> Scan this asset

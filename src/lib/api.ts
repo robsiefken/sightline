@@ -1,6 +1,6 @@
 import { isPrivateIp, isValidHostname } from '../../shared/network';
 import type {
-  Activity, Asset, AssetManualState, AssetStatus, AssetType, CloudAccount, Credential, Finding, OverviewData, Scan, Schedule, Severity, WmiRuntime,
+  Activity, Asset, AssetManualState, AssetStatus, AssetType, CloudAccount, Credential, Finding, OverviewData, PortInfo, Scan, Schedule, Severity, WmiRuntime,
 } from '../../shared/types';
 
 export type HealthData = {
@@ -248,6 +248,32 @@ export function hostCountHint(target: string): { count: number; hostname?: boole
   }
   if (!validIp(t)) return { count: 0, error: 'Invalid IPv4 address. Example: 192.168.10.25.' };
   return { count: 1 };
+}
+
+const WEB_HTTPS_PORTS = new Set([443, 8006, 8443]);
+const WEB_HTTP_PORTS = new Set([80, 3000, 5000, 8000, 8001, 8080, 9090]);
+
+function webSchemeForPort(port: PortInfo): 'http' | 'https' | null {
+  if (port.protocol !== 'tcp') return null;
+  const service = (port.service ?? '').trim().toLowerCase();
+  if (WEB_HTTPS_PORTS.has(port.port) || /https|ssl|tls/.test(service)) return 'https';
+  if (WEB_HTTP_PORTS.has(port.port) || /http/.test(service)) return 'http';
+  return null;
+}
+
+/** Build the web UI link for an asset with an open HTTP or HTTPS port. Prefer HTTPS. */
+export function assetWebUrl(asset: Pick<Asset, 'ip' | 'hostname' | 'openPorts'>): string | null {
+  const target = (asset.ip ?? asset.hostname ?? '').trim();
+  if (!target || /[\s/\\?#]/.test(target)) return null;
+  const candidates = (asset.openPorts ?? [])
+    .map((port) => ({ scheme: webSchemeForPort(port), port: port.port }))
+    .filter((item): item is { scheme: 'http' | 'https'; port: number } => item.scheme !== null)
+    .sort((a, b) => (a.scheme === b.scheme ? a.port - b.port : a.scheme === 'https' ? -1 : 1));
+  const picked = candidates[0];
+  if (!picked) return null;
+  const defaultPort = (picked.scheme === 'https' && picked.port === 443) || (picked.scheme === 'http' && picked.port === 80);
+  const host = target.includes(':') && !target.startsWith('[') ? `[${target}]` : target;
+  return `${picked.scheme}://${host}${defaultPort ? '' : `:${picked.port}`}/`;
 }
 
 export function scanTargetHint(target: string): string | undefined {

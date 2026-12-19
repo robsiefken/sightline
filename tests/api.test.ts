@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import snmp from 'net-snmp';
-import { certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
+import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification } from '../src/lib/website-alert-notifications';
 import { isPrivateIp, isValidHostname } from '../shared/network';
@@ -776,6 +776,21 @@ test('hostname validation, DNS lookup and private address edges are handled', as
   assert.equal(scheduleTargetHint('bad host!'), undefined);
   assert.equal(scanTargetHint('8.8.8.8'), '1 address will be probed · TCP sweep covers 29 common service ports.');
   assert.equal(scheduleTargetHint('10.0.0.0/24'), '254 addresses per run');
+});
+
+test('asset web links prefer HTTPS and use the detected web port', () => {
+  const asset = (ip: string | null, hostname: string, openPorts: { port: number; protocol: 'tcp' | 'udp'; service: string }[]) => ({ ip, hostname, openPorts });
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [
+    { port: 80, protocol: 'tcp', service: 'http' }, { port: 443, protocol: 'tcp', service: 'https' },
+  ])), 'https://10.0.0.5/');
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [{ port: 80, protocol: 'tcp', service: 'http' }])), 'http://10.0.0.5/');
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [{ port: 8080, protocol: 'tcp', service: 'http-alt' }])), 'http://10.0.0.5:8080/');
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [{ port: 8443, protocol: 'tcp', service: 'https-alt' }])), 'https://10.0.0.5:8443/');
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [{ port: 9443, protocol: 'tcp', service: 'https' }])), 'https://10.0.0.5:9443/');
+  assert.equal(assetWebUrl(asset(null, 'printer.local', [{ port: 80, protocol: 'tcp', service: 'http' }])), 'http://printer.local/');
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [{ port: 80, protocol: 'udp', service: 'http' }])), null);
+  assert.equal(assetWebUrl(asset('10.0.0.5', 'printer', [{ port: 22, protocol: 'tcp', service: 'ssh' }])), null);
+  assert.equal(assetWebUrl(asset('bad host', 'printer', [{ port: 80, protocol: 'tcp', service: 'http' }])), null);
 });
 
 test('scan endpoint rejects unsafe or invalid requests and completes a demo scan', async () => {

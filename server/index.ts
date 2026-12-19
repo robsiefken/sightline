@@ -1119,7 +1119,7 @@ if (fs.existsSync(distDir)) {
     maxAge: '1h',
     setHeaders: (res, filePath) => {
       // The embedded contacts app is small and changes with Sightline updates. Do not cache it for an hour.
-      if (filePath.includes(`${path.sep}shared-contacts${path.sep}`)) res.setHeader('Cache-Control', 'no-cache');
+      if (filePath.includes(`${path.sep}shared-contacts${path.sep}`)) res.setHeader('Cache-Control', 'no-store');
     },
   }));
   app.get('*', (req, res, next) => {

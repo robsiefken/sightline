@@ -4390,6 +4390,8 @@ test('shared contacts manager uses the Sightline session and stores contacts in 
   assert.match(html, /\/shared-contacts\/app\.js/);
   assert.match(html, /\/shared-contacts\/styles\.css/);
   assert.doesNotMatch(html, /local-login-form|change-password-dialog|id="logout-btn"|id="auth-view"/);
+  const css = fs.readFileSync(path.join(ROOT, 'public/shared-contacts/styles.css'), 'utf8');
+  assert.doesNotMatch(css, /\.auth-shell|\.local-login-form|\.art-card/);
 
   const sharedDb = new DatabaseSync(path.join(dataDir, 'shared-contacts.sqlite'));
   try {

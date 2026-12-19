@@ -4022,6 +4022,71 @@ test('IP location lookups cache ipwho.is results for the cache time', async () =
   }
 });
 
+test('IP location lookups cache failed ipwho.is replies for a short time', async () => {
+  const originalFetch = globalThis.fetch;
+  const previousSuccessTtl = process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS;
+  const previousFailureTtl = process.env.SIGHTLINE_IPWHO_FAILURE_CACHE_TTL_MS;
+  const calls: Record<string, number> = {};
+  const expected = {
+    latitude: 37.3393939,
+    longitude: -121.8949553,
+    city: 'San Jose',
+    region: 'California',
+    country: 'United States',
+    countryCode: 'US',
+    isp: 'Google LLC',
+    org: 'Google LLC',
+  };
+  const scenarios: Record<string, () => Promise<Response>> = {
+    '1.1.1.1': async () => { throw new Error('network down'); },
+    '4.4.4.4': async () => new Response('Too Many Requests', { status: 429 }),
+    '8.8.4.4': async () => new Response('not json', { status: 200 }),
+    '9.9.9.9': async () => new Response(JSON.stringify({ success: false, message: 'reserved range' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  };
+  clearGeoCache();
+  process.env.SIGHTLINE_IPWHO_FAILURE_CACHE_TTL_MS = '150';
+  globalThis.fetch = (async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith('https://ipwho.is/')) {
+      const ip = new URL(url).pathname.slice(1);
+      calls[ip] = (calls[ip] ?? 0) + 1;
+      return scenarios[ip]();
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  try {
+    for (const ip of Object.keys(scenarios)) {
+      assert.equal(await lookupIpGeo(ip), null, ip);
+      assert.equal(await lookupIpGeo(ip), null, ip);
+      assert.equal(calls[ip], 1, `failed lookup was not cached for ${ip}`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    scenarios['4.4.4.4'] = async () => new Response(JSON.stringify({
+      success: true,
+      ip: '4.4.4.4',
+      country: 'United States',
+      country_code: 'US',
+      region: 'California',
+      city: 'San Jose',
+      latitude: 37.3393939,
+      longitude: -121.8949553,
+      connection: { isp: 'Google LLC', org: 'Google LLC' },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    assert.deepEqual(await lookupIpGeo('4.4.4.4'), expected);
+    assert.equal(calls['4.4.4.4'], 2);
+    assert.equal(await lookupIpGeo('1.1.1.1'), null);
+    assert.equal(calls['1.1.1.1'], 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousSuccessTtl === undefined) delete process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS;
+    else process.env.SIGHTLINE_IPWHO_CACHE_TTL_MS = previousSuccessTtl;
+    if (previousFailureTtl === undefined) delete process.env.SIGHTLINE_IPWHO_FAILURE_CACHE_TTL_MS;
+    else process.env.SIGHTLINE_IPWHO_FAILURE_CACHE_TTL_MS = previousFailureTtl;
+    clearGeoCache();
+  }
+});
+
 test('network tools URL status checker reports status, redirect and errors', async () => {
   const target = http.createServer((req, res) => {
     if (req.url === '/redirect') {

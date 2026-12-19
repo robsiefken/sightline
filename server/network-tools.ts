@@ -273,10 +273,11 @@ export function parseGeoResponse(data: unknown): HopGeo | null {
 }
 
 const DEFAULT_GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_GEO_FAILURE_CACHE_TTL_MS = 60 * 1000;
 const GEO_CACHE_MAX_ENTRIES = 2000;
 
 interface GeoCacheEntry {
-  geo: HopGeo;
+  geo: HopGeo | null;
   expiresAt: number;
 }
 
@@ -293,11 +294,23 @@ function geoCacheTtlMs(): number {
   return Number.isFinite(value) && value >= 0 ? value : DEFAULT_GEO_CACHE_TTL_MS;
 }
 
+function geoFailureCacheTtlMs(): number {
+  const value = Number(process.env.SIGHTLINE_IPWHO_FAILURE_CACHE_TTL_MS);
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_GEO_FAILURE_CACHE_TTL_MS;
+}
+
 function trimGeoCache(now: number): void {
   if (geoCache.size < GEO_CACHE_MAX_ENTRIES) return;
   for (const [key, entry] of geoCache) {
     if (entry.expiresAt <= now || geoCache.size >= GEO_CACHE_MAX_ENTRIES) geoCache.delete(key);
   }
+}
+
+function storeGeoCache(key: string, geo: HopGeo | null, ttlMs: number): void {
+  if (ttlMs <= 0) return;
+  const now = Date.now();
+  trimGeoCache(now);
+  geoCache.set(key, { geo, expiresAt: now + ttlMs });
 }
 
 export async function lookupIpGeo(ip: string, timeoutMs = 4000): Promise<HopGeo | null> {
@@ -313,6 +326,7 @@ export async function lookupIpGeo(ip: string, timeoutMs = 4000): Promise<HopGeo 
   const task = (async (): Promise<HopGeo | null> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let failed = true;
     try {
       const response = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,ip,country,country_code,region,city,latitude,longitude,connection`, {
         headers: { Accept: 'application/json', 'User-Agent': 'Sightline-NetworkTools/1.0' },
@@ -321,17 +335,14 @@ export async function lookupIpGeo(ip: string, timeoutMs = 4000): Promise<HopGeo 
       if (!response.ok) return null;
       const geo = parseGeoResponse(await response.json());
       if (!geo) return null;
-      const ttl = geoCacheTtlMs();
-      if (ttl > 0) {
-        const now = Date.now();
-        trimGeoCache(now);
-        geoCache.set(key, { geo, expiresAt: now + ttl });
-      }
+      storeGeoCache(key, geo, geoCacheTtlMs());
+      failed = false;
       return geo;
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
+      if (failed) storeGeoCache(key, null, geoFailureCacheTtlMs());
     }
   })().finally(() => { geoPending.delete(key); });
   geoPending.set(key, task);

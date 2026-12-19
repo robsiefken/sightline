@@ -457,7 +457,8 @@ export async function whoisTool(queryInput: string): Promise<WhoisToolResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    const response = await fetch(`https://rdap.org/${type}/${encodeURIComponent(query)}`, {
+    const baseUrl = (process.env.SIGHTLINE_RDAP_BASE_URL || 'https://rdap.org').replace(/\/+$/, '');
+    const response = await fetch(`${baseUrl}/${type}/${encodeURIComponent(query)}`, {
       headers: { Accept: 'application/rdap+json', 'User-Agent': 'Sightline-NetworkTools/1.0' },
       redirect: 'follow',
       signal: controller.signal,

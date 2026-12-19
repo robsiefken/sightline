@@ -32,6 +32,13 @@ let serverLog = '';
 let dataDir = '';
 let baseUrl = '';
 let sessionCookie = '';
+let rdapMockServer: http.Server | null = null;
+const rdapMockRequests: { method: string; url: string; accept: string }[] = [];
+
+function sendRdapJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/rdap+json', Connection: 'close' });
+  res.end(JSON.stringify(body));
+}
 
 type ApiResponse = {
   status: number;
@@ -380,6 +387,57 @@ function parseCsv(input: string): string[][] {
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-api-test-'));
+  rdapMockServer = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    rdapMockRequests.push({ method: req.method ?? '', url, accept: String(req.headers.accept ?? '') });
+    if (url === '/domain/example.test') {
+      sendRdapJson(res, 200, {
+        objectClassName: 'domain',
+        ldhName: 'EXAMPLE.TEST',
+        status: ['client transfer prohibited', 'active'],
+        events: [
+          { eventAction: 'registration', eventDate: '2020-01-02T00:00:00Z' },
+          { eventAction: 'last changed', eventDate: '2024-02-03T04:05:06Z' },
+          { eventAction: 'expiration', eventDate: '2027-01-02T00:00:00Z' },
+        ],
+        nameservers: [{ ldhName: 'NS1.EXAMPLE.TEST' }, { ldhName: 'ns2.example.test' }],
+        entities: [
+          {
+            roles: ['registrar'],
+            vcardArray: ['vcard', [['version', {}, 'text', '4.0'], ['fn', {}, 'text', 'Mock Registrar, Inc.']]],
+          },
+        ],
+      });
+      return;
+    }
+    if (url === '/ip/203.0.113.10') {
+      sendRdapJson(res, 200, {
+        objectClassName: 'ip network',
+        handle: 'NET-203-0-113-0-24',
+        startAddress: '203.0.113.0',
+        endAddress: '203.0.113.255',
+        country: 'NL',
+        status: ['active'],
+        events: [
+          { eventAction: 'registration', eventDate: '2010-07-01T00:00:00Z' },
+          { eventAction: 'last changed', eventDate: '2025-01-02T03:04:05Z' },
+        ],
+      });
+      return;
+    }
+    if (url === '/domain/missing.test') {
+      sendRdapJson(res, 404, { errorCode: 404, title: 'Not Found' });
+      return;
+    }
+    if (url === '/domain/busy.test') {
+      sendRdapJson(res, 429, { errorCode: 429, title: 'Too Many Requests' });
+      return;
+    }
+    sendRdapJson(res, 404, { errorCode: 404, title: 'Not Found' });
+  });
+  await new Promise<void>((resolve) => { rdapMockServer!.listen(0, '127.0.0.1', () => resolve()); });
+  const rdapAddress = rdapMockServer.address();
+  const rdapPort = typeof rdapAddress === 'object' && rdapAddress ? rdapAddress.port : 0;
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, ['--import', 'tsx', '--import', './tests/dns-mock.mjs', 'server/index.ts'], {
@@ -389,6 +447,7 @@ before(async () => {
       PORT: String(port),
       SIGHTLINE_DATA_DIR: dataDir,
       SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
+      SIGHTLINE_RDAP_BASE_URL: `http://127.0.0.1:${rdapPort}`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -426,6 +485,11 @@ after(async () => {
         resolve();
       });
     });
+  }
+  if (rdapMockServer) {
+    const mock = rdapMockServer;
+    rdapMockServer = null;
+    await new Promise<void>((resolve) => { mock.close(() => resolve()); });
   }
   if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
 });
@@ -3766,6 +3830,51 @@ test('network tools parse ping and traceroute output and validate hosts', async 
   assert.equal(trace.json.hops.every((hop: any) => 'geo' in hop), true);
   assert.ok(trace.json.durationMs >= 0);
   if (!trace.json.ok) assert.ok(typeof trace.json.error === 'string' && trace.json.error.length > 0);
+});
+
+test('WHOIS endpoint uses a local RDAP service for domain and IP lookups', async () => {
+  rdapMockRequests.length = 0;
+
+  const domain = await api('POST', '/api/tools/whois', { query: 'Example.Test.' });
+  assert.equal(domain.status, 200);
+  assert.equal(domain.json.ok, true);
+  assert.equal(domain.json.type, 'domain');
+  assert.equal(domain.json.query, 'example.test');
+  assert.equal(domain.json.name, 'EXAMPLE.TEST');
+  assert.equal(domain.json.registrar, 'Mock Registrar, Inc.');
+  assert.equal(domain.json.createdAt, '2020-01-02T00:00:00Z');
+  assert.equal(domain.json.updatedAt, '2024-02-03T04:05:06Z');
+  assert.equal(domain.json.expiresAt, '2027-01-02T00:00:00Z');
+  assert.deepEqual(domain.json.statuses, ['client transfer prohibited', 'active']);
+  assert.deepEqual(domain.json.nameservers, ['ns1.example.test', 'ns2.example.test']);
+  assert.ok(domain.json.durationMs >= 0);
+
+  const ip = await api('POST', '/api/tools/whois', { query: '203.0.113.10' });
+  assert.equal(ip.status, 200);
+  assert.equal(ip.json.ok, true);
+  assert.equal(ip.json.type, 'ip');
+  assert.equal(ip.json.query, '203.0.113.10');
+  assert.equal(ip.json.name, 'NET-203-0-113-0-24');
+  assert.equal(ip.json.network, '203.0.113.0 – 203.0.113.255');
+  assert.equal(ip.json.country, 'NL');
+  assert.deepEqual(ip.json.statuses, ['active']);
+  assert.equal(ip.json.registrar, null);
+
+  const missing = await api('POST', '/api/tools/whois', { query: 'missing.test' });
+  assert.equal(missing.status, 200);
+  assert.equal(missing.json.ok, false);
+  assert.match(missing.json.error, /No WHOIS record/);
+
+  const busy = await api('POST', '/api/tools/whois', { query: 'busy.test' });
+  assert.equal(busy.status, 200);
+  assert.equal(busy.json.ok, false);
+  assert.match(busy.json.error, /busy/);
+
+  assert.deepEqual(
+    rdapMockRequests.map((item) => item.url),
+    ['/domain/example.test', '/ip/203.0.113.10', '/domain/missing.test', '/domain/busy.test'],
+  );
+  assert.equal(rdapMockRequests.every((item) => item.method === 'GET' && item.accept === 'application/rdap+json'), true);
 });
 
 // This test runs last because it disables the first administrator.

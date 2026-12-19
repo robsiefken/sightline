@@ -61,7 +61,9 @@ import {
   listCredentials,
   listFindings,
   listScans,
+  listDownWebsiteMonitors,
   listSchedules,
+  listWebsiteAlerts,
   listWebsiteMonitors,
   normalizeOpenPorts,
   resolveAssetPendingChange,
@@ -811,6 +813,10 @@ function parseMonitorFrequency(value: unknown): number {
 
 app.get('/api/monitors', requirePermission('inventory.view'), (_req, res) => {
   res.json({ items: listWebsiteMonitors() });
+});
+
+app.get('/api/monitors/alerts', requirePermission('inventory.view'), (_req, res) => {
+  res.json({ alerts: listWebsiteAlerts(30), down: listDownWebsiteMonitors() });
 });
 
 app.post('/api/monitors', requirePermission('inventory.manage'), (req, res) => {

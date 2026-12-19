@@ -80,7 +80,7 @@ The **Network Tools** page has four read-only checks that run from the Sightline
 
 ### Website monitors
 
-The **Website monitors** page lets users add website URLs and check uptime, HTTP status and response time. Each URL has its own check frequency from every minute to every day. Sightline sends one read-only GET request per check and marks a website up when it returns HTTP 200 to 399. The page shows the last status, the 24-hour uptime percent and recent check results. Users with inventory edit permission can add, edit, pause, run a check now or delete a monitor.
+The **Website monitors** page lets users add website URLs and check uptime, HTTP status and response time. Each URL has its own check frequency from every minute to every day. Sightline sends one read-only GET request per check and marks a website up when it returns HTTP 200 to 399. The page shows the last status, the 24-hour uptime percent and recent check results. Users with inventory edit permission can add, edit, pause, run a check now or delete a monitor. When a monitor goes down or recovers, Sightline records a website alert and an activity entry. The top bar has a **Website alerts** button with a count of unseen notices and active failures. A notice bar shows active website failures on every page while they last. New down and recovery alerts also show a toast notice.
 
 ### Temporary Windows scanner service
 

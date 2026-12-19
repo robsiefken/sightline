@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, Boxes, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X,
+  Bell, BellRing, Boxes, CheckCircle2, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X, XCircle,
   type LucideIcon,
 } from 'lucide-react';
 import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
-import { apiGet, apiPatch, type HealthData } from '../lib/api';
+import type { WebsiteAlertState } from '../../shared/types';
+import { apiGet, apiPatch, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { Field, Kbd, Modal, Spinner, cx } from './ui';
 
@@ -55,14 +56,21 @@ function Brand({ compact = false }: { compact?: boolean }) {
 export function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { openScan, refreshTick, user, can, logout, toast } = useAppActions();
+  const { openScan, refreshTick, bumpRefresh, user, can, logout, toast } = useAppActions();
   const [health, setHealth] = useState<HealthData | null>(null);
+  const [alertState, setAlertState] = useState<WebsiteAlertState | null>(null);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [seenAlertsAt, setSeenAlertsAt] = useState(() => {
+    try { return window.localStorage.getItem(`sightline:website-alerts-seen:${user.id}`) ?? ''; } catch { return ''; }
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
+  const alertsRef = useRef<HTMLDivElement>(null);
+  const knownAlertIdsRef = useRef<Set<string> | null>(null);
 
   const section = location.pathname.split('/')[1] ?? '';
   const pageName = section === 'assets' && location.pathname.split('/')[2] ? 'Asset details' : PAGE_NAMES[section] ?? 'Overview';
@@ -73,7 +81,50 @@ export function Layout() {
     return () => { active = false; };
   }, [location.pathname, refreshTick]);
 
-  useEffect(() => { setMobileOpen(false); setAccountOpen(false); }, [location.pathname, location.search]);
+  const canViewMonitors = can('inventory.view');
+
+  useEffect(() => {
+    if (!canViewMonitors) {
+      setAlertState(null);
+      return;
+    }
+    let active = true;
+    const loadAlerts = async () => {
+      try {
+        const data = await apiGet<WebsiteAlertState>('/api/monitors/alerts');
+        if (!active) return;
+        setAlertState(data);
+        const known = knownAlertIdsRef.current;
+        if (known === null) {
+          knownAlertIdsRef.current = new Set(data.alerts.map((alert) => alert.id));
+          return;
+        }
+        const fresh = data.alerts
+          .filter((alert) => !known.has(alert.id))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        for (const alert of fresh) {
+          known.add(alert.id);
+          if (alert.kind === 'down') toast(`Website down: ${alert.name} · ${alert.detail}`, 'error');
+          else toast(`Website recovered: ${alert.name} · ${alert.detail}`, 'success');
+        }
+        if (fresh.length > 0) bumpRefresh();
+      } catch {
+        // Alert polling is optional and must not block the app.
+      }
+    };
+    void loadAlerts();
+    const timer = window.setInterval(() => { void loadAlerts(); }, 10000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [canViewMonitors, toast, bumpRefresh]);
+
+  const newestAlertAt = alertState?.alerts[0]?.createdAt ?? '';
+  useEffect(() => {
+    if (!alertsOpen || !newestAlertAt || newestAlertAt <= seenAlertsAt) return;
+    setSeenAlertsAt(newestAlertAt);
+    try { window.localStorage.setItem(`sightline:website-alerts-seen:${user.id}`, newestAlertAt); } catch { /* storage is optional */ }
+  }, [alertsOpen, newestAlertAt, seenAlertsAt, user.id]);
+
+  useEffect(() => { setMobileOpen(false); setAccountOpen(false); setAlertsOpen(false); }, [location.pathname, location.search]);
 
   useEffect(() => {
     if (!accountOpen) return;
@@ -88,6 +139,20 @@ export function Layout() {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [accountOpen]);
+
+  useEffect(() => {
+    if (!alertsOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (alertsRef.current && !alertsRef.current.contains(e.target as Node)) setAlertsOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setAlertsOpen(false); };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [alertsOpen]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -121,6 +186,14 @@ export function Layout() {
   const canRunScan = can('discovery.run');
   const canIntegrations = can('integrations.view') || can('integrations.manage');
   const initials = (user.displayName.trim().charAt(0) || user.username.charAt(0) || 'U').toUpperCase();
+  const monitorAlerts = alertState?.alerts ?? [];
+  const downMonitors = alertState?.down ?? [];
+  const unseenAlertCount = alertsOpen ? 0 : monitorAlerts.filter((alert) => alert.createdAt > seenAlertsAt).length;
+  const alertBadgeCount = downMonitors.length > 0 ? downMonitors.length : unseenAlertCount;
+  const downTitle = downMonitors.length === 1 ? `${downMonitors[0].name} is down` : `${downMonitors.length} websites are down`;
+  const downSummary = downMonitors.length === 1
+    ? (downMonitors[0].error ? `${downMonitors[0].error} · ${downMonitors[0].url}` : downMonitors[0].url)
+    : `${downMonitors.slice(0, 3).map((monitor) => monitor.name).join(', ')}${downMonitors.length > 3 ? ` and ${downMonitors.length - 3} more` : ''}`;
 
   return (
     <div className="app-shell">
@@ -237,6 +310,70 @@ export function Layout() {
           )}
 
           <div className="topbar__actions">
+            {canViewMonitors && (
+              <div className="alerts-wrap" ref={alertsRef}>
+                <button
+                  type="button"
+                  className={cx('icon-btn topbar__alerts', alertsOpen && 'topbar__alerts--open')}
+                  onClick={() => setAlertsOpen((open) => !open)}
+                  aria-haspopup="menu"
+                  aria-expanded={alertsOpen}
+                  aria-label="Website alerts"
+                  title="Website alerts"
+                >
+                  <BellRing size={18} />
+                  {alertBadgeCount > 0 && (
+                    <span className={cx('topbar__alert-dot', downMonitors.length > 0 && 'topbar__alert-dot--down')}>{alertBadgeCount}</span>
+                  )}
+                </button>
+                {alertsOpen && (
+                  <div className="alerts-menu" role="menu" aria-label="Website alerts">
+                    <div className="alerts-menu__head">
+                      <div>
+                        <strong>Website alerts</strong>
+                        <small>{downMonitors.length > 0 ? `${downMonitors.length} ${downMonitors.length === 1 ? 'website is' : 'websites are'} down` : 'Down and recovery notices'}</small>
+                      </div>
+                      <button type="button" className="btn btn--ghost btn--xs" onClick={() => { setAlertsOpen(false); navigate('/monitors'); }}>Open monitors</button>
+                    </div>
+                    {downMonitors.length > 0 && (
+                      <div className="alerts-menu__down">
+                        {downMonitors.map((monitor) => (
+                          <div className="alerts-menu__down-row" key={monitor.id}>
+                            <XCircle size={14} />
+                            <div>
+                              <strong>{monitor.name} is down</strong>
+                              <span>{monitor.error ? `${monitor.error} · ${monitor.url}` : monitor.url}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="alerts-menu__list">
+                      {monitorAlerts.length === 0 ? (
+                        <p className="alerts-menu__empty">No website alerts yet. Sightline posts a notice here when a monitor goes down or recovers.</p>
+                      ) : monitorAlerts.slice(0, 12).map((alert) => (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="alerts-menu__item"
+                          key={alert.id}
+                          onClick={() => { setAlertsOpen(false); navigate('/monitors'); }}
+                        >
+                          <span className={cx('alerts-menu__icon', alert.kind === 'down' && 'alerts-menu__icon--down')}>
+                            {alert.kind === 'down' ? <XCircle size={14} /> : <CheckCircle2 size={14} />}
+                          </span>
+                          <span className="alerts-menu__main">
+                            <strong>{alert.kind === 'down' ? `Down: ${alert.name}` : `Recovered: ${alert.name}`}</strong>
+                            <span>{alert.url} · {alert.detail}</span>
+                          </span>
+                          <time title={formatDateTime(alert.createdAt)}>{timeAgo(alert.createdAt)}</time>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {canViewFindings && (
               <button type="button" className="icon-btn topbar__bell" onClick={() => navigate('/findings')} aria-label={`Open findings (${openFindings} open)`}>
                 <Bell size={18} />
@@ -252,6 +389,16 @@ export function Layout() {
         </header>
 
         <main className="page">
+          {canViewMonitors && downMonitors.length > 0 && (
+            <div className="site-alert-bar" role="alert">
+              <span className="site-alert-bar__icon"><XCircle size={16} /></span>
+              <div className="site-alert-bar__text">
+                <strong>{downTitle}</strong>
+                <span>{downSummary}</span>
+              </div>
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => navigate('/monitors')}>View monitors</button>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

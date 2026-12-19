@@ -27,6 +27,7 @@ import type {
   ScanMode,
   Schedule,
   Severity,
+  WebsiteAlert,
   WebsiteCheck,
   WebsiteMonitor,
 } from '../shared/types';
@@ -251,6 +252,18 @@ export function initSchema(): void {
       FOREIGN KEY(monitor_id) REFERENCES website_monitors(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_website_checks_monitor ON website_checks(monitor_id, checked_at);
+
+    CREATE TABLE IF NOT EXISTS website_alerts (
+      id TEXT PRIMARY KEY,
+      monitor_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(monitor_id) REFERENCES website_monitors(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_website_alerts_created ON website_alerts(created_at);
 
     CREATE TABLE IF NOT EXISTS activity (
       id TEXT PRIMARY KEY,
@@ -1518,6 +1531,51 @@ export function recordWebsiteCheck(
     )
   `).run(monitorId, monitorId);
   return getWebsiteMonitor(monitorId);
+}
+
+export function addWebsiteAlert(
+  monitorId: string,
+  kind: WebsiteAlert['kind'],
+  name: string,
+  url: string,
+  detail: string,
+  createdAt?: string,
+): WebsiteAlert {
+  const id = newId('wal');
+  const when = createdAt ?? nowIso();
+  db.prepare(`
+    INSERT INTO website_alerts (id, monitor_id, kind, name, url, detail, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(id, monitorId, kind, name, url, detail, when);
+  return { id, monitorId, kind, name, url, detail, createdAt: when };
+}
+
+export function listWebsiteAlerts(limit = 30): WebsiteAlert[] {
+  const rows = db.prepare('SELECT * FROM website_alerts ORDER BY created_at DESC, id DESC LIMIT ?').all(limit) as Row[];
+  return rows.map((row) => ({
+    id: row.id,
+    monitorId: row.monitor_id,
+    kind: row.kind === 'recovered' ? 'recovered' : 'down',
+    name: row.name,
+    url: row.url,
+    detail: row.detail ?? '',
+    createdAt: row.created_at,
+  }));
+}
+
+export function listDownWebsiteMonitors(): { id: string; name: string; url: string; error: string | null; lastCheckedAt: string | null }[] {
+  const rows = db.prepare(`
+    SELECT id, name, url, last_error, last_checked_at FROM website_monitors
+    WHERE enabled = 1 AND last_up = 0
+    ORDER BY name COLLATE NOCASE ASC
+  `).all() as Row[];
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    error: row.last_error ?? null,
+    lastCheckedAt: row.last_checked_at ?? null,
+  }));
 }
 
 // ───────────────────────────── Overview & reports ─────────────────────────────

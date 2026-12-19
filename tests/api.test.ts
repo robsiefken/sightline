@@ -2665,6 +2665,11 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
     assert.ok(up.json.monitor.lastResponseMs >= 0);
 
     statusCode = 503;
+    const firstAlerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(firstAlerts.status, 200);
+    assert.equal(firstAlerts.json.alerts.some((alert: any) => alert.monitorId === monitor.id), false);
+    assert.equal(firstAlerts.json.down.some((item: any) => item.id === monitor.id), false);
+
     const down = await api('POST', `/api/monitors/${monitor.id}/check`, {});
     assert.equal(down.status, 200);
     assert.equal(down.json.monitor.status, 'down');
@@ -2674,11 +2679,44 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
     assert.equal(down.json.monitor.uptime24h, 50);
     assert.equal(down.json.monitor.recentChecks.length, 2);
 
+    const downAlerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(downAlerts.status, 200);
+    const downAlert = downAlerts.json.alerts.find((alert: any) => alert.monitorId === monitor.id);
+    assert.equal(downAlert.kind, 'down');
+    assert.equal(downAlert.name, 'Local test site');
+    assert.match(downAlert.detail, /HTTP 503/);
+    // A paused monitor still records alerts, but it is not an active failure.
+    assert.equal(downAlerts.json.down.some((item: any) => item.id === monitor.id), false);
+
+    statusCode = 200;
+    const recovered = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.json.monitor.status, 'up');
+    const recoveredAlerts = await api('GET', '/api/monitors/alerts');
+    const recoveryAlert = recoveredAlerts.json.alerts.find((alert: any) => alert.monitorId === monitor.id && alert.kind === 'recovered');
+    assert.ok(recoveryAlert);
+    assert.match(recoveryAlert.detail, /HTTP 200/);
+    assert.equal(recoveredAlerts.json.down.some((item: any) => item.id === monitor.id), false);
+
     const updated = await api('PATCH', `/api/monitors/${monitor.id}`, { name: 'Paused local site', frequencyMinutes: 15, enabled: true });
     assert.equal(updated.status, 200);
     assert.equal(updated.json.monitor.name, 'Paused local site');
     assert.equal(updated.json.monitor.frequencyMinutes, 15);
     assert.equal(updated.json.monitor.enabled, true);
+
+    statusCode = 503;
+    const downEnabled = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+    assert.equal(downEnabled.status, 200);
+    assert.equal(downEnabled.json.monitor.status, 'down');
+    const enabledAlerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(enabledAlerts.json.down.some((item: any) => item.id === monitor.id && /HTTP 503/.test(item.error ?? '')), true);
+
+    statusCode = 200;
+    const recoveredAgain = await api('POST', `/api/monitors/${monitor.id}/check`, {});
+    assert.equal(recoveredAgain.status, 200);
+    assert.equal(recoveredAgain.json.monitor.status, 'up');
+    const clearedAlerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(clearedAlerts.json.down.some((item: any) => item.id === monitor.id), false);
 
     const list = await api('GET', '/api/monitors');
     assert.equal(list.status, 200);
@@ -2688,6 +2726,9 @@ test('website monitors validate URLs, record HTTP status and keep per-URL freque
     assert.equal(removed.status, 200);
     const missingCheck = await api('POST', `/api/monitors/${monitor.id}/check`, {});
     assert.equal(missingCheck.status, 404);
+    const afterDeleteAlerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(afterDeleteAlerts.status, 200);
+    assert.equal(afterDeleteAlerts.json.alerts.some((alert: any) => alert.monitorId === monitor.id), false);
   } finally {
     await new Promise<void>((resolve) => { target.close(() => resolve()); });
   }

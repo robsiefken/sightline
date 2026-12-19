@@ -2,6 +2,7 @@ import type { WebsiteMonitor } from '../shared/types';
 import { checkWebsiteUrl } from './collectors/uptime';
 import {
   addActivity,
+  addWebsiteAlert,
   getWebsiteMonitor,
   listDueWebsiteMonitorIds,
   recordWebsiteCheck,
@@ -22,9 +23,13 @@ export function runWebsiteCheck(monitorId: string): Promise<WebsiteMonitor | nul
     const updated = recordWebsiteCheck(monitorId, result);
     if (updated && previousStatus !== 'pending' && previousStatus !== updated.status) {
       if (updated.status === 'down') {
-        addActivity('system', `Website down: ${updated.name}`, `${updated.url} · ${result.error ?? (result.httpStatus ? `HTTP ${result.httpStatus}` : 'No response')}`);
+        const reason = result.error ?? (result.httpStatus ? `HTTP ${result.httpStatus}` : 'No response');
+        addActivity('system', `Website down: ${updated.name}`, `${updated.url} · ${reason}`);
+        addWebsiteAlert(updated.id, 'down', updated.name, updated.url, reason);
       } else {
-        addActivity('system', `Website up: ${updated.name}`, `${updated.url} · HTTP ${result.httpStatus ?? 'OK'} · ${result.responseMs ?? 0} ms`);
+        const detail = `HTTP ${result.httpStatus ?? 'OK'} · ${result.responseMs ?? 0} ms`;
+        addActivity('system', `Website up: ${updated.name}`, `${updated.url} · ${detail}`);
+        addWebsiteAlert(updated.id, 'recovered', updated.name, updated.url, detail);
       }
     }
     return updated;

@@ -270,6 +270,21 @@ export interface WebsiteMonitor {
   updatedAt: string;
 }
 
+export interface WebsiteAlert {
+  id: string;
+  monitorId: string;
+  name: string;
+  url: string;
+  kind: 'down' | 'recovered';
+  detail: string;
+  createdAt: string;
+}
+
+export interface WebsiteAlertState {
+  alerts: WebsiteAlert[];
+  down: { id: string; name: string; url: string; error: string | null; lastCheckedAt: string | null }[];
+}
+
 export interface Activity {
   id: string;
   type: 'discovery' | 'scan' | 'cloud' | 'finding' | 'system' | 'asset';

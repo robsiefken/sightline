@@ -10,13 +10,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import snmp from 'net-snmp';
 import { certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
-import { classifySnmp, formatSnmpMibLog } from '../server/collectors/snmp';
+import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
 import { parsePingOutput, parseTracerouteOutput } from '../server/network-tools';
@@ -1780,6 +1781,107 @@ test('SNMP vendor MIBs select Cisco, HP, Sophos, Linksys, TP-Link, Ricoh and Xer
   assert.equal(tplinkFact.type, 'switch');
   assert.equal(tplinkFact.manufacturer, 'TP-Link');
   assert.equal(tplinkFact.model, 'TP-Link TL-SG3428');
+});
+
+interface MockSnmpScalar {
+  oid: string;
+  value: string | number;
+  type?: 'string' | 'oid' | 'integer';
+  hang?: boolean;
+}
+
+async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[]): Promise<{ close: () => Promise<void> }> {
+  const agent = snmp.createAgent(
+    { port, address: '127.0.0.1', transport: 'udp4', disableAuthorization: true },
+    () => undefined,
+  );
+  const mib = agent.getMib();
+  scalars.forEach((scalar, index) => {
+    const baseOid = scalar.oid.endsWith('.0') ? scalar.oid.slice(0, -2) : scalar.oid;
+    const name = `mock_${index}`;
+    const scalarType = scalar.type === 'oid'
+      ? snmp.ObjectType.OID
+      : scalar.type === 'integer'
+        ? snmp.ObjectType.Integer
+        : snmp.ObjectType.OctetString;
+    mib.registerProvider({
+      name,
+      type: snmp.MibProviderType.Scalar,
+      oid: baseOid,
+      scalarType,
+      maxAccess: snmp.MaxAccess['read-only'],
+      ...(scalar.hang ? { handler: () => { /* Never call done(): the vendor MIB GET must time out. */ } } : {}),
+    });
+    mib.setScalarValue(name, scalar.value);
+  });
+  const socket = Object.values(agent.listener.sockets)[0];
+  await new Promise<void>((resolve, reject) => {
+    let bound = false;
+    try { bound = Boolean(socket.address()); } catch { bound = false; }
+    if (bound) { resolve(); return; }
+    socket.once('listening', () => resolve());
+    socket.once('error', (err: unknown) => reject(err));
+  });
+  return {
+    close: () => new Promise<void>((resolve) => {
+      agent.close(() => resolve());
+    }),
+  };
+}
+
+test('SNMP MIB fields line reports READ, MISSING, fallback and timeout from mock agents', async () => {
+  const readPort = await freePort();
+  const readAgent = await startMockSnmpAgent(readPort, [
+    { oid: '1.3.6.1.2.1.1.1.0', type: 'string', value: 'Sophos XGS 4300 (SFOS 22.0.0)' },
+    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2604.5' },
+    { oid: '1.3.6.1.2.1.1.5.0', type: 'string', value: 'mock-sophos' },
+    { oid: '1.3.6.1.4.1.2604.5.1.1.2.0', type: 'string', value: 'XG 330' },
+  ]);
+  const timeoutPort = await freePort();
+  const timeoutAgent = await startMockSnmpAgent(timeoutPort, [
+    { oid: '1.3.6.1.2.1.1.1.0', type: 'string', value: 'Sophos XGS 4300 (SFOS 22.0.0)' },
+    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2604.5' },
+    { oid: '1.3.6.1.2.1.1.5.0', type: 'string', value: 'mock-sophos-timeout' },
+    { oid: '1.3.6.1.4.1.2604.5.1.1.2.0', type: 'string', value: 'XG 330', hang: true },
+  ]);
+  try {
+    const readResult = await snmpCollect('127.0.0.1', {
+      version: 'v2c', community: 'public', port: readPort, timeoutMs: 500, retries: 0,
+    });
+    assert.ok(readResult);
+    assert.equal(readResult.fact.manufacturer, 'Sophos');
+    assert.equal(readResult.fact.model, 'XG 330');
+    assert.equal(readResult.fact.serial, null);
+    assert.equal(readResult.fact.firmware, '22.0.0');
+    assert.match(readResult.mibLog, /^SNMP MIB fields for 127\.0\.0\.1 · Sophos vendor MIB · sysObjectID 1\.3\.6\.1\.4\.1\.2604\.5/);
+    assert.match(readResult.mibLog, /model READ "XG 330" via 1\.3\.6\.1\.4\.1\.2604\.5\.1\.1\.2\.0/);
+    assert.match(readResult.mibLog, /serial MISSING \(no usable value from 2 OIDs; final value is empty\)/);
+    assert.match(readResult.mibLog, /firmware MISSING \(no usable value from 2 OIDs; using fallback "22\.0\.0"\)/);
+    assert.doesNotMatch(readResult.mibLog, /query failed or timed out/);
+
+    const testLine = await snmpTest('127.0.0.1', {
+      version: 'v2c', community: 'public', port: readPort, timeoutMs: 500, retries: 0,
+    });
+    assert.match(testLine, /^SNMP agent "mock-sophos" replied · Sophos XGS 4300 \(SFOS 22\.0\.0\) · SNMP MIB fields for 127\.0\.0\.1 · Sophos vendor MIB/);
+    assert.match(testLine, /model READ "XG 330" via 1\.3\.6\.1\.4\.1\.2604\.5\.1\.1\.2\.0/);
+    assert.match(testLine, /firmware MISSING \(no usable value from 2 OIDs; using fallback "22\.0\.0"\)/);
+
+    const timeoutResult = await snmpCollect('127.0.0.1', {
+      version: 'v2c', community: 'public', port: timeoutPort, timeoutMs: 300, retries: 0,
+    });
+    assert.ok(timeoutResult);
+    assert.equal(timeoutResult.fact.manufacturer, 'Sophos');
+    assert.equal(timeoutResult.fact.model, 'XGS 4300');
+    assert.equal(timeoutResult.fact.serial, null);
+    assert.equal(timeoutResult.fact.firmware, '22.0.0');
+    assert.match(timeoutResult.mibLog, /^SNMP MIB fields for 127\.0\.0\.1 · Sophos vendor MIB · sysObjectID 1\.3\.6\.1\.4\.1\.2604\.5/);
+    assert.match(timeoutResult.mibLog, /model MISSING \(vendor MIB query failed or timed out; using fallback "XGS 4300"\)/);
+    assert.match(timeoutResult.mibLog, /serial MISSING \(vendor MIB query failed or timed out; final value is empty\)/);
+    assert.match(timeoutResult.mibLog, /firmware MISSING \(vendor MIB query failed or timed out; using fallback "22\.0\.0"\)/);
+  } finally {
+    await readAgent.close();
+    await timeoutAgent.close();
+  }
 });
 
 test('Windows scanner deployment handles callbacks, cleans up on failure and falls back to direct WMI', async () => {

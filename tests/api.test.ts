@@ -981,6 +981,78 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.ok(hostFinished.logs.some((entry: any) => JSON.stringify(entry).includes('resolved to 127.0.0.1')));
 });
 
+test('later scans resolve open printer health findings when the condition clears', async () => {
+  const printers = await api('GET', '/api/assets?type=printer&search=prn-hq-lab&pageSize=50');
+  assert.equal(printers.status, 200);
+  const printer = printers.json.items.find((item: any) => item.printerHealth?.state === 'error');
+  assert.ok(printer);
+  const originalHealth = printer.printerHealth;
+  const originalOpen = await api('GET', `/api/findings?status=open&assetId=${printer.id}`);
+  assert.equal(originalOpen.status, 200);
+  const originalTitles = originalOpen.json.items
+    .filter((finding: any) => finding.category === 'Printer health')
+    .map((finding: any) => finding.title);
+  assert.ok(originalTitles.length > 0);
+
+  async function runPrinterDemoScan(name: string) {
+    const created = await api('POST', '/api/scans', {
+      name, target: printer.ip, mode: 'demo', profile: 'quick', protocols: ['snmp'],
+    });
+    assert.equal(created.status, 201);
+    let finished = created.json.scan;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const polled = await api('GET', `/api/scans/${created.json.scan.id}`);
+      assert.equal(polled.status, 200);
+      finished = polled.json;
+      if (finished.status === 'completed' || finished.status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal(finished.status, 'completed');
+  }
+
+  const healthyHealth = {
+    state: 'ready', deviceStatus: 'Idle', pageCount: originalHealth.pageCount ?? 48213,
+    supplies: [], alerts: [], trays: [], errorStates: [], panelMessage: ['Ready'], collectedAt: new Date().toISOString(),
+  };
+  const healthyDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    healthyDb.prepare('UPDATE assets SET printer_health = ? WHERE id = ?').run(JSON.stringify(healthyHealth), printer.id);
+  } finally {
+    healthyDb.close();
+  }
+
+  await runPrinterDemoScan('API test healthy printer rescan');
+  const healthyDetail = await api('GET', `/api/assets/${printer.id}`);
+  assert.equal(healthyDetail.status, 200);
+  assert.equal(healthyDetail.json.asset.printerHealth.state, 'ready');
+  assert.equal(healthyDetail.json.findings.filter((finding: any) => finding.category === 'Printer health' && finding.status === 'open').length, 0);
+  const resolvedAfterFix = healthyDetail.json.findings.filter((finding: any) => finding.category === 'Printer health' && finding.status === 'resolved');
+  for (const title of originalTitles) {
+    assert.ok(resolvedAfterFix.some((finding: any) => finding.title === title && finding.resolvedAt), `finding was not resolved: ${title}`);
+  }
+  assert.ok(healthyDetail.json.activity.some((activity: any) => activity.type === 'finding' && activity.title === `Resolved: ${originalTitles[0]}`));
+  const openAfterFix = await api('GET', `/api/findings?status=open&category=Printer%20health&assetId=${printer.id}`);
+  assert.equal(openAfterFix.status, 200);
+  assert.equal(openAfterFix.json.items.length, 0);
+  const overviewAfterFix = await api('GET', '/api/overview');
+  assert.equal(overviewAfterFix.status, 200);
+  assert.equal(overviewAfterFix.json.printerHealthFindings.some((finding: any) => finding.assetId === printer.id), false);
+
+  // Restore the original health data and scan again so later tests keep the demo findings.
+  const restoreDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    restoreDb.prepare('UPDATE assets SET printer_health = ? WHERE id = ?').run(JSON.stringify(originalHealth), printer.id);
+  } finally {
+    restoreDb.close();
+  }
+  await runPrinterDemoScan('API test printer health restore scan');
+  const restoredOpen = await api('GET', `/api/findings?status=open&category=Printer%20health&assetId=${printer.id}`);
+  assert.equal(restoredOpen.status, 200);
+  for (const title of originalTitles) {
+    assert.ok(restoredOpen.json.items.some((finding: any) => finding.title === title), `finding did not reopen: ${title}`);
+  }
+});
+
 test('hostname targets resolve safely in live scans and schedules', async () => {
   const scanBody = (target: string) => ({
     name: `API test hostname scan ${target}`, target, mode: 'live', profile: 'quick', protocols: ['snmp'],

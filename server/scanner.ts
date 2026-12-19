@@ -12,10 +12,12 @@ import {
   getCredentialSecret,
   getScan,
   listCredentials,
+  listFindings,
   listSchedules,
   markMissingCloudAssetOffline,
   nowIso,
   refreshCloudAssetCount,
+  setFindingStatus,
   touchCredential,
   updateCloudAccount,
   updateCredentialTest,
@@ -140,10 +142,20 @@ function ensureOpenFinding(assetId: string, input: { title: string; description:
 
 function ensurePrinterHealthFindings(asset: Asset): string[] {
   const created: string[] = [];
-  for (const finding of buildPrinterFindings(asset.hostname, asset.printerHealth)) {
+  const current = buildPrinterFindings(asset.hostname, asset.printerHealth);
+  const currentTitles = new Set(current.map((finding) => finding.title));
+  for (const finding of current) {
     if (ensureOpenFinding(asset.id, finding)) {
       created.push(finding.title);
       addActivity('finding', `${finding.title} on ${asset.hostname}`, finding.description.slice(0, 180), asset.id);
+    }
+  }
+  // Only close findings when this scan returned fresh printer health data.
+  if (asset.printerHealth) {
+    for (const finding of listFindings({ assetId: asset.id, category: 'Printer health', status: 'open' })) {
+      if (currentTitles.has(finding.title)) continue;
+      setFindingStatus(finding.id, 'resolved');
+      addActivity('finding', `Resolved: ${finding.title}`, `${asset.hostname} · condition cleared on rescan`, asset.id);
     }
   }
   return created;

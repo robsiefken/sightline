@@ -1,5 +1,4 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
 import {
   Activity, CheckCircle2, Clock, FileText, Globe, Link, MapPin, Network, RotateCcw, Route, Search, Server, Users, XCircle, ZoomIn, ZoomOut,
 } from 'lucide-react';
@@ -94,6 +93,18 @@ interface WhoisResult {
   durationMs: number;
   error?: string;
 }
+
+type ToolId = 'dns' | 'url' | 'whois' | 'port' | 'ping' | 'traceroute' | 'contacts';
+
+const TOOLS: { id: ToolId; label: string; description: string; icon: typeof Search }[] = [
+  { id: 'dns', label: 'DNS lookup', description: 'Find IP addresses for a host name.', icon: Search },
+  { id: 'url', label: 'URL status', description: 'Check HTTP status and response time.', icon: Link },
+  { id: 'whois', label: 'WHOIS lookup', description: 'Look up domain registration or IP network details.', icon: FileText },
+  { id: 'port', label: 'TCP port check', description: 'Test if a TCP port accepts a connection.', icon: Server },
+  { id: 'ping', label: 'Ping test', description: 'Send ICMP echo requests and measure reply time.', icon: Activity },
+  { id: 'traceroute', label: 'Visual traceroute', description: 'Trace and map the network path to a host.', icon: Route },
+  { id: 'contacts', label: 'Shared Contacts', description: 'Open the Google Workspace Shared Contacts Manager.', icon: Users },
+];
 
 const MAP_WIDTH = 1000;
 const MAP_HEIGHT = 500;
@@ -256,6 +267,7 @@ function TracerouteMap({
 }
 
 export function NetworkTools() {
+  const [activeTool, setActiveTool] = useState<ToolId | null>(null);
   const [dnsHost, setDnsHost] = useState('');
   const [dnsBusy, setDnsBusy] = useState(false);
   const [dnsError, setDnsError] = useState<string | null>(null);
@@ -396,18 +408,34 @@ export function NetworkTools() {
           <h1>Network Tools</h1>
           <p className="page-sub">Run quick read-only checks on host names, URLs, domain records, TCP ports and network paths from the Sightline server.</p>
         </div>
-        <div className="page-head__actions">
-          <RouterLink to="/shared-contacts" className="btn btn--primary btn--sm">
-            <Users size={15} /> Shared Contacts
-          </RouterLink>
-        </div>
       </div>
 
       <InlineNotice tone="neutral" icon={<Network size={16} />}>
         These checks run from the Sightline server, not from your browser. They can reach only the hosts and ports that the Sightline server can reach. WHOIS and hop location lookups use public internet services.
       </InlineNotice>
 
+      <div className="tool-picker" role="group" aria-label="Network tools">
+        {TOOLS.map((tool) => {
+          const Icon = tool.icon;
+          const active = activeTool === tool.id;
+          return (
+            <button
+              key={tool.id}
+              type="button"
+              className={cx('tool-picker__btn', active && 'is-active')}
+              aria-pressed={active}
+              title={tool.description}
+              onClick={() => setActiveTool(tool.id)}
+            >
+              <span className="tool-picker__icon"><Icon size={16} /></span>
+              <span>{tool.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="network-tools-grid">
+        {activeTool === 'dns' && (
         <section className="card tool-card">
           <div className="card__head">
             <div>
@@ -473,7 +501,9 @@ export function NetworkTools() {
             )
           )}
         </section>
+        )}
 
+        {activeTool === 'url' && (
         <section className="card tool-card">
           <div className="card__head">
             <div>
@@ -537,7 +567,9 @@ export function NetworkTools() {
             </div>
           )}
         </section>
+        )}
 
+        {activeTool === 'whois' && (
         <section className="card tool-card">
           <div className="card__head">
             <div>
@@ -607,7 +639,9 @@ export function NetworkTools() {
             </div>
           )}
         </section>
+        )}
 
+        {activeTool === 'port' && (
         <section className="card tool-card">
           <div className="card__head">
             <div>
@@ -660,7 +694,9 @@ export function NetworkTools() {
             </div>
           )}
         </section>
+        )}
 
+        {activeTool === 'ping' && (
         <section className="card tool-card">
           <div className="card__head">
             <div>
@@ -714,7 +750,9 @@ export function NetworkTools() {
             </div>
           )}
         </section>
+        )}
 
+        {activeTool === 'traceroute' && (
         <section className="card tool-card tool-card--wide">
           <div className="card__head">
             <div>
@@ -793,6 +831,26 @@ export function NetworkTools() {
             </div>
           )}
         </section>
+        )}
+
+        {activeTool === 'contacts' && (
+          <section className="card tool-card tool-card--contacts">
+            <div className="card__head">
+              <div>
+                <h2 className="card__title">Google Workspace Shared Contacts Manager</h2>
+                <p className="card__sub">Read and manage your Google Workspace shared contacts inside Sightline.</p>
+              </div>
+              <span className="tool-card__icon"><Users size={18} /></span>
+            </div>
+            <div className="shared-contacts-page">
+              <iframe
+                className="shared-contacts-frame shared-contacts-frame--embedded"
+                src="/shared-contacts/index.html?v=3"
+                title="Google Workspace Shared Contacts Manager"
+              />
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

@@ -5,10 +5,11 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
-import type { WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
+import type { WebsiteAlert, WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
 import { apiGet, apiPatch, certificateStatus, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { shouldSuppressWebsiteAlertToast } from '../lib/website-alert-notices';
+import { shouldShowDesktopNotification, websiteAlertNotification } from '../lib/website-alert-notifications';
 import { Field, Kbd, Modal, Spinner, cx } from './ui';
 
 type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean; key: string; any: Permission[] };
@@ -69,6 +70,15 @@ export function Layout() {
   const [seenAlertsAt, setSeenAlertsAt] = useState(() => {
     try { return window.localStorage.getItem(`sightline:website-alerts-seen:${user.id}`) ?? ''; } catch { return ''; }
   });
+  const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+  const [desktopNotificationsEnabled, setDesktopNotificationsEnabled] = useState(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    if (Notification.permission !== 'granted') return false;
+    try { return window.localStorage.getItem(`sightline:desktop-notifications:${user.id}`) === 'on'; } catch { return false; }
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -89,6 +99,56 @@ export function Layout() {
   }, [location.pathname, refreshTick]);
 
   const canViewMonitors = can('inventory.view');
+
+  useEffect(() => {
+    if (desktopPermission === 'unsupported') return;
+    const refreshPermission = () => {
+      const permission = Notification.permission;
+      setDesktopPermission(permission);
+      if (permission !== 'granted') setDesktopNotificationsEnabled(false);
+    };
+    window.addEventListener('focus', refreshPermission);
+    return () => window.removeEventListener('focus', refreshPermission);
+  }, [desktopPermission]);
+
+  function showDesktopAlert(alert: WebsiteAlert): void {
+    const content = websiteAlertNotification(alert);
+    if (!content) return;
+    try {
+      const notification = new Notification(content.title, { body: content.body, tag: content.tag });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+        navigate('/monitors');
+      };
+    } catch {
+      // Desktop notifications are optional and must not block the app.
+    }
+  }
+
+  async function enableDesktopNotifications(): Promise<void> {
+    if (desktopPermission === 'unsupported') return;
+    let permission = Notification.permission;
+    if (permission === 'default') {
+      try { permission = await Notification.requestPermission(); } catch { permission = Notification.permission; }
+    }
+    setDesktopPermission(permission);
+    if (permission === 'granted') {
+      setDesktopNotificationsEnabled(true);
+      try { window.localStorage.setItem(`sightline:desktop-notifications:${user.id}`, 'on'); } catch { /* storage is optional */ }
+      toast('Desktop notifications are on for website down and recovery alerts.', 'success');
+    } else if (permission === 'denied') {
+      toast('Desktop notifications are blocked in your browser settings.', 'error');
+    } else {
+      toast('Desktop notifications were not allowed.', 'info');
+    }
+  }
+
+  function disableDesktopNotifications(): void {
+    setDesktopNotificationsEnabled(false);
+    try { window.localStorage.removeItem(`sightline:desktop-notifications:${user.id}`); } catch { /* storage is optional */ }
+    toast('Desktop notifications are off.', 'info');
+  }
 
   useEffect(() => {
     if (!canViewMonitors) {
@@ -115,6 +175,10 @@ export function Layout() {
         for (const alert of fresh) {
           known.add(alert.id);
           if (shouldSuppressWebsiteAlertToast(alert)) continue;
+          if (shouldShowDesktopNotification(desktopNotificationsEnabled, desktopPermission, document.visibilityState)) {
+            showDesktopAlert(alert);
+            continue;
+          }
           if (alert.kind === 'down') toast(`Website down: ${alert.name} · ${alert.detail}`, 'error');
           else toast(`Website recovered: ${alert.name} · ${alert.detail}`, 'success');
         }
@@ -138,7 +202,7 @@ export function Layout() {
     void loadAlerts();
     const timer = window.setInterval(() => { void loadAlerts(); }, 10000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [canViewMonitors, toast, bumpRefresh]);
+  }, [canViewMonitors, toast, bumpRefresh, desktopNotificationsEnabled, desktopPermission, navigate]);
 
   const newestAlertAt = alertState?.alerts[0]?.createdAt ?? '';
   useEffect(() => {
@@ -408,6 +472,23 @@ export function Layout() {
                         ))}
                       </div>
                     )}
+                    <div className="alerts-menu__notify">
+                      {desktopPermission === 'unsupported' ? (
+                        <span className="alerts-menu__notify-text">This browser does not support desktop notifications.</span>
+                      ) : desktopPermission === 'denied' ? (
+                        <span className="alerts-menu__notify-text">Desktop notifications are blocked in your browser settings.</span>
+                      ) : desktopNotificationsEnabled ? (
+                        <>
+                          <span className="alerts-menu__notify-text"><Bell size={13} /> Desktop notifications are on for down and recovery alerts.</span>
+                          <button type="button" className="btn btn--ghost btn--xs" onClick={disableDesktopNotifications}>Turn off</button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="alerts-menu__notify-text"><Bell size={13} /> Get desktop notices while the Sightline tab is in the background.</span>
+                          <button type="button" className="btn btn--primary btn--xs" onClick={() => { void enableDesktopNotifications(); }}>Turn on</button>
+                        </>
+                      )}
+                    </div>
                     <div className="alerts-menu__list">
                       {monitorAlerts.length === 0 ? (
                         <p className="alerts-menu__empty">

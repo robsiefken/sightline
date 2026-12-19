@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 import snmp from 'net-snmp';
 import { certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
+import { shouldShowDesktopNotification, websiteAlertNotification } from '../src/lib/website-alert-notifications';
 import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
@@ -2725,6 +2726,23 @@ console.log('BUILTIN_ROLE_EDIT_PERSISTED');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('browser notifications describe website down and recovery alerts for a background tab', () => {
+  const down = websiteAlertNotification({ id: 'wal_1', kind: 'down', name: 'Shop', url: 'https://shop.example/', detail: 'HTTP 503' });
+  assert.deepEqual(down, {
+    title: 'Website down: Shop',
+    body: 'https://shop.example/ · HTTP 503',
+    tag: 'sightline-website-wal_1',
+  });
+  const recovered = websiteAlertNotification({ id: 'wal_2', kind: 'recovered', name: 'Shop', url: 'https://shop.example/', detail: 'HTTP 200 · 42 ms' });
+  assert.equal(recovered?.title, 'Website recovered: Shop');
+  assert.equal(recovered?.body, 'https://shop.example/ · HTTP 200 · 42 ms');
+  assert.equal(shouldShowDesktopNotification(true, 'granted', 'hidden'), true);
+  assert.equal(shouldShowDesktopNotification(true, 'granted', 'visible'), false);
+  assert.equal(shouldShowDesktopNotification(false, 'granted', 'hidden'), false);
+  assert.equal(shouldShowDesktopNotification(true, 'default', 'hidden'), false);
+  assert.equal(shouldShowDesktopNotification(true, 'denied', 'hidden'), false);
 });
 
 test('manual website checks suppress only their own duplicate alert toast', () => {

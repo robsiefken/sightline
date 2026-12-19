@@ -1053,6 +1053,120 @@ test('later scans resolve open printer health findings when the condition clears
   }
 });
 
+test('paper jam, toner and replacement part findings resolve when each condition clears on a later scan', async () => {
+  const printers = await api('GET', '/api/assets?type=printer&search=prn-hq-lab&pageSize=50');
+  assert.equal(printers.status, 200);
+  const printer = printers.json.items.find((item: any) => item.printerHealth?.state === 'error');
+  assert.ok(printer);
+  const originalHealth = printer.printerHealth;
+  const baseline = await api('GET', `/api/findings?status=open&assetId=${printer.id}`);
+  assert.equal(baseline.status, 200);
+  const baselineTitles: string[] = baseline.json.items
+    .filter((finding: any) => finding.category === 'Printer health')
+    .map((finding: any) => finding.title);
+  for (const title of ['Printer paper jam', 'Printer toner low', 'Printer part needs replacement']) {
+    assert.ok(baselineTitles.includes(title), `missing baseline printer finding: ${title}`);
+  }
+
+  const cloneHealth = () => JSON.parse(JSON.stringify(originalHealth));
+  function setPrinterHealth(health: any): void {
+    const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      db.prepare('UPDATE assets SET printer_health = ? WHERE id = ?').run(JSON.stringify(health), printer.id);
+    } finally {
+      db.close();
+    }
+  }
+  async function runPrinterDemoScan(name: string): Promise<void> {
+    const created = await api('POST', '/api/scans', {
+      name, target: printer.ip, mode: 'demo', profile: 'quick', protocols: ['snmp'],
+    });
+    assert.equal(created.status, 201);
+    let finished = created.json.scan;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const polled = await api('GET', `/api/scans/${created.json.scan.id}`);
+      assert.equal(polled.status, 200);
+      finished = polled.json;
+      if (finished.status === 'completed' || finished.status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal(finished.status, 'completed');
+  }
+  async function openPrinterTitles(): Promise<string[]> {
+    const detail = await api('GET', `/api/assets/${printer.id}`);
+    assert.equal(detail.status, 200);
+    return detail.json.findings
+      .filter((finding: any) => finding.category === 'Printer health' && finding.status === 'open')
+      .map((finding: any) => finding.title);
+  }
+  async function assertFindingResolved(title: string): Promise<void> {
+    const detail = await api('GET', `/api/assets/${printer.id}`);
+    assert.equal(detail.status, 200);
+    const resolved = detail.json.findings.find((finding: any) =>
+      finding.category === 'Printer health' && finding.title === title && finding.status === 'resolved');
+    assert.ok(resolved?.resolvedAt, `finding was not resolved: ${title}`);
+    assert.equal((await openPrinterTitles()).includes(title), false, `resolved finding is still open: ${title}`);
+    assert.ok(detail.json.activity.some((activity: any) =>
+      activity.type === 'finding' && activity.title === `Resolved: ${title}` && String(activity.detail).includes('condition cleared on rescan')), `missing auto-resolve activity: ${title}`);
+  }
+
+  const withoutJam = cloneHealth();
+  withoutJam.alerts = withoutJam.alerts.filter((alert: any) => !/paper\s*jam/i.test(`${alert.label} ${alert.description ?? ''}`));
+  withoutJam.errorStates = withoutJam.errorStates.filter((state: string) => !/paper\s*jam/i.test(state));
+  withoutJam.panelMessage = withoutJam.panelMessage.filter((message: string) => !/jam/i.test(message));
+
+  const withoutToner = cloneHealth();
+  for (const supply of withoutToner.supplies) {
+    if (supply.status === 'low' && /toner|ink/i.test(`${supply.type ?? ''} ${supply.name}`)) {
+      supply.status = 'ok';
+      supply.level = 42;
+      supply.percent = 42;
+    }
+  }
+  withoutToner.alerts = withoutToner.alerts.filter((alert: any) => !/toner|ink/i.test(`${alert.label} ${alert.description ?? ''}`));
+  withoutToner.errorStates = withoutToner.errorStates.filter((state: string) => !/toner|ink/i.test(state));
+  withoutToner.panelMessage = withoutToner.panelMessage.filter((message: string) => !/toner|ink/i.test(message));
+
+  const withoutPart = cloneHealth();
+  withoutPart.alerts = withoutPart.alerts.filter((alert: any) => !/replace(?:ment)?\s+(?:part|parts)|part life|fuser|maintenance kit/i.test(`${alert.label} ${alert.description ?? ''}`));
+  withoutPart.errorStates = withoutPart.errorStates.filter((state: string) => !/replace(?:ment)?\s+(?:part|parts)|part life|fuser|maintenance kit/i.test(state));
+  withoutPart.panelMessage = withoutPart.panelMessage.filter((message: string) => !/replace(?:ment)?\s+(?:part|parts)|part life|fuser|maintenance kit/i.test(message));
+
+  const cases = [
+    { name: 'paper jam', title: 'Printer paper jam', health: withoutJam },
+    { name: 'low toner', title: 'Printer toner low', health: withoutToner },
+    { name: 'replacement part', title: 'Printer part needs replacement', health: withoutPart },
+  ];
+  for (const testCase of cases) {
+    setPrinterHealth(testCase.health);
+    await runPrinterDemoScan(`API test ${testCase.name} cleared on rescan`);
+    await assertFindingResolved(testCase.title);
+    const expectedOpen = baselineTitles.filter((title: string) => title !== testCase.title).sort();
+    assert.deepEqual((await openPrinterTitles()).sort(), expectedOpen, `open printer findings after clearing ${testCase.name}`);
+  }
+
+  // Restore the full health state so later tests still see the demo printer findings.
+  setPrinterHealth(originalHealth);
+  await runPrinterDemoScan('API test restore printer health after focused checks');
+  const restoredOpen = await api('GET', `/api/findings?status=open&category=Printer%20health&assetId=${printer.id}`);
+  assert.equal(restoredOpen.status, 200);
+  for (const title of baselineTitles) {
+    assert.ok(restoredOpen.json.items.some((finding: any) => finding.title === title), `finding did not reopen: ${title}`);
+  }
+
+  // Manual resolution still works on printer findings and can reopen a finding.
+  const manualFinding = restoredOpen.json.items.find((finding: any) => finding.title === 'Printer paper jam');
+  assert.ok(manualFinding);
+  const manuallyResolved = await api('PATCH', `/api/findings/${manualFinding.id}`, { status: 'resolved' });
+  assert.equal(manuallyResolved.status, 200);
+  assert.equal(manuallyResolved.json.finding.status, 'resolved');
+  assert.ok(manuallyResolved.json.finding.resolvedAt);
+  const manuallyReopened = await api('PATCH', `/api/findings/${manualFinding.id}`, { status: 'open' });
+  assert.equal(manuallyReopened.status, 200);
+  assert.equal(manuallyReopened.json.finding.status, 'open');
+  assert.equal(manuallyReopened.json.finding.resolvedAt, null);
+});
+
 test('hostname targets resolve safely in live scans and schedules', async () => {
   const scanBody = (target: string) => ({
     name: `API test hostname scan ${target}`, target, mode: 'live', profile: 'quick', protocols: ['snmp'],

@@ -21,7 +21,7 @@ import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScan
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
-import { buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog } from '../server/collectors/printer-info';
+import { buildPrinterFindings, buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog, normalizePrinterHealth } from '../server/collectors/printer-info';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
 import { clearGeoCache, lookupIpGeo, parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 
@@ -911,6 +911,24 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.equal(demoPrinter.printerHealth.trays.find((tray: any) => tray.name === 'Tray 2').status, 'empty');
   assert.deepEqual(demoPrinter.printerHealth.errorStates, ['Paper jam', 'Out of paper']);
 
+  const printerFindings = await api('GET', `/api/findings?status=open&assetId=${demoPrinter.id}`);
+  assert.equal(printerFindings.status, 200);
+  const printerFindingTitles = printerFindings.json.items.map((finding: any) => finding.title);
+  for (const title of ['Printer error', 'Printer paper jam', 'Printer out of paper', 'Printer toner low']) {
+    assert.ok(printerFindingTitles.includes(title), `missing printer finding: ${title}`);
+  }
+  assert.equal(printerFindingTitles.includes('Printer toner empty'), false);
+  assert.ok(printerFindings.json.items.every((finding: any) => finding.category === 'Printer health' && finding.assetId === demoPrinter.id && finding.assetHostname === demoPrinter.hostname));
+  const lowTonerFinding = printerFindings.json.items.find((finding: any) => finding.title === 'Printer toner low');
+  assert.match(lowTonerFinding.description, /Cyan Toner Cartridge \(7%\)/);
+  assert.equal(lowTonerFinding.severity, 'medium');
+  assert.ok(lowTonerFinding.remediation.length > 0);
+  const healthFindings = await api('GET', '/api/findings?status=open&category=Printer%20health');
+  assert.ok(healthFindings.json.categories.includes('Printer health'));
+  assert.ok(healthFindings.json.items.some((finding: any) => finding.assetId === demoPrinter.id));
+  const overviewWithPrinter = await api('GET', '/api/overview');
+  assert.ok(overviewWithPrinter.json.stats.openFindings >= printerFindings.json.items.length);
+
   const printerRescan = await api('POST', '/api/scans', {
     name: 'API test demo printer refresh', target: demoPrinter.ip, mode: 'demo', profile: 'quick', protocols: ['snmp'],
   });
@@ -927,6 +945,10 @@ test('scan endpoint rejects unsafe or invalid requests and completes a demo scan
   assert.equal(refreshedPrinter.status, 200);
   assert.equal(refreshedPrinter.json.asset.printerHealth.supplies.length, 5);
   assert.equal(refreshedPrinter.json.asset.printerHealth.alerts[0].label, 'Paper jam');
+  assert.ok(refreshedPrinter.json.findings.some((finding: any) => finding.title === 'Printer paper jam' && finding.status === 'open'));
+  assert.ok(refreshedPrinter.json.findings.some((finding: any) => finding.title === 'Printer out of paper' && finding.status === 'open'));
+  const findingsAfterRescan = await api('GET', `/api/findings?status=open&assetId=${demoPrinter.id}`);
+  assert.equal(findingsAfterRescan.json.items.length, printerFindings.json.items.length);
 
   // A live scan can target a hostname. The server resolves it to a private IPv4 address.
   const hostCreated = await api('POST', '/api/scans', {
@@ -2224,6 +2246,41 @@ test('SNMP printer health reads supplies, alerts, trays, error state and page co
     assert.deepEqual(decodeDetectedErrorState(Buffer.from([0x44, 0x04])), ['Out of paper', 'Paper jam', 'Input tray empty']);
     assert.equal(buildPrinterHealth({}), null);
     assert.equal(formatPrinterHealthLog('10.0.0.9', null), 'SNMP printer health for 10.0.0.9 · no Printer MIB or HOST-RESOURCES-MIB printer data returned');
+
+    const built = buildPrinterFindings('mock-printer', health);
+    const builtTitles = built.map((finding) => finding.title);
+    assert.ok(builtTitles.includes('Printer error'));
+    assert.ok(builtTitles.includes('Printer paper jam'));
+    assert.ok(builtTitles.includes('Printer out of paper'));
+    assert.ok(builtTitles.includes('Printer toner low'));
+    assert.equal(builtTitles.includes('Printer toner empty'), false, 'a full waste toner container must not count as empty toner');
+    const builtLow = built.find((finding) => finding.title === 'Printer toner low');
+    assert.ok(builtLow);
+    assert.match(builtLow.description, /Cyan Toner Cartridge \(7%\)/);
+    assert.equal(builtLow.category, 'Printer health');
+    assert.ok(built.every((finding) => finding.category === 'Printer health' && finding.remediation.length > 0));
+
+    const emptyToner = buildPrinterFindings('mock-printer', normalizePrinterHealth({
+      state: 'unknown',
+      supplies: [{ name: 'Black Toner Cartridge', type: 'Toner cartridge', supplyClass: 'consumed', percent: 0, status: 'empty' }],
+    }));
+    assert.deepEqual(emptyToner.map((finding) => finding.title), ['Printer toner empty']);
+    assert.equal(emptyToner[0].severity, 'high');
+    assert.match(emptyToner[0].description, /Black Toner Cartridge \(0%\)/);
+
+    const alertOnly = buildPrinterFindings('mock-printer', normalizePrinterHealth({
+      alerts: [{ severity: 'warning', code: 1101, label: 'Toner empty', description: 'Replace the black toner cartridge' }],
+      state: 'error',
+    }));
+    assert.ok(alertOnly.some((finding) => finding.title === 'Printer toner empty'));
+
+    const healthy = buildPrinterFindings('healthy-printer', normalizePrinterHealth({
+      state: 'ready',
+      supplies: [{ name: 'Black Toner Cartridge', type: 'Toner cartridge', supplyClass: 'consumed', percent: 80, status: 'ok' }],
+      trays: [{ name: 'Tray 1', percent: 80, status: 'ok', statusLabel: 'Ready' }],
+      panelMessage: ['Ready to print'],
+    }));
+    assert.deepEqual(healthy, []);
   } finally {
     await agent.close();
   }

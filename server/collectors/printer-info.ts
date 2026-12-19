@@ -8,7 +8,16 @@ import type {
   PrinterSupplyStatus,
   PrinterTray,
   PrinterTrayStatus,
+  Severity,
 } from '../../shared/types';
+
+export interface PrinterFindingInput {
+  title: string;
+  description: string;
+  severity: Severity;
+  category: string;
+  remediation: string;
+}
 
 export interface PrinterWalkVarbind {
   oid: string;
@@ -703,4 +712,158 @@ export function formatPrinterHealthLog(host: string, health: PrinterHealth | nul
   ];
   if (health.errorStates.length) parts.push(`conditions ${health.errorStates.join(', ')}`);
   return `SNMP printer health for ${host} · ${parts.join(' · ')}`;
+}
+
+const PRINTER_JAM_PATTERN = /paper\s*jam|jam(?:med)?\s*paper/i;
+const PRINTER_OUT_OF_PAPER_PATTERN = /out of paper|no paper|input tray empty|paper tray empty|tray .*\bempty\b|load paper|add paper/i;
+const PRINTER_TONER_PATTERN = /toner|ink/i;
+
+function uniquePrinterText(values: (string | null | undefined)[], limit = 6): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    const text = value?.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(text.slice(0, 200));
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+function formatPrinterAlertText(alert: PrinterAlert): string {
+  const label = alert.label.trim();
+  const description = alert.description?.trim() ?? '';
+  if (!description || description.toLowerCase() === label.toLowerCase()) return label;
+  const lowerLabel = label.toLowerCase();
+  const lowerDescription = description.toLowerCase();
+  if (lowerDescription.includes(lowerLabel)) return description;
+  if (lowerLabel.includes(lowerDescription)) return label;
+  return `${label} — ${description}`;
+}
+
+function printerSentence(values: string[]): string {
+  if (!values.length) return '';
+  return `${values.map((value) => value.replace(/[.!?]+$/, '')).join('. ')}.`;
+}
+
+function isTonerSupply(supply: PrinterSupply): boolean {
+  if (supply.supplyClass === 'receptacle') return false;
+  const label = `${supply.type ?? ''} ${supply.name}`;
+  if (/waste|drum|fuser|developer|photoconductor|cleaner|transfer/i.test(label)) return false;
+  return PRINTER_TONER_PATTERN.test(label) || supply.supplyClass === 'consumed';
+}
+
+function formatPrinterSupply(supply: PrinterSupply): string {
+  if (supply.percent !== null) return `${supply.name} (${supply.percent}%)`;
+  if (supply.level !== null) return `${supply.name} (level ${supply.level})`;
+  return supply.name;
+}
+
+function tonerTextLevel(text: string): 'empty' | 'low' | null {
+  const lower = text.toLowerCase();
+  if (!PRINTER_TONER_PATTERN.test(lower)) return null;
+  if (/(?:no toner|out of toner|toner empty|empty toner|toner cartridge missing|toner.*\bmissing\b|toner.*\bexhausted\b)/.test(lower)) return 'empty';
+  if (/(?:toner|ink).*\bempty\b/.test(lower) && !/almost\s+empty/.test(lower)) return 'empty';
+  if (/(?:toner|ink).*(?:\blow\b|almost\s+empty|replace soon|replace cartridge)/.test(lower)) return 'low';
+  return null;
+}
+
+/** Turn SNMP printer health conditions into stable, deduplicated finding definitions. */
+export function buildPrinterFindings(hostname: string, health: PrinterHealth | null | undefined): PrinterFindingInput[] {
+  if (!health) return [];
+  const name = hostname.trim() || 'This printer';
+  const alertTexts = health.alerts.map(formatPrinterAlertText);
+  const conditionTexts = uniquePrinterText([...alertTexts, ...health.errorStates], 20);
+  const panelTexts = uniquePrinterText(health.panelMessage, 10);
+  const findings: PrinterFindingInput[] = [];
+
+  const jamDetails = uniquePrinterText([
+    ...conditionTexts.filter((text) => PRINTER_JAM_PATTERN.test(text)),
+    ...panelTexts.filter((text) => PRINTER_JAM_PATTERN.test(text)),
+  ]);
+  const hasJam = jamDetails.length > 0;
+
+  const emptyTrays = uniquePrinterText(health.trays.filter((tray) => tray.status === 'empty').map((tray) => `${tray.name} is empty`), 6);
+  const outOfPaperDetails = uniquePrinterText([
+    ...emptyTrays,
+    ...conditionTexts.filter((text) => PRINTER_OUT_OF_PAPER_PATTERN.test(text) && !PRINTER_JAM_PATTERN.test(text)),
+    ...panelTexts.filter((text) => PRINTER_OUT_OF_PAPER_PATTERN.test(text) && !PRINTER_JAM_PATTERN.test(text)),
+  ]);
+  const hasOutOfPaper = outOfPaperDetails.length > 0;
+
+  const tonerSupplies = health.supplies.filter(isTonerSupply);
+  const lowTonerSupplies = tonerSupplies.filter((supply) => supply.status === 'low');
+  const emptyTonerSupplies = tonerSupplies.filter((supply) => supply.status === 'empty');
+  const tonerTexts = uniquePrinterText([...conditionTexts, ...panelTexts].filter((text) => PRINTER_TONER_PATTERN.test(text)), 12);
+  const lowTonerDetails = lowTonerSupplies.length
+    ? lowTonerSupplies.map(formatPrinterSupply)
+    : tonerTexts.filter((text) => tonerTextLevel(text) === 'low');
+  const emptyTonerDetails = emptyTonerSupplies.length
+    ? emptyTonerSupplies.map(formatPrinterSupply)
+    : tonerTexts.filter((text) => tonerTextLevel(text) === 'empty');
+  const hasLowToner = lowTonerDetails.length > 0;
+  const hasEmptyToner = emptyTonerDetails.length > 0;
+
+  const hasReportedError = health.state === 'error' || health.state === 'offline' || health.alerts.some((alert) => alert.severity === 'critical') || health.errorStates.length > 0;
+  const isCoveredCondition = (text: string): boolean => PRINTER_JAM_PATTERN.test(text) || PRINTER_OUT_OF_PAPER_PATTERN.test(text) || PRINTER_TONER_PATTERN.test(text);
+  const otherAlertDetails = uniquePrinterText(alertTexts.filter((text) => !isCoveredCondition(text)));
+  const otherStateDetails = uniquePrinterText(health.errorStates.filter((text) => !isCoveredCondition(text)));
+  const otherPanelDetails = hasReportedError
+    ? uniquePrinterText(panelTexts.filter((text) => !isCoveredCondition(text) && !/^(ready|sleep|idle|warming up|processing|online)\b/i.test(text)))
+    : [];
+  const errorDetails = uniquePrinterText([...otherAlertDetails, ...otherStateDetails, ...otherPanelDetails], 8);
+  const unexplainedError = (health.state === 'error' || health.state === 'offline') && !hasJam && !hasOutOfPaper && !hasLowToner && !hasEmptyToner;
+  const hasPrinterError = errorDetails.length > 0 || unexplainedError;
+
+  if (hasPrinterError) {
+    const severe = health.state === 'error' || health.state === 'offline' || health.alerts.some((alert) => alert.severity === 'critical');
+    const details = errorDetails.length ? errorDetails : [`Printer state is ${health.state}`];
+    findings.push({
+      title: 'Printer error',
+      description: `${name} reports a printer error. ${printerSentence(details)}`,
+      severity: severe ? 'high' : 'medium',
+      category: 'Printer health',
+      remediation: 'Check the printer panel message and error details. Clear the error or restart the printer, then run a new scan to confirm the printer is ready.',
+    });
+  }
+  if (hasJam) {
+    findings.push({
+      title: 'Printer paper jam',
+      description: `${name} reports a paper jam. ${printerSentence(jamDetails)}`,
+      severity: 'high',
+      category: 'Printer health',
+      remediation: 'Open the printer covers and remove the jammed paper from the tray and paper path. Run a new scan after the printer is ready.',
+    });
+  }
+  if (hasOutOfPaper) {
+    findings.push({
+      title: 'Printer out of paper',
+      description: `${name} is out of paper. ${printerSentence(outOfPaperDetails)}`,
+      severity: 'medium',
+      category: 'Printer health',
+      remediation: 'Load paper in the empty tray. Check the paper size and alignment, then run a new scan.',
+    });
+  }
+  if (hasEmptyToner) {
+    findings.push({
+      title: 'Printer toner empty',
+      description: `${name} has empty toner. ${printerSentence(emptyTonerDetails)}`,
+      severity: 'high',
+      category: 'Printer health',
+      remediation: 'Replace the empty toner cartridge. Run a new scan to confirm the printer is ready.',
+    });
+  }
+  if (hasLowToner) {
+    findings.push({
+      title: 'Printer toner low',
+      description: `${name} has low toner. ${printerSentence(lowTonerDetails)}`,
+      severity: 'medium',
+      category: 'Printer health',
+      remediation: 'Order or replace the low toner cartridge before it runs out.',
+    });
+  }
+  return findings;
 }

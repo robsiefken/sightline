@@ -23,6 +23,7 @@ import {
   updateSchedule,
   upsertDiscoveredAsset,
 } from './db';
+import { buildPrinterFindings } from './collectors/printer-info';
 import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud';
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpCollectResult, type SnmpConfig } from './collectors/snmp';
@@ -135,6 +136,17 @@ function ensureOpenFinding(assetId: string, input: { title: string; description:
   if (existing?.id) return false;
   createFinding({ id: '', assetId, ...input, status: 'open', detectedAt: nowIso() });
   return true;
+}
+
+function ensurePrinterHealthFindings(asset: Asset): string[] {
+  const created: string[] = [];
+  for (const finding of buildPrinterFindings(asset.hostname, asset.printerHealth)) {
+    if (ensureOpenFinding(asset.id, finding)) {
+      created.push(finding.title);
+      addActivity('finding', `${finding.title} on ${asset.hostname}`, finding.description.slice(0, 180), asset.id);
+    }
+  }
+  return created;
 }
 
 async function log(scanId: string, message: string, level: 'info' | 'success' | 'warn' | 'error' = 'info') {
@@ -387,6 +399,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
         remediation: 'Identify the device with the site owner, add SNMP/SSH/WMI credentials for it, and assign an owner and location.',
       });
     }
+    ensurePrinterHealthFindings(asset);
   }
   updateScan(scanId, { discovered, updated, progress: 98 });
 
@@ -601,6 +614,7 @@ async function runDemoScan(scan: Scan): Promise<void> {
         remediation: 'Identify the device with the site owner, add SNMP/SSH/WMI credentials, and assign an owner and location.',
       });
     }
+    ensurePrinterHealthFindings(asset);
     idx += 1;
     updateScan(scanId, { discovered, updated, progress: Math.min(99, 94 + idx) });
   }

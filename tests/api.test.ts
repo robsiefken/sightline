@@ -3315,6 +3315,74 @@ test('website alerts list active HTTPS certificate warnings from enabled monitor
   }
 });
 
+test('certificate warning recovery adds a website alert when the warning clears', async () => {
+  const now = Date.now();
+  const soonExpiry = new Date(now + 5 * 86400000).toISOString();
+  const createdIds: string[] = [];
+  const configureMonitor = (id: string, url: string, expiresAt: string, enabled: boolean) => {
+    const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      db.prepare(`
+        UPDATE website_monitors
+        SET url = ?, enabled = ?, next_check_at = ?, last_cert_expires_at = ?, last_checked_at = ?, last_up = 1
+        WHERE id = ?
+      `).run(url, enabled ? 1 : 0, '2099-01-01T00:00:00.000Z', expiresAt, new Date().toISOString(), id);
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const paused = await api('POST', '/api/monitors', { name: 'Pause clears certificate', url: 'https://pause-cert.example.com/', frequencyMinutes: 60, enabled: false });
+    assert.equal(paused.status, 201);
+    const pausedId = paused.json.monitor.id;
+    createdIds.push(pausedId);
+    configureMonitor(pausedId, 'https://pause-cert.example.com/', soonExpiry, true);
+    let alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.json.certificates.some((cert: any) => cert.id === pausedId), true);
+    assert.equal(alerts.json.alerts.some((alert: any) => alert.monitorId === pausedId), false);
+
+    const renamed = await api('PATCH', `/api/monitors/${pausedId}`, { name: 'Paused certificate site' });
+    assert.equal(renamed.status, 200);
+    alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.json.certificates.some((cert: any) => cert.id === pausedId), true);
+    assert.equal(alerts.json.alerts.some((alert: any) => alert.monitorId === pausedId), false);
+
+    const pausedPatch = await api('PATCH', `/api/monitors/${pausedId}`, { enabled: false });
+    assert.equal(pausedPatch.status, 200);
+    alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.json.certificates.some((cert: any) => cert.id === pausedId), false);
+    const pausedAlerts = alerts.json.alerts.filter((alert: any) => alert.monitorId === pausedId);
+    assert.equal(pausedAlerts.length, 1);
+    assert.equal(pausedAlerts[0].kind, 'recovered');
+    assert.equal(pausedAlerts[0].name, 'Paused certificate site');
+    assert.match(pausedAlerts[0].detail, /SSL certificate warning cleared/);
+    assert.match(pausedAlerts[0].detail, /monitor paused/i);
+
+    const secondPause = await api('PATCH', `/api/monitors/${pausedId}`, { enabled: false });
+    assert.equal(secondPause.status, 200);
+    alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.json.alerts.filter((alert: any) => alert.monitorId === pausedId).length, 1);
+
+    const httpSwitch = await api('POST', '/api/monitors', { name: 'Switch clears certificate', url: 'https://switch-cert.example.com/', frequencyMinutes: 60, enabled: false });
+    assert.equal(httpSwitch.status, 201);
+    const switchId = httpSwitch.json.monitor.id;
+    createdIds.push(switchId);
+    configureMonitor(switchId, 'https://switch-cert.example.com/', soonExpiry, true);
+    alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.json.certificates.some((cert: any) => cert.id === switchId), true);
+    const switchPatch = await api('PATCH', `/api/monitors/${switchId}`, { url: 'http://plain-switch.example.com/' });
+    assert.equal(switchPatch.status, 200);
+    alerts = await api('GET', '/api/monitors/alerts');
+    assert.equal(alerts.json.certificates.some((cert: any) => cert.id === switchId), false);
+    const switchAlerts = alerts.json.alerts.filter((alert: any) => alert.monitorId === switchId && alert.kind === 'recovered');
+    assert.equal(switchAlerts.length, 1);
+    assert.match(switchAlerts[0].detail, /SSL certificate warning cleared/);
+    assert.match(switchAlerts[0].detail, /URL no longer uses HTTPS/i);
+  } finally {
+    for (const id of createdIds) await api('DELETE', `/api/monitors/${id}`);
+  }
+});
+
 test('website checks read HTTPS certificate expiry, store it and warn near expiry', async () => {
   const now = Date.parse('2026-12-19T00:00:00Z');
   assert.equal(certificateStatus('2027-03-01T00:00:00Z', now).tone, 'ok');
@@ -3393,8 +3461,10 @@ Fm4ivfmHDxkn+Zzy5k/Gbg==
     assert.equal(await getCertificateExpiry('http://127.0.0.1:1/', 1000), null);
 
     const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+    const uptimeUrl = pathToFileURL(path.join(ROOT, 'server', 'uptime.ts')).href;
     const script = `
-import { initSchema, createWebsiteMonitor, recordWebsiteCheck, listWebsiteMonitors } from ${JSON.stringify(dbUrl)};
+import { initSchema, createWebsiteMonitor, recordWebsiteCheck, listWebsiteMonitors, listWebsiteAlerts, listWebsiteCertificateWarnings } from ${JSON.stringify(dbUrl)};
+import { runWebsiteCheck } from ${JSON.stringify(uptimeUrl)};
 initSchema();
 const monitor = createWebsiteMonitor({ name: 'Secure site', url: 'https://example.com/', frequencyMinutes: 5 });
 recordWebsiteCheck(monitor.id, { up: true, httpStatus: 200, responseMs: 12, error: null, certExpiresAt: ${JSON.stringify(certExpiry)} });
@@ -3404,6 +3474,17 @@ if (stored.recentChecks[0].certExpiresAt !== ${JSON.stringify(certExpiry)}) thro
 recordWebsiteCheck(monitor.id, { up: false, httpStatus: null, responseMs: 10, error: 'Connection failed', certExpiresAt: null });
 const failed = listWebsiteMonitors().find((item) => item.id === monitor.id);
 if (!failed || failed.lastCertExpiresAt !== ${JSON.stringify(certExpiry)}) throw new Error('Last certificate expiry was cleared after a failed check.');
+const renewing = createWebsiteMonitor({ name: 'Renewing site', url: ${JSON.stringify(`https://127.0.0.1:${port}/`)}, frequencyMinutes: 5, enabled: true });
+const nearExpiry = new Date(Date.now() + 2 * 86400000).toISOString();
+recordWebsiteCheck(renewing.id, { up: true, httpStatus: 200, responseMs: 10, error: null, certExpiresAt: nearExpiry });
+if (!listWebsiteCertificateWarnings().some((item) => item.id === renewing.id)) throw new Error('Near-expiry certificate warning was not active.');
+if (listWebsiteAlerts().some((alert) => alert.monitorId === renewing.id)) throw new Error('Unexpected alert before certificate renewal.');
+const renewed = await runWebsiteCheck(renewing.id);
+if (!renewed || !renewed.alert || renewed.alert.kind !== 'recovered' || !/SSL certificate warning cleared/.test(renewed.alert.detail) || !/renewed/.test(renewed.alert.detail)) throw new Error('Certificate renewal did not record a recovery alert.');
+if (listWebsiteCertificateWarnings().some((item) => item.id === renewing.id)) throw new Error('Certificate warning did not clear after renewal.');
+if (listWebsiteAlerts().filter((alert) => alert.monitorId === renewing.id).length !== 1) throw new Error('Expected one certificate recovery alert.');
+await runWebsiteCheck(renewing.id);
+if (listWebsiteAlerts().filter((alert) => alert.monitorId === renewing.id).length !== 1) throw new Error('Certificate recovery alert repeated on a healthy check.');
 console.log('CERT_EXPIRY_STORED');
 `;
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-cert-check-'));

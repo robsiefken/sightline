@@ -3,6 +3,7 @@ import { checkWebsiteUrl } from './collectors/uptime';
 import {
   addActivity,
   addWebsiteAlert,
+  addWebsiteCertificateRecovery,
   getWebsiteMonitor,
   listDueWebsiteMonitorIds,
   recordWebsiteCheck,
@@ -27,6 +28,7 @@ export function runWebsiteCheck(monitorId: string): Promise<WebsiteCheckOutcome 
     const previousStatus = monitor.status;
     const updated = recordWebsiteCheck(monitorId, result);
     let alert: WebsiteAlert | null = null;
+    if (updated) alert = addWebsiteCertificateRecovery(monitor, updated);
     if (updated && previousStatus !== updated.status) {
       if (updated.status === 'down') {
         const reason = result.error ?? (result.httpStatus ? `HTTP ${result.httpStatus}` : 'No response');

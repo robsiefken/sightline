@@ -1528,7 +1528,9 @@ export function updateWebsiteMonitor(
     SET name = ?, url = ?, frequency_minutes = ?, enabled = ?, next_check_at = ?, updated_at = ?
     WHERE id = ?
   `).run(next.name, next.url, next.frequencyMinutes, next.enabled ? 1 : 0, nextCheckAt, nowIso(), id);
-  return getWebsiteMonitor(id);
+  const updated = getWebsiteMonitor(id)!;
+  addWebsiteCertificateRecovery(existing, updated);
+  return updated;
 }
 
 export function deleteWebsiteMonitor(id: string): boolean {
@@ -1587,6 +1589,41 @@ export function addWebsiteAlert(
   return { id, monitorId, kind, name, url, detail, createdAt: when };
 }
 
+const CERTIFICATE_WARNING_WINDOW_MS = 30 * 86400000;
+
+/** True when an enabled HTTPS monitor has a certificate that expires within 30 days or has expired. */
+export function isWebsiteCertificateWarning(
+  monitor: Pick<WebsiteMonitor, 'enabled' | 'url' | 'lastCertExpiresAt'>,
+  now = Date.now(),
+): boolean {
+  if (!monitor.enabled || !/^https:\/\//i.test(monitor.url) || !monitor.lastCertExpiresAt) return false;
+  const expires = Date.parse(monitor.lastCertExpiresAt);
+  return Number.isFinite(expires) && expires <= now + CERTIFICATE_WARNING_WINDOW_MS;
+}
+
+function certificateRecoveryDetail(monitor: WebsiteMonitor, now: number): string {
+  const https = /^https:\/\//i.test(monitor.url);
+  if (monitor.enabled && https && monitor.lastCertExpiresAt) {
+    const expires = Date.parse(monitor.lastCertExpiresAt);
+    if (Number.isFinite(expires) && expires > now + CERTIFICATE_WARNING_WINDOW_MS) {
+      const days = Math.ceil((expires - now) / 86400000);
+      const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(expires));
+      return `SSL certificate warning cleared · renewed, expires ${date} · ${days} ${days === 1 ? 'day' : 'days'} left`;
+    }
+  }
+  if (!monitor.enabled) return 'SSL certificate warning cleared · monitor paused';
+  if (!https) return 'SSL certificate warning cleared · URL no longer uses HTTPS';
+  return 'SSL certificate warning cleared';
+}
+
+/** Record a recovery alert when an active certificate warning clears. */
+export function addWebsiteCertificateRecovery(previous: WebsiteMonitor, current: WebsiteMonitor, now = Date.now()): WebsiteAlert | null {
+  if (!isWebsiteCertificateWarning(previous, now) || isWebsiteCertificateWarning(current, now)) return null;
+  const detail = certificateRecoveryDetail(current, now);
+  addActivity('system', `SSL certificate warning cleared: ${current.name}`, `${current.url} · ${detail}`);
+  return addWebsiteAlert(current.id, 'recovered', current.name, current.url, detail);
+}
+
 export function listWebsiteAlerts(limit = 30): WebsiteAlert[] {
   const rows = db.prepare('SELECT * FROM website_alerts ORDER BY created_at DESC, id DESC LIMIT ?').all(limit) as Row[];
   return rows.map((row) => ({
@@ -1617,7 +1654,7 @@ export function listDownWebsiteMonitors(): { id: string; name: string; url: stri
 
 /** Active HTTPS monitors with a certificate that expires within 30 days or has expired. */
 export function listWebsiteCertificateWarnings(now = Date.now()): WebsiteCertificateWarning[] {
-  const limit = new Date(now + 30 * 86400000).toISOString();
+  const limit = new Date(now + CERTIFICATE_WARNING_WINDOW_MS).toISOString();
   const rows = db.prepare(`
     SELECT id, name, url, last_cert_expires_at, last_checked_at FROM website_monitors
     WHERE enabled = 1 AND LOWER(url) LIKE 'https://%'

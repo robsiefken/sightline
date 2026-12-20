@@ -859,3 +859,30 @@
   backdrop-filter: none;
   background: linear-gradient(145deg, rgba(255, 255, 255, 0.84), rgba(244, 251, 249, 0.62));
 }
+
+/* Large cards on Overview and Integrations skip blur in Light mode so scrolling stays smooth. */
+:root[data-theme="light"] .overview .card,
+:root[data-theme="light"] .overview .kpi-card,
+:root[data-theme="light"] .integrations .card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(130% 110% at 0% 0%, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.20) 46%, transparent 62%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.74), rgba(244, 251, 249, 0.58) 54%, rgba(226, 244, 242, 0.60));
+}
+:root[data-theme="light"] .overview .stat-hero,
+:root[data-theme="light"] .overview .gap-card,
+:root[data-theme="light"] .integrations .trust-band {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(380px 220px at 96% 0%, rgba(200, 238, 74, 0.32), transparent 68%),
+    radial-gradient(120% 100% at 0% 0%, rgba(255, 255, 255, 0.18), transparent 48%),
+    linear-gradient(145deg, rgba(16, 54, 64, 0.94), rgba(8, 32, 40, 0.90));
+}
+:root[data-theme="light"] .overview .btn--secondary,
+:root[data-theme="light"] .integrations .btn--secondary {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.84), rgba(244, 251, 249, 0.64));
+}

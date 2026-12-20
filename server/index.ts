@@ -392,7 +392,12 @@ app.get('/api/export/assets.json', requirePermission('inventory.view'), (req, re
   const { items, total } = listAssets(exportQuery(req));
   const date = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Disposition', `attachment; filename="sightline-inventory-${date}.json"`);
-  res.json({ exportedAt: new Date().toISOString(), generator: 'Sightline agentless inventory', count: total, assets: items });
+  res.json({
+    exportedAt: new Date().toISOString(),
+    generator: 'Sightline agentless inventory',
+    count: total,
+    assets: items.map((asset) => ({ ...asset, siteName: asset.siteName ?? '' })),
+  });
 });
 
 app.get('/api/assets', requirePermission('inventory.view'), (req, res) => {

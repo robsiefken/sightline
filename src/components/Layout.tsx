@@ -581,7 +581,14 @@ export function Layout() {
               <span className="site-alert-bar__icon"><XCircle size={16} /></span>
               <div className="site-alert-bar__text">
                 <strong>{downTitle}</strong>
-                <span>{downSummary}</span>
+                <span>
+                  {downMonitors.length === 1 ? (
+                    <>
+                      {downMonitors[0].error ? `${downMonitors[0].error} · ` : ''}
+                      <a className="site-alert-bar__url" href={downMonitors[0].url} target="_blank" rel="noopener noreferrer">{downMonitors[0].url}</a>
+                    </>
+                  ) : downSummary}
+                </span>
               </div>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => navigate('/monitors')}>View monitors</button>
             </div>
@@ -591,7 +598,14 @@ export function Layout() {
               <span className="site-alert-bar__icon"><ShieldAlert size={16} /></span>
               <div className="site-alert-bar__text">
                 <strong>{certTitle}</strong>
-                <span>{certSummary}</span>
+                <span>
+                  {certWarnings.length === 1 ? (
+                    <>
+                      <a className="site-alert-bar__url" href={certWarnings[0].url} target="_blank" rel="noopener noreferrer">{certWarnings[0].url}</a>
+                      {' · '}{certStatuses[0].status.detail}
+                    </>
+                  ) : certSummary}
+                </span>
               </div>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => navigate('/monitors')}>View monitors</button>
             </div>

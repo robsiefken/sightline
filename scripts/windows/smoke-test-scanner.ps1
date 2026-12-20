@@ -1,7 +1,8 @@
 param(
   [string]$WmiUsername = '',
   [string]$Target = '127.0.0.1',
-  [int]$TimeoutSeconds = 120
+  [int]$TimeoutSeconds = 120,
+  [int]$CommandTimeoutSeconds = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,10 +16,15 @@ $OldPort = $env:PORT
 $OldDataDir = $env:SIGHTLINE_DATA_DIR
 $OldScannerCallback = $env:SIGHTLINE_SCANNER_CALLBACK_URL
 $OldScannerTimeout = $env:SIGHTLINE_SCANNER_TIMEOUT_MS
+$OldCommandTimeout = $env:SIGHTLINE_WINDOWS_COMMAND_TIMEOUT_MS
 $ExitCode = 0
 $ScannerRoot = Join-Path $env:ProgramData 'Sightline\Scanner'
+$CommandRoot = Join-Path $env:ProgramData 'Sightline\Command'
+$CommandTimeoutMs = [Math]::Max(1000, $CommandTimeoutSeconds * 1000)
 $BaselineServices = @()
 $BaselineScannerEntries = @()
+$BaselineSightlineServices = @()
+$BaselineCommandEntries = @()
 $BaselineCaptured = $false
 
 function Get-ScannerServiceNames {
@@ -60,6 +66,159 @@ function Get-NewScannerItems {
     }
   }
   return [pscustomobject]@{ Services = $newServices; Entries = $newEntries }
+}
+
+function Get-SightlineServiceNames {
+  $names = @()
+  $services = Get-Service -Name 'Sightline*' -ErrorAction SilentlyContinue
+  foreach ($service in $services) {
+    $names += $service.Name
+  }
+  return $names
+}
+
+function Get-CommandWorkEntries {
+  $entries = @()
+  if (-not (Test-Path -LiteralPath $CommandRoot)) {
+    return $entries
+  }
+  $items = Get-ChildItem -LiteralPath $CommandRoot -Force -ErrorAction SilentlyContinue
+  foreach ($item in $items) {
+    $entries += $item.FullName
+  }
+  return $entries
+}
+
+function Get-NewCommandItems {
+  param(
+    [string[]]$BaseServices,
+    [string[]]$BaseEntries
+  )
+  $newServices = @()
+  foreach ($name in (Get-SightlineServiceNames)) {
+    if ($BaseServices -notcontains $name) {
+      $newServices += $name
+    }
+  }
+  $newEntries = @()
+  foreach ($entry in (Get-CommandWorkEntries)) {
+    if ($BaseEntries -notcontains $entry) {
+      $newEntries += $entry
+    }
+  }
+  return [pscustomobject]@{ Services = $newServices; Entries = $newEntries }
+}
+
+function ConvertTo-ComparableAccount {
+  param(
+    [string]$Name,
+    [string]$ComputerName
+  )
+  $value = ([string]$Name).Trim()
+  if (-not $value) {
+    return ''
+  }
+  if ($value.StartsWith('.\')) {
+    $value = "$ComputerName\$($value.Substring(2))"
+  } elseif ($value -notmatch '\\') {
+    $value = "$ComputerName\$value"
+  }
+  return $value.ToLowerInvariant()
+}
+
+function Test-SameWindowsAccount {
+  param(
+    [string]$Actual,
+    [string]$Expected,
+    [string]$ComputerName
+  )
+  $actualKey = ConvertTo-ComparableAccount -Name $Actual -ComputerName $ComputerName
+  $expectedKey = ConvertTo-ComparableAccount -Name $Expected -ComputerName $ComputerName
+  return $actualKey -ne '' -and $actualKey -eq $expectedKey
+}
+
+function Invoke-WindowsCommandSmokeOutput {
+  param(
+    [string]$BaseUrl,
+    $Session,
+    [string]$AssetId,
+    [string]$Shell,
+    [string]$Command,
+    [string]$Marker,
+    [string]$ExpectedAccount,
+    [string]$ComputerName,
+    [int]$RequestTimeoutSeconds
+  )
+  $body = @{ shell = $Shell; command = $Command } | ConvertTo-Json
+  $result = Invoke-RestMethod -Uri "$BaseUrl/api/assets/$AssetId/windows-command" -Method Post -ContentType 'application/json' -Body $body -WebSession $Session -TimeoutSec $RequestTimeoutSeconds
+  if (-not $result.ok -or $result.timedOut -or $result.exitCode -ne 0) {
+    throw "$Shell command check failed. Exit code: $($result.exitCode). Timed out: $($result.timedOut). Stdout: $($result.stdout). Stderr: $($result.stderr)."
+  }
+  if ($result.shell -ne $Shell) {
+    throw "Command runner returned shell '$($result.shell)', expected '$Shell'."
+  }
+  $output = [string]$result.stdout
+  if (-not $output.Contains($Marker)) {
+    throw "Command runner $Shell did not return the expected output marker '$Marker'. Output: $output"
+  }
+  $accountLine = @($output -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne $Marker -and $_ -match '\\' }) | Select-Object -First 1
+  if (-not $accountLine) {
+    throw "Command runner $Shell did not return the current account name. Output: $output"
+  }
+  if (-not (Test-SameWindowsAccount -Actual $accountLine -Expected $ExpectedAccount -ComputerName $ComputerName)) {
+    throw "Command runner $Shell ran as '$accountLine', expected the discovery account '$ExpectedAccount'."
+  }
+  Write-Host "OK: $Shell ran as $accountLine and returned output."
+}
+
+function Invoke-WindowsCommandSmokeTimeout {
+  param(
+    [string]$BaseUrl,
+    $Session,
+    [string]$AssetId,
+    [string]$Shell,
+    [string]$Command,
+    [int]$CommandTimeoutMs,
+    [int]$RequestTimeoutSeconds
+  )
+  $body = @{ shell = $Shell; command = $Command } | ConvertTo-Json
+  $result = Invoke-RestMethod -Uri "$BaseUrl/api/assets/$AssetId/windows-command" -Method Post -ContentType 'application/json' -Body $body -WebSession $Session -TimeoutSec $RequestTimeoutSeconds
+  if (-not $result.ok) {
+    throw "$Shell timeout check did not return a successful command runner response."
+  }
+  if (-not $result.timedOut) {
+    throw "$Shell command did not time out. Exit code: $($result.exitCode). Stdout: $($result.stdout)."
+  }
+  if ($null -ne $result.exitCode) {
+    throw "$Shell timed-out command returned exit code $($result.exitCode), expected no exit code."
+  }
+  if ([long]$result.durationMs -lt ([long]$CommandTimeoutMs - 1000)) {
+    throw "$Shell command timed out too early after $($result.durationMs) ms (configured timeout $CommandTimeoutMs ms)."
+  }
+  if ([long]$result.durationMs -gt ([long]$CommandTimeoutMs + 15000)) {
+    throw "$Shell command timed out too late after $($result.durationMs) ms (configured timeout $CommandTimeoutMs ms)."
+  }
+  Write-Host "OK: $Shell command timed out after $($result.durationMs) ms without an exit code."
+}
+
+function Wait-WindowsCommandSmokeCleanup {
+  param(
+    [string]$Label,
+    [string[]]$BaseServices,
+    [string[]]$BaseEntries
+  )
+  $deadline = (Get-Date).AddSeconds(30)
+  $leftovers = $null
+  while ((Get-Date) -lt $deadline) {
+    $leftovers = Get-NewCommandItems -BaseServices $BaseServices -BaseEntries $BaseEntries
+    if (@($leftovers.Services).Count -eq 0 -and @($leftovers.Entries).Count -eq 0) {
+      return
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  $leftServices = @($leftovers.Services) -join ', '
+  $leftEntries = @($leftovers.Entries) -join ', '
+  throw "Command runner cleanup left items behind after $Label. Services: [$leftServices]. Files: [$leftEntries]."
 }
 
 function Invoke-ScannerSmokeScan {
@@ -124,7 +283,7 @@ try {
   if (-not (Test-Path (Join-Path $Root 'dist\index.html'))) {
     throw 'The UI build is missing. Run npm install and npm run build first.'
   }
-  foreach ($file in @('scanner.ps1', 'scanner-bootstrap.ps1', 'scanner-service.cs')) {
+  foreach ($file in @('scanner.ps1', 'scanner-bootstrap.ps1', 'scanner-service.cs', 'command-bootstrap.ps1', 'command-agent.ps1')) {
     if (-not (Test-Path (Join-Path $PSScriptRoot $file))) {
       throw "Scanner file $file was not found in $PSScriptRoot."
     }
@@ -153,6 +312,8 @@ try {
 
   $BaselineServices = @(Get-ScannerServiceNames)
   $BaselineScannerEntries = @(Get-ScannerWorkEntries)
+  $BaselineSightlineServices = @(Get-SightlineServiceNames)
+  $BaselineCommandEntries = @(Get-CommandWorkEntries)
   $BaselineCaptured = $true
 
   Set-Location $Root
@@ -167,6 +328,7 @@ try {
   $env:SIGHTLINE_DATA_DIR = $TempDir
   $env:SIGHTLINE_SCANNER_CALLBACK_URL = "http://127.0.0.1:$port"
   $env:SIGHTLINE_SCANNER_TIMEOUT_MS = '60000'
+  $env:SIGHTLINE_WINDOWS_COMMAND_TIMEOUT_MS = [string]$CommandTimeoutMs
   $Stdout = Join-Path $TempDir 'app.log'
   $Stderr = Join-Path $TempDir 'app-error.log'
   $Proc = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'npm start') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr -PassThru
@@ -174,6 +336,7 @@ try {
   $env:SIGHTLINE_DATA_DIR = $OldDataDir
   $env:SIGHTLINE_SCANNER_CALLBACK_URL = $OldScannerCallback
   $env:SIGHTLINE_SCANNER_TIMEOUT_MS = $OldScannerTimeout
+  $env:SIGHTLINE_WINDOWS_COMMAND_TIMEOUT_MS = $OldCommandTimeout
 
   $baseUrl = "http://127.0.0.1:$port"
   $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
@@ -369,7 +532,30 @@ try {
     throw "Temporary scanner cleanup left items behind. Services: [$leftServices]. Files: [$leftEntries]."
   }
   Write-Host 'OK: the temporary scanner service and its files were removed.'
-  Write-Host 'Scanner smoke test passed.'
+
+  $commandDetail = Invoke-RestMethod -Uri "$baseUrl/api/assets/$($asset.id)" -WebSession $session -TimeoutSec 10
+  if (-not $commandDetail.windowsCommandAvailable) {
+    throw 'The asset does not report the Windows command runner as available.'
+  }
+
+  $psMarker = 'SIGHTLINE_PS_SMOKE_OK_' + [guid]::NewGuid().ToString('N')
+  $psCommand = "Write-Output '$psMarker'; [System.Security.Principal.WindowsIdentity]::GetCurrent().Name"
+  Invoke-WindowsCommandSmokeOutput -BaseUrl $baseUrl -Session $session -AssetId $asset.id -Shell 'powershell' -Command $psCommand -Marker $psMarker -ExpectedAccount $WmiUsername -ComputerName $localComputer.Name -RequestTimeoutSeconds 120
+  Wait-WindowsCommandSmokeCleanup -Label 'PowerShell output' -BaseServices $BaselineSightlineServices -BaseEntries $BaselineCommandEntries
+
+  $cmdMarker = 'SIGHTLINE_CMD_SMOKE_OK_' + [guid]::NewGuid().ToString('N')
+  $cmdCommand = "echo $cmdMarker & whoami"
+  Invoke-WindowsCommandSmokeOutput -BaseUrl $baseUrl -Session $session -AssetId $asset.id -Shell 'cmd' -Command $cmdCommand -Marker $cmdMarker -ExpectedAccount $WmiUsername -ComputerName $localComputer.Name -RequestTimeoutSeconds 120
+  Wait-WindowsCommandSmokeCleanup -Label 'Command Prompt output' -BaseServices $BaselineSightlineServices -BaseEntries $BaselineCommandEntries
+
+  Invoke-WindowsCommandSmokeTimeout -BaseUrl $baseUrl -Session $session -AssetId $asset.id -Shell 'powershell' -Command 'Start-Sleep -Seconds 30' -CommandTimeoutMs $CommandTimeoutMs -RequestTimeoutSeconds 120
+  Wait-WindowsCommandSmokeCleanup -Label 'PowerShell timeout' -BaseServices $BaselineSightlineServices -BaseEntries $BaselineCommandEntries
+
+  Invoke-WindowsCommandSmokeTimeout -BaseUrl $baseUrl -Session $session -AssetId $asset.id -Shell 'cmd' -Command 'ping -n 60 127.0.0.1 >nul' -CommandTimeoutMs $CommandTimeoutMs -RequestTimeoutSeconds 120
+  Wait-WindowsCommandSmokeCleanup -Label 'Command Prompt timeout' -BaseServices $BaselineSightlineServices -BaseEntries $BaselineCommandEntries
+
+  Write-Host 'OK: PowerShell and Command Prompt ran under the discovery account, returned output, timed out, and left no temporary files or services.'
+  Write-Host 'Scanner and command runner smoke test passed.'
 } catch {
   $ExitCode = 1
   Write-Host "FAIL: $($_.Exception.Message)" -ForegroundColor Red
@@ -393,19 +579,23 @@ try {
   $env:SIGHTLINE_DATA_DIR = $OldDataDir
   $env:SIGHTLINE_SCANNER_CALLBACK_URL = $OldScannerCallback
   $env:SIGHTLINE_SCANNER_TIMEOUT_MS = $OldScannerTimeout
+  $env:SIGHTLINE_WINDOWS_COMMAND_TIMEOUT_MS = $OldCommandTimeout
   if ($ExitCode -ne 0 -and $BaselineCaptured) {
     try {
       $remaining = Get-NewScannerItems -BaseServices $BaselineServices -BaseEntries $BaselineScannerEntries
-      foreach ($name in @($remaining.Services)) {
+      $remainingCommands = Get-NewCommandItems -BaseServices $BaselineSightlineServices -BaseEntries $BaselineCommandEntries
+      $leftoverServices = @(@($remaining.Services) + @($remainingCommands.Services) | Sort-Object -Unique)
+      $leftoverEntries = @(@($remaining.Entries) + @($remainingCommands.Entries) | Sort-Object -Unique)
+      foreach ($name in $leftoverServices) {
         & sc.exe stop $name 2>$null | Out-Null
         & sc.exe delete $name 2>$null | Out-Null
       }
       Start-Sleep -Milliseconds 500
-      foreach ($entry in @($remaining.Entries)) {
+      foreach ($entry in $leftoverEntries) {
         Remove-Item -LiteralPath $entry -Recurse -Force -ErrorAction SilentlyContinue
       }
-      if (@($remaining.Services).Count -gt 0 -or @($remaining.Entries).Count -gt 0) {
-        Write-Host 'Removed leftover scanner services and files from the failed smoke test.'
+      if ($leftoverServices.Count -gt 0 -or $leftoverEntries.Count -gt 0) {
+        Write-Host 'Removed leftover scanner or command runner services and files from the failed smoke test.'
       }
     } catch {
     }

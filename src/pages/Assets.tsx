@@ -4,7 +4,7 @@ import {
   ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Radar, RefreshCw, Search, X,
 } from 'lucide-react';
 import type { Asset, AssetType, Paged } from '../../shared/types';
-import { apiGet, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
+import { apiGet, apiPatch, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import {
   CriticalityPill, EmptyState, SourcePill, StatusPill, TYPE_COLORS, TypeGlyph, cx,
@@ -45,7 +45,7 @@ type Filters = { search: string; category: string; type: string; status: string;
 export function Assets() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { openScan, refreshTick, bumpRefresh, can } = useAppActions();
+  const { openScan, toast, refreshTick, bumpRefresh, can } = useAppActions();
 
   const search = searchParams.get('search') ?? '';
   const category = searchParams.get('category') ?? 'all';
@@ -64,6 +64,10 @@ export function Assets() {
   const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkSiteId, setBulkSiteId] = useState('');
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const canEdit = can('inventory.manage');
 
   const updateQuery = useCallback((updates: Record<string, string | null>, options?: { replace?: boolean }) => {
     setSearchParams((prev) => {
@@ -128,6 +132,65 @@ export function Assets() {
     return () => { active = false; };
   }, [queryString, page, refreshTick]);
 
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setBulkSiteId('');
+  }, [queryString, page]);
+
+  const items = result?.items ?? [];
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(items.map((asset) => asset.id));
+      const next = new Set(Array.from(prev).filter((id) => visible.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [items]);
+
+  const allSelected = items.length > 0 && items.every((asset) => selectedIds.has(asset.id));
+  const someSelected = items.some((asset) => selectedIds.has(asset.id));
+  const selectedCount = selectedIds.size;
+
+  function toggleAssetSelection(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    setSelectedIds(allSelected ? new Set() : new Set(items.map((asset) => asset.id)));
+  }
+
+  function clearSelection() {
+    setSelectedIds(new Set());
+    setBulkSiteId('');
+  }
+
+  async function assignSelectedSite() {
+    if (!bulkSiteId || selectedIds.size === 0 || bulkSaving) return;
+    setBulkSaving(true);
+    try {
+      const res = await apiPatch<{ ok: boolean; updated: number; site: { id: string; name: string } }>('/api/assets/bulk', {
+        assetIds: Array.from(selectedIds),
+        siteId: bulkSiteId,
+      });
+      const message = res.updated > 0
+        ? `${res.updated} asset${res.updated === 1 ? '' : 's'} assigned to ${res.site.name}.`
+        : `Selected assets are already assigned to ${res.site.name}.`;
+      toast(message, 'success');
+      clearSelection();
+      bumpRefresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not assign the selected assets.', 'error');
+    } finally {
+      setBulkSaving(false);
+    }
+  }
+
   const filters: Filters = { search, category, type, status, source, location, site, restart };
   const selectedSiteLabel = site === 'all' ? '' : site === 'unassigned' ? 'Unassigned' : meta.sites.find((s) => s.id === site)?.name ?? 'Selected site';
   const activeChips = [
@@ -162,7 +225,6 @@ export function Assets() {
   }
 
   const exportHref = `/api/export/assets.csv?${queryString.toString()}`;
-  const items = result?.items ?? [];
   const total = result?.total ?? 0;
   const pages = result?.pages ?? 1;
   const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
@@ -294,10 +356,46 @@ export function Assets() {
           />
         ) : (
           <>
+            {canEdit && selectedCount > 0 && (
+              <div className="bulk-bar">
+                <span className="bulk-bar__count"><b>{selectedCount}</b> selected</span>
+                <div className="bulk-bar__actions">
+                  {meta.sites.length > 0 ? (
+                    <label className="filter-select filter-select--site bulk-bar__site">
+                      <span className="sr-only">Assign selected assets to site</span>
+                      <select value={bulkSiteId} onChange={(e) => setBulkSiteId(e.target.value)} disabled={bulkSaving} aria-label="Assign selected assets to site">
+                        <option value="">Assign to site…</option>
+                        {meta.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      </select>
+                    </label>
+                  ) : (
+                    <span className="bulk-bar__hint">No sites yet. <Link to="/settings" className="link-btn">Add a site in Settings</Link></span>
+                  )}
+                  {meta.sites.length > 0 && (
+                    <button type="button" className="btn btn--primary btn--sm" disabled={!bulkSiteId || bulkSaving} onClick={() => void assignSelectedSite()}>
+                      {bulkSaving ? 'Assigning…' : 'Assign site'}
+                    </button>
+                  )}
+                  <button type="button" className="btn btn--ghost btn--sm" disabled={bulkSaving} onClick={clearSelection}>Clear selection</button>
+                </div>
+              </div>
+            )}
             <div className="table-scroll">
-              <table className="data-table assets-table">
+              <table className={cx('data-table assets-table', canEdit && 'assets-table--selectable')}>
                 <thead>
                   <tr>
+                    <th className="asset-select-cell">
+                      {canEdit ? (
+                        <input
+                          type="checkbox"
+                          className="row-check"
+                          checked={allSelected}
+                          ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected; }}
+                          onChange={toggleSelectAll}
+                          aria-label="Select all assets on this page"
+                        />
+                      ) : null}
+                    </th>
                     <th>Asset</th>
                     <th>Site</th>
                     <th>Type</th>
@@ -318,11 +416,22 @@ export function Assets() {
                     return (
                     <tr
                       key={asset.id}
-                      className="data-table__row"
+                      className={cx('data-table__row', selectedIds.has(asset.id) && 'is-selected')}
                       tabIndex={0}
                       onClick={() => navigate(`/assets/${asset.id}`)}
                       onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/assets/${asset.id}`); }}
                     >
+                      <td className="asset-select-cell" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                        {canEdit ? (
+                          <input
+                            type="checkbox"
+                            className="row-check"
+                            checked={selectedIds.has(asset.id)}
+                            onChange={() => toggleAssetSelection(asset.id)}
+                            aria-label={`Select ${asset.hostname}`}
+                          />
+                        ) : null}
+                      </td>
                       <td>
                         <div className="asset-cell">
                           <TypeGlyph type={asset.type} size="md" />

@@ -2179,6 +2179,66 @@ test('users without users.manage cannot add, rename or delete sites', async () =
   }
 });
 
+test('assets can be assigned to a site in bulk', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let siteId: string | null = null;
+  let viewerId: string | null = null;
+  const originals: { id: string; siteId: string | null }[] = [];
+  try {
+    const siteRes = await request('POST', '/api/sites', { name: 'Bulk Site Assignment' }, adminCookie);
+    assert.equal(siteRes.status, 201);
+    siteId = siteRes.json.site.id;
+    const assetsRes = await request('GET', '/api/assets?pageSize=2', undefined, adminCookie);
+    assert.equal(assetsRes.status, 200);
+    const assets = assetsRes.json.items.slice(0, 2);
+    assert.equal(assets.length, 2);
+    for (const asset of assets) originals.push({ id: asset.id, siteId: asset.siteId ?? null });
+    const assetIds = assets.map((asset: any) => asset.id);
+
+    const viewerRes = await request('POST', '/api/users', {
+      username: 'bulk-viewer@example.com',
+      displayName: 'Bulk Viewer',
+      roleId: 'role_viewer',
+      password: 'Bulk-Viewer-Password-1!',
+    }, adminCookie);
+    assert.equal(viewerRes.status, 201);
+    viewerId = viewerRes.json.user.id;
+    const viewerCookie = await loginCookie('bulk-viewer@example.com', 'Bulk-Viewer-Password-1!');
+    const forbidden = await request('PATCH', '/api/assets/bulk', { assetIds, siteId }, viewerCookie);
+    assert.equal(forbidden.status, 403);
+
+    const badSite = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0]], siteId: 'site_missing' }, adminCookie);
+    assert.equal(badSite.status, 400);
+    assert.match(badSite.json.error, /Choose a valid site/);
+    const empty = await request('PATCH', '/api/assets/bulk', { assetIds: [], siteId }, adminCookie);
+    assert.equal(empty.status, 400);
+    const missing = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0], 'ast_missing'], siteId }, adminCookie);
+    assert.equal(missing.status, 404);
+    const unchanged = await request('GET', `/api/assets/${assetIds[0]}`, undefined, adminCookie);
+    assert.equal(unchanged.json.asset.siteId, originals[0].siteId);
+
+    const assigned = await request('PATCH', '/api/assets/bulk', { assetIds, siteId }, adminCookie);
+    assert.equal(assigned.status, 200);
+    assert.equal(assigned.json.ok, true);
+    assert.equal(assigned.json.updated, 2);
+    assert.equal(assigned.json.site.name, 'Bulk Site Assignment');
+    for (const original of originals) {
+      const detail = await request('GET', `/api/assets/${original.id}`, undefined, adminCookie);
+      assert.equal(detail.json.asset.siteId, siteId);
+      assert.equal(detail.json.asset.siteName, 'Bulk Site Assignment');
+    }
+    const again = await request('PATCH', '/api/assets/bulk', { assetIds, siteId }, adminCookie);
+    assert.equal(again.status, 200);
+    assert.equal(again.json.updated, 0);
+  } finally {
+    for (const original of originals) {
+      await request('PATCH', `/api/assets/${original.id}`, { siteId: original.siteId }, adminCookie);
+    }
+    if (siteId) assert.equal((await request('DELETE', `/api/sites/${siteId}`, undefined, adminCookie)).status, 200);
+    if (viewerId) assert.equal((await request('DELETE', `/api/users/${viewerId}`, undefined, adminCookie)).status, 200);
+  }
+});
+
 test('sign-in normalizes email case and keeps legacy usernames working', async () => {
   const created = await api('POST', '/api/users', {
     username: '  Case.User@Example.COM  ', displayName: 'Case User', roleId: 'role_viewer', password: 'Case-Password-1!',

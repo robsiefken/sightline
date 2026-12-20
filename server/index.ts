@@ -466,6 +466,34 @@ const ADMIN_NUMBER_FIELDS: { key: 'uptimeHours' | 'cpuCores' | 'memoryGb' | 'dis
   { key: 'diskGb', label: 'storage' },
 ];
 
+app.patch('/api/assets/bulk', requirePermission('inventory.manage'), (req, res) => {
+  const body = req.body ?? {};
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new HttpError(400, 'Request body must be a JSON object.');
+  }
+  const rawAssetIds: unknown = body.assetIds;
+  if (!Array.isArray(rawAssetIds) || rawAssetIds.some((value: unknown) => typeof value !== 'string' || !value.trim())) {
+    throw new HttpError(400, 'Choose at least one valid asset.');
+  }
+  const assetIds: string[] = Array.from(new Set(rawAssetIds.map((value: unknown) => (value as string).trim())));
+  if (assetIds.length === 0) throw new HttpError(400, 'Select at least one asset.');
+  if (assetIds.length > 500) throw new HttpError(400, 'Select 500 assets or fewer.');
+  const siteId = typeof body.siteId === 'string' ? body.siteId.trim() : '';
+  const site = siteId ? getSite(siteId) : null;
+  if (!site) throw new HttpError(400, 'Choose a valid site.');
+  const assets = assetIds.map((id) => getAsset(id));
+  if (assets.some((asset) => !asset)) throw new HttpError(404, 'Asset not found.');
+  let updated = 0;
+  for (const existing of assets) {
+    if (!existing || (existing.siteId ?? null) === site.id) continue;
+    const next = updateAssetDetails(existing.id, { siteId: site.id });
+    if (!next) continue;
+    updated += 1;
+    addActivity('asset', `${existing.hostname} updated`, withActivityActor(describeAssetChanges(['siteId'], existing, next), req), existing.id);
+  }
+  res.json({ ok: true, updated, site: { id: site.id, name: site.name } });
+});
+
 app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {
   const existing = getAsset(String(req.params.id));
   if (!existing) throw new HttpError(404, 'Asset not found.');

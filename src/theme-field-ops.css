@@ -826,7 +826,23 @@
   :root[data-theme="light"] .tool-output { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
-/* Large scrolling lists skip backdrop blur so rows stay smooth while scrolling. */
+/* Large scrolling lists skip backdrop blur in both themes so rows stay smooth while scrolling. */
+.table-card,
+.history-card,
+.monitor-card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.085), transparent 42%),
+    linear-gradient(145deg, rgba(19, 33, 48, 0.90), rgba(8, 17, 27, 0.84));
+}
+.table-card .btn--secondary,
+.history-card .btn--secondary,
+.monitor-card .btn--secondary {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.06));
+}
 :root[data-theme="light"] .table-card,
 :root[data-theme="light"] .history-card,
 :root[data-theme="light"] .monitor-card {

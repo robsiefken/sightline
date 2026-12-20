@@ -652,8 +652,9 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
       OR IFNULL(model,'') LIKE ? ESCAPE '\\' OR IFNULL(os,'') LIKE ? ESCAPE '\\' OR IFNULL(serial,'') LIKE ? ESCAPE '\\'
       OR IFNULL(location,'') LIKE ? ESCAPE '\\' OR IFNULL(owner,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\'
       OR installed_apps LIKE ? ESCAPE '\\' OR ip_configurations LIKE ? ESCAPE '\\'
+      OR EXISTS (SELECT 1 FROM sites WHERE sites.id = assets.site_id AND sites.name LIKE ? ESCAPE '\\')
     )`);
-    params.push(like, like, like, like, like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like, like, like);
   }
   const category = (query.category ?? '').trim().toLowerCase();
   if (category && category !== 'all') {

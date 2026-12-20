@@ -2274,6 +2274,10 @@ test('sites can be managed and assigned to assets', async () => {
       assert.equal(unassigned.status, 200);
       assert.ok(unassigned.json.items.every((entry: any) => entry.siteId === null));
       assert.ok(!unassigned.json.items.some((entry: any) => entry.id === asset.id));
+      const searchedBySite = await request('GET', `/api/assets?search=${encodeURIComponent('site alpha renamed')}&pageSize=100`, undefined, adminCookie);
+      assert.equal(searchedBySite.status, 200);
+      assert.ok(searchedBySite.json.items.some((entry: any) => entry.id === asset.id));
+      assert.ok(searchedBySite.json.items.every((entry: any) => entry.siteId === site.id));
       const filteredCsv = await fetch(`${baseUrl}/api/export/assets.csv?site=${site.id}`, { headers: { Cookie: adminCookie } });
       assert.equal(filteredCsv.status, 200);
       assert.equal(filteredCsv.headers.get('x-total-count'), String(filtered.json.total));

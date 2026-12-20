@@ -934,6 +934,34 @@
     linear-gradient(145deg, rgba(12, 29, 44, 0.92), rgba(6, 15, 25, 0.88));
 }
 
+/* Large Findings and Asset detail panels skip blur in Dark mode so scrolling stays smooth. */
+.findings-page .filter-card,
+.findings-page .sev-card:not(.sev-card--active),
+.asset-detail .card,
+.asset-detail .btn--secondary,
+.findings-page .btn--secondary {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.085), transparent 42%),
+    linear-gradient(145deg, rgba(19, 33, 48, 0.90), rgba(8, 17, 27, 0.84));
+}
+.findings-page .sev-card--active {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.10), transparent 42%),
+    linear-gradient(160deg, rgba(16, 32, 46, 0.92) 35%, var(--sev-bg));
+}
+.asset-detail .asset-hero {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(360px 200px at 96% 0%, rgba(56, 214, 255, 0.26), transparent 68%),
+    radial-gradient(120% 100% at 0% 0%, rgba(255, 255, 255, 0.11), transparent 48%),
+    linear-gradient(145deg, rgba(12, 29, 44, 0.92), rgba(6, 15, 25, 0.88));
+}
+
 /* Other large card pages skip blur in Light mode so scrolling stays smooth. */
 :root[data-theme="light"] .reports-page .card,
 :root[data-theme="light"] .discovery .quick-card,

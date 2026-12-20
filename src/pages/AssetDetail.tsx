@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, X,
+  ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, Terminal, X,
 } from 'lucide-react';
 import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
 import {
@@ -9,6 +9,7 @@ import {
   type AssetDetailResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { SshTerminalModal } from '../components/SshTerminalModal';
 import {
   AssetTypeIcon, CriticalityPill, EmptyState, Field, InlineNotice, Modal, PageSkeleton, SeverityBadge, SourceIcon, Spinner,
   StatusPill, TYPE_COLORS, cx,
@@ -305,6 +306,7 @@ export function AssetDetail() {
   const [powerProfilesLoaded, setPowerProfilesLoaded] = useState(false);
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerError, setPowerError] = useState<string | null>(null);
+  const [sshOpen, setSshOpen] = useState(false);
 
   function load(showSpinner = false) {
     if (!id) return;
@@ -534,6 +536,11 @@ export function AssetDetail() {
           </div>
         </div>
         <div className="asset-hero__actions">
+          {canEdit && data.sshTerminalAvailable && (
+            <button type="button" className="btn btn--lime" onClick={() => setSshOpen(true)} title={`Open an SSH terminal to ${asset.hostname}`}>
+              <Terminal size={15} /> SSH terminal
+            </button>
+          )}
           {webUrl && (
             <a className="btn btn--lime" href={webUrl} target="_blank" rel="noopener noreferrer" title={`Open ${webUrl}`}>
               <ExternalLink size={15} /> Open web page
@@ -1231,6 +1238,10 @@ export function AssetDetail() {
             {powerError && <InlineNotice tone="error">{powerError}</InlineNotice>}
           </div>
         </Modal>
+      )}
+
+      {sshOpen && canEdit && data.sshTerminalAvailable && (
+        <SshTerminalModal assetId={asset.id} hostname={asset.hostname} onClose={() => setSshOpen(false)} />
       )}
 
       {editDeviceOpen && canEditAll && (

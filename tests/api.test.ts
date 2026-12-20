@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
@@ -11,6 +12,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import snmp from 'net-snmp';
+import ssh2 from 'ssh2';
+import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification } from '../src/lib/website-alert-notifications';
@@ -804,6 +807,175 @@ test('sample credential tests and sample cloud syncs return clear 400 errors', a
   const health = await api('GET', '/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.json.ok, true);
+});
+
+test('SSH terminal requires manage permission and connects with saved discovery credentials', async () => {
+  const sshPort = await freePort();
+  const password = 'ssh-terminal-test-pass-7c1';
+  const { privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const SshServer = ssh2.Server;
+  const sshServer = new SshServer({ hostKeys: [privateKey] }, (client: any) => {
+    client.on('authentication', (ctx: any) => {
+      if (ctx.method === 'password' && ctx.username === 'discover-user' && ctx.password === password) ctx.accept();
+      else ctx.reject();
+    });
+    client.on('ready', () => {
+      client.on('session', (accept: any) => {
+        const session = accept();
+        session.on('pty', (acceptPty: any) => acceptPty?.());
+        session.on('shell', (acceptShell: any) => {
+          const stream = acceptShell();
+          stream.write('mock-ssh> ');
+          stream.on('data', (chunk: Buffer) => {
+            const text = chunk.toString('utf8');
+            stream.write(`echo:${text}`);
+            if (text.includes('\r') || text.includes('\n')) stream.write('\r\nmock-ssh> ');
+          });
+        });
+      });
+    });
+    client.on('error', () => { /* ignore client disconnects */ });
+  });
+  await new Promise<void>((resolve, reject) => {
+    sshServer.once('error', reject);
+    sshServer.listen(sshPort, '127.0.0.1', () => resolve());
+  });
+
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let credentialId: string | null = null;
+  let viewerId: string | null = null;
+  const assetIds = ['ast_ssh_terminal_test', 'ast_network_terminal_test'];
+  const cleanupDb = () => {
+    const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      for (const id of assetIds) db.prepare('DELETE FROM assets WHERE id = ?').run(id);
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    const credentialRes = await api('POST', '/api/credentials', {
+      name: 'SSH terminal test profile',
+      kind: 'ssh_password',
+      hostHint: '127.0.0.1',
+      username: 'discover-user',
+      fields: { port: String(sshPort) },
+      secret: { password },
+    });
+    assert.equal(credentialRes.status, 201);
+    credentialId = credentialRes.json.credential.id;
+    assert.equal(credentialRes.text.includes(password), false);
+
+    const now = new Date().toISOString();
+    const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      const insert = db.prepare(`
+        INSERT INTO assets (id, hostname, ip, type, status, criticality, sources, tags, notes, open_ports, first_seen, last_seen, is_demo, created_at, updated_at, ssh_credential_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insert.run('ast_ssh_terminal_test', 'ssh-mock-host', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), now, now, 0, now, now, credentialId);
+      insert.run('ast_network_terminal_test', 'network-mock-host', '127.0.0.2', 'unknown', 'online', 'medium', JSON.stringify(['network']), '[]', '', '[]', now, now, 0, now, now, null);
+    } finally {
+      db.close();
+    }
+
+    const detail = await api('GET', '/api/assets/ast_ssh_terminal_test');
+    assert.equal(detail.status, 200);
+    assert.equal(detail.json.sshTerminalAvailable, true);
+    assert.equal(detail.text.includes(password), false);
+    const networkDetail = await api('GET', '/api/assets/ast_network_terminal_test');
+    assert.equal(networkDetail.status, 200);
+    assert.equal(networkDetail.json.sshTerminalAvailable, false);
+
+    const viewerRes = await api('POST', '/api/users', {
+      username: 'ssh-terminal-viewer@example.com', displayName: 'SSH Viewer', roleId: 'role_viewer', password: 'Ssh-Viewer-Password-1!',
+    });
+    assert.equal(viewerRes.status, 201);
+    viewerId = viewerRes.json.user.id;
+    const viewerCookie = await loginCookie('ssh-terminal-viewer@example.com', 'Ssh-Viewer-Password-1!');
+    const denied = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, viewerCookie);
+    assert.equal(denied.status, 403);
+    const deniedNetwork = await request('POST', '/api/assets/ast_network_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(deniedNetwork.status, 400);
+    assert.match(deniedNetwork.json.error, /not discovered via SSH/i);
+
+    const ticketRes = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(ticketRes.status, 201);
+    assert.equal(ticketRes.json.host, '127.0.0.1');
+    assert.equal(ticketRes.json.port, sshPort);
+    assert.equal(ticketRes.json.username, 'discover-user');
+    assert.equal(ticketRes.json.credentialName, 'SSH terminal test profile');
+    assert.equal(ticketRes.text.includes(password), false);
+    assert.ok(ticketRes.json.ticket);
+
+    const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(ticketRes.json.ticket)}`;
+    const session = await new Promise<{ messages: any[]; data: string }>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      let buffer = '';
+      let sent = false;
+      const messages: any[] = [];
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('SSH terminal WebSocket timed out')); }, 8000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'data') buffer += message.data;
+        if (message.type === 'ready' && !sent) {
+          sent = true;
+          ws.send(JSON.stringify({ type: 'input', data: 'whoami\r' }));
+        }
+        if (message.type === 'error') {
+          clearTimeout(timer);
+          ws.close();
+          reject(new Error(message.message));
+        } else if (buffer.includes('echo:whoami')) {
+          clearTimeout(timer);
+          ws.close();
+          resolve({ messages, data: buffer });
+        }
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    const ready = session.messages.find((message) => message.type === 'ready');
+    assert.ok(ready);
+    assert.equal(ready.credentialName, 'SSH terminal test profile');
+    assert.equal(ready.username, 'discover-user');
+    assert.equal(ready.port, sshPort);
+    assert.match(session.data, /mock-ssh>/);
+    assert.match(session.data, /echo:whoami/);
+
+    const replayError = await new Promise<any>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Replay check timed out')); }, 5000);
+      ws.on('message', (raw) => {
+        const message = JSON.parse(raw.toString());
+        if (message.type === 'error') { clearTimeout(timer); ws.close(); resolve(message); }
+      });
+      ws.on('error', reject);
+    });
+    assert.match(replayError.message, /expired or is not valid/i);
+
+    assert.equal((await api('DELETE', `/api/credentials/${credentialId}`)).status, 200);
+    credentialId = null;
+    const afterDelete = await api('GET', '/api/assets/ast_ssh_terminal_test');
+    assert.equal(afterDelete.status, 200);
+    assert.equal(afterDelete.json.sshTerminalAvailable, false);
+    const noCredential = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(noCredential.status, 400);
+    assert.match(noCredential.json.error, /No saved SSH discovery credential/i);
+  } finally {
+    if (viewerId) await api('DELETE', `/api/users/${viewerId}`);
+    if (credentialId) await api('DELETE', `/api/credentials/${credentialId}`);
+    cleanupDb();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      sshServer.close(() => { clearTimeout(timer); resolve(); });
+    });
+  }
 });
 
 test('schedules validate targets, block sample changes and support pause, resume and delete', async () => {

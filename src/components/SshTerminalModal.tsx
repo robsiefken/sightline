@@ -1,0 +1,156 @@
+import { useEffect, useRef, useState } from 'react';
+import { Terminal as TerminalIcon } from 'lucide-react';
+import { Terminal as XTerm } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import { apiPost } from '../lib/api';
+import { Modal, cx } from './ui';
+
+interface SessionInfo {
+  ticket: string;
+  host: string;
+  port: number;
+  username: string;
+  credentialName: string;
+}
+
+export function SshTerminalModal({ assetId, hostname, onClose }: {
+  assetId: string;
+  hostname: string;
+  onClose: () => void;
+}) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [status, setStatus] = useState('Starting terminal…');
+  const [connected, setConnected] = useState(false);
+  const [session, setSession] = useState<SessionInfo | null>(null);
+
+  useEffect(() => {
+    const container = viewportRef.current;
+    if (!container) return;
+    let disposed = false;
+    let ws: WebSocket | null = null;
+
+    const terminal = new XTerm({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      scrollback: 3000,
+      theme: {
+        background: '#081018',
+        foreground: '#e6edf5',
+        cursor: '#9be15d',
+        cursorAccent: '#081018',
+        selectionBackground: 'rgba(155, 225, 93, 0.25)',
+        black: '#0b1220',
+        brightBlack: '#6b7a8c',
+      },
+    });
+    const fitAddon = new FitAddon();
+    terminal.loadAddon(fitAddon);
+    terminal.open(container);
+
+    const fit = () => {
+      try { fitAddon.fit(); } catch { /* container is not visible yet */ }
+    };
+    const sendResize = () => {
+      fit();
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }));
+      }
+    };
+    fit();
+    terminal.focus();
+    const raf = requestAnimationFrame(sendResize);
+    const observer = new ResizeObserver(() => sendResize());
+    observer.observe(container);
+
+    const writeError = (message: string) => {
+      terminal.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
+    };
+
+    terminal.onData((data) => {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
+    });
+
+    apiPost<SessionInfo>(`/api/assets/${assetId}/ssh-terminal`, {})
+      .then((info) => {
+        if (disposed) return;
+        setSession(info);
+        setStatus(`Connecting to ${info.username}@${info.host}:${info.port}…`);
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(`${protocol}//${window.location.host}/api/ssh-terminal?ticket=${encodeURIComponent(info.ticket)}`);
+        ws = socket;
+
+        socket.onopen = () => sendResize();
+        socket.onmessage = (event) => {
+          if (disposed) return;
+          let message: any;
+          try { message = JSON.parse(String(event.data)); } catch { return; }
+          if (message?.type === 'data' && typeof message.data === 'string') {
+            terminal.write(message.data);
+          } else if (message?.type === 'ready') {
+            setConnected(true);
+            setStatus('Connected');
+            sendResize();
+            terminal.focus();
+          } else if (message?.type === 'error') {
+            const text = message.message || 'SSH connection failed.';
+            setConnected(false);
+            setStatus('Connection failed');
+            writeError(text);
+          } else if (message?.type === 'status' && typeof message.message === 'string') {
+            setStatus((current) => (current === 'Connected' && !message.message.startsWith('Connecting') ? current : message.message));
+          }
+        };
+        socket.onerror = () => {
+          if (disposed) return;
+          setConnected(false);
+          setStatus('Connection failed');
+          writeError('The terminal connection failed. Check that the server is running.');
+        };
+        socket.onclose = () => {
+          if (disposed) return;
+          setConnected(false);
+          setStatus((current) => (current === 'Connected' ? 'Disconnected' : current));
+        };
+      })
+      .catch((err) => {
+        if (disposed) return;
+        const text = err instanceof Error ? err.message : 'Could not start the SSH terminal.';
+        setStatus('Could not start terminal');
+        writeError(text);
+      });
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      try { ws?.close(); } catch { /* ignore */ }
+      terminal.dispose();
+    };
+  }, [assetId]);
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`SSH terminal · ${hostname}`}
+      subtitle="Connects with the SSH credential used during discovery"
+      icon={<TerminalIcon size={20} />}
+      size="lg"
+    >
+      <div className="ssh-terminal">
+        <div className="ssh-terminal__bar">
+          <span className={cx('ssh-terminal__dot', connected && 'ssh-terminal__dot--live')} aria-hidden="true" />
+          <span className="ssh-terminal__status">{status}</span>
+          {session && (
+            <span className="ssh-terminal__meta">
+              {session.username}@{session.host}:{session.port} · {session.credentialName}
+            </span>
+          )}
+        </div>
+        <div className="ssh-terminal__viewport" ref={viewportRef} />
+      </div>
+    </Modal>
+  );
+}

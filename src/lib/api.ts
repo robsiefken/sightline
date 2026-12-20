@@ -61,6 +61,7 @@ export interface AssetDetailResponse {
   lastScan: Scan | null;
   manualFields: AssetManualState['manualFields'];
   pendingChanges: AssetManualState['pendingChanges'];
+  sshTerminalAvailable: boolean;
 }
 
 export interface AssetsMeta {

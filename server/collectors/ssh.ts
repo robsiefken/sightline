@@ -30,7 +30,7 @@ const COLLECT_SCRIPT = [
   'echo "###END"',
 ].join('; ');
 
-function normalizePrivateKey(raw: string): string {
+export function normalizePrivateKey(raw: string): string {
   let key = raw.trim();
   if (key.includes('\\n')) key = key.replace(/\\n/g, '\n');
   // Accept pasted JSON-escaped or base64-wrapped keys.

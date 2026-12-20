@@ -363,6 +363,9 @@ export function initSchema(): void {
   if (!assetColumns.some((column) => column.name === 'site_id')) {
     db.exec('ALTER TABLE assets ADD COLUMN site_id TEXT');
   }
+  if (!assetColumns.some((column) => column.name === 'ssh_credential_id')) {
+    db.exec('ALTER TABLE assets ADD COLUMN ssh_credential_id TEXT');
+  }
 
   const userColumns = db.prepare('PRAGMA table_info(users)').all() as Row[];
   if (!userColumns.some((column) => column.name === 'theme')) {
@@ -736,6 +739,16 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
 export function getAsset(id: string): Asset | null {
   const row = db.prepare(`${ASSET_SELECT} WHERE id = ?`).get(id) as Row | undefined;
   return row ? rowToAsset(row) : null;
+}
+
+/** Remember which SSH credential profile successfully discovered this asset. */
+export function setAssetSshCredentialId(assetId: string, credentialId: string): void {
+  db.prepare('UPDATE assets SET ssh_credential_id = ? WHERE id = ?').run(credentialId, assetId);
+}
+
+export function getAssetSshCredentialId(assetId: string): string | null {
+  const row = db.prepare('SELECT ssh_credential_id FROM assets WHERE id = ?').get(assetId) as Row | undefined;
+  return row?.ssh_credential_id ?? null;
 }
 
 export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null, additionalIps: string[] = []): Asset | null {

@@ -17,6 +17,7 @@ import {
   markMissingCloudAssetOffline,
   nowIso,
   refreshCloudAssetCount,
+  setAssetSshCredentialId,
   setFindingStatus,
   touchCredential,
   updateCloudAccount,
@@ -338,6 +339,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
   }
 
   // Phase 4: SSH collection for Unix-like hosts with port 22 open
+  const sshCredentialByIp = new Map<string, string>();
   if (protocols.has('ssh')) {
     const sshCandidates = [...candidates.values()].filter((c) => (c.openPorts ?? []).some((p) => p.port === 22) || /ssh/i.test(c.model ?? ''));
     if (!sshEntry) {
@@ -368,6 +370,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
       });
       for (const r of sshResults) {
         if (r.fact) {
+          sshCredentialByIp.set(r.cand.ip!, sshEntry.credential.id);
           const current = candidates.get(r.cand.ip!)!;
           const merged = mergeFacts(current, r.fact, 'ssh');
           // Prefer the resolved hostname and server/workstation distinction from the target OS itself.
@@ -388,6 +391,8 @@ async function runLiveScan(scan: Scan): Promise<void> {
   for (const fact of candidates.values()) {
     if (!fact.ip) continue;
     const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId);
+    const sshCredentialId = sshCredentialByIp.get(fact.ip);
+    if (sshCredentialId) setAssetSshCredentialId(asset.id, sshCredentialId);
     if (seenIds.has(asset.id)) continue;
     seenIds.add(asset.id);
     if (created) {

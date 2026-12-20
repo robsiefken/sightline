@@ -1,4 +1,5 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
+import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,6 +91,7 @@ import { lookupTool, checkPortTool, pingTool, tracerouteTool, urlStatusTool, who
 import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/runtime';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { normalizeMemoryModules } from './collectors/wmi';
+import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable } from './ssh-terminal';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -426,7 +428,14 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   const activity = listActivity(200).filter((a) => a.assetId === asset.id).slice(0, 10);
   const lastScan = asset.lastScanId ? getScan(asset.lastScanId) : null;
   const manualState = getAssetManualState(asset.id);
-  res.json({ asset, findings, activity, lastScan, ...manualState });
+  res.json({ asset, findings, activity, lastScan, sshTerminalAvailable: isSshTerminalAvailable(asset.id), ...manualState });
+});
+
+app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
+  const result = createSshTerminalTicket(String(req.params.id));
+  if (!result.ok) throw new HttpError(result.status, result.message);
+  const { ok: _ok, ...session } = result;
+  res.status(201).json(session);
 });
 
 const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'criticality', 'status', 'owner', 'location', 'siteId', 'department', 'notes', 'tags']);
@@ -1250,7 +1259,9 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: 'Unexpected server error. Check the server log for details.' });
 });
 
-const server = app.listen(PORT, '0.0.0.0', () => {
+const server = http.createServer(app);
+attachSshTerminalWebSocket(server);
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Sightline API + UI listening on http://localhost:${PORT}`);
   console.log(`  Database: ${db ? 'data/sightline.db' : 'unavailable'}\n`);
 });

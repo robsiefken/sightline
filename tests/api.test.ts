@@ -1120,6 +1120,59 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     const activeIdleStatuses = activeIdleSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
     assert.ok(activeIdleStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing active idle timeout status: ${JSON.stringify(activeIdleStatuses)}`);
 
+    const emptyTicketRes = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(emptyTicketRes.status, 201);
+    const emptyWsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(emptyTicketRes.json.ticket)}`;
+    const emptyInputSession = await new Promise<{ messages: any[]; readyAt: number; closedAt: number; emptyInputAt: number }>((resolve, reject) => {
+      const ws = new WebSocket(emptyWsUrl);
+      const messages: any[] = [];
+      let readyAt = 0;
+      let closedAt = 0;
+      let emptyInputAt = 0;
+      let closed = false;
+      let emptyInputTimer: ReturnType<typeof setTimeout> | null = null;
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Empty input idle timeout check timed out')); }, 6000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'ready') {
+          readyAt = Date.now();
+          emptyInputTimer = setTimeout(() => {
+            if (closed) return;
+            emptyInputAt = Date.now();
+            ws.send(JSON.stringify({ type: 'input', data: '' }));
+          }, 800);
+        }
+        if (message.type === 'error') {
+          clearTimeout(timer);
+          if (emptyInputTimer) clearTimeout(emptyInputTimer);
+          ws.close();
+          reject(new Error(message.message));
+        }
+      });
+      ws.on('close', () => {
+        closed = true;
+        closedAt = Date.now();
+        clearTimeout(timer);
+        if (emptyInputTimer) clearTimeout(emptyInputTimer);
+        resolve({ messages, readyAt, closedAt, emptyInputAt });
+      });
+      ws.on('error', (err) => {
+        clearTimeout(timer);
+        if (emptyInputTimer) clearTimeout(emptyInputTimer);
+        reject(err);
+      });
+    });
+    assert.ok(emptyInputSession.readyAt > 0, 'Empty input idle timeout session did not become ready.');
+    assert.ok(emptyInputSession.emptyInputAt > 0, 'The empty input message was not sent.');
+    assert.ok(emptyInputSession.closedAt > emptyInputSession.emptyInputAt, 'The session closed before the empty input was sent.');
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt >= 1000, 'Empty input idle timeout closed the session too early.');
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt < 2100, `Empty input reset the idle timer: session lasted ${emptyInputSession.closedAt - emptyInputSession.readyAt} ms.`);
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.emptyInputAt < 1100, 'Empty input reset the idle timer.');
+    const emptyInputStatuses = emptyInputSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
+    assert.ok(emptyInputStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing empty input idle timeout status: ${JSON.stringify(emptyInputStatuses)}`);
+
     const keyCredentialRes = await api('POST', '/api/credentials', {
       name: 'SSH terminal key test profile',
       kind: 'ssh_key',

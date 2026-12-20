@@ -299,6 +299,7 @@ export function Assets() {
                 <thead>
                   <tr>
                     <th>Asset</th>
+                    <th>Site</th>
                     <th>Type</th>
                     <th>IP address</th>
                     <th>Operating system</th>
@@ -330,6 +331,13 @@ export function Assets() {
                             <span className="asset-cell__meta">{asset.manufacturer ?? 'Unknown vendor'}{asset.model ? ` · ${asset.model}` : ''}</span>
                           </div>
                         </div>
+                      </td>
+                      <td>
+                        {asset.siteName ? (
+                          <span className="asset-site" title={asset.siteName}>{asset.siteName}</span>
+                        ) : (
+                          <span className="muted">Unassigned</span>
+                        )}
                       </td>
                       <td>
                         <span className="type-chip" style={{ '--chip-color': TYPE_COLORS[asset.type] } as CSSProperties}>

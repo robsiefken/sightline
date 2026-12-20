@@ -370,13 +370,13 @@ app.get('/api/export/assets.csv', requirePermission('inventory.view'), (req, res
   const { items, total } = listAssets(exportQuery(req));
   const headers = [
     'Asset ID', 'Hostname', 'IP address', 'MAC address', 'Type', 'Manufacturer', 'Model', 'Serial', 'OS', 'OS version',
-    'Logged-on user', 'Installed apps', 'Firmware', 'Status', 'Criticality', 'Location', 'Department', 'Assigned to', 'Subnet', 'VLAN', 'Gateway', 'Sources',
+    'Logged-on user', 'Installed apps', 'Firmware', 'Status', 'Criticality', 'Location', 'Site', 'Department', 'Assigned to', 'Subnet', 'VLAN', 'Gateway', 'Sources',
     'Open ports', 'Tags', 'Cloud provider', 'Cloud region', 'Instance type', 'First seen', 'Last seen', 'Notes',
   ];
   const rows = items.map((a) => [
     a.id, a.hostname, a.ip, a.mac, TYPE_LABELS[a.type] ?? a.type, a.manufacturer, a.model, a.serial, a.os, a.osVersion, a.loggedOnUser,
     (a.installedApps ?? []).map((app) => `${app.name}${app.version ? ` ${app.version}` : ''}`).join('; '), a.firmware,
-    a.status, a.criticality, a.location, a.department, a.owner, a.subnet, a.vlan, a.gateway, a.sources.join('; '),
+    a.status, a.criticality, a.location, a.siteName ?? '', a.department, a.owner, a.subnet, a.vlan, a.gateway, a.sources.join('; '),
     a.openPorts.map((p) => `${p.port}/${p.protocol} ${p.service}`).join('; '), a.tags.join('; '), a.cloudProvider, a.cloudRegion, a.instanceType,
     a.firstSeen, a.lastSeen, a.notes.replace(/\s+/g, ' '),
   ]);

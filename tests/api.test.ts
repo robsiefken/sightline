@@ -1458,6 +1458,7 @@ test('CSV and JSON exports match inventory totals and do not include secrets', a
   const csvRows = parseCsv(exportedCsv.text.replace(/^\uFEFF/, ''));
   assert.equal(csvRows[0][0], 'Asset ID');
   assert.ok(csvRows[0].includes('Hostname'));
+  assert.ok(csvRows[0].includes('Site'));
   assert.ok(csvRows[0].includes('Assigned to'));
   assert.equal(csvRows[0].includes('Owner'), false);
   assert.equal(csvRows.length - 1, total);
@@ -2104,6 +2105,12 @@ test('sites can be managed and assigned to assets', async () => {
       const filteredCsv = await fetch(`${baseUrl}/api/export/assets.csv?site=${site.id}`, { headers: { Cookie: adminCookie } });
       assert.equal(filteredCsv.status, 200);
       assert.equal(filteredCsv.headers.get('x-total-count'), String(filtered.json.total));
+      const filteredCsvText = await filteredCsv.text();
+      const filteredCsvRows = parseCsv(filteredCsvText.replace(/^\uFEFF/, ''));
+      const siteColumn = filteredCsvRows[0].indexOf('Site');
+      assert.ok(siteColumn >= 0);
+      assert.equal(filteredCsvRows.length - 1, filtered.json.total);
+      assert.ok(filteredCsvRows.slice(1).every((row) => row[siteColumn] === 'Test Site Alpha Renamed'));
       const riskSorted = await request('GET', `/api/assets?site=${site.id}&sort=risk&order=desc`, undefined, adminCookie);
       assert.equal(riskSorted.status, 200);
       assert.equal(riskSorted.json.items[0]?.id, asset.id);

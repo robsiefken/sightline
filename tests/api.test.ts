@@ -813,16 +813,45 @@ test('sample credential tests and sample cloud syncs return clear 400 errors', a
 test('SSH terminal requires manage permission and connects with saved discovery credentials', async () => {
   const sshPort = await freePort();
   const password = 'ssh-terminal-test-pass-7c1';
+  const keyPassphrase = 'ssh-terminal-key-passphrase-5e2';
   const { privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
+  const { privateKey: keyPrivateKey, publicKey: keyPublicKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem', cipher: 'aes-256-cbc', passphrase: keyPassphrase },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const parsedKeyPublic = ssh2.utils.parseKey(keyPrivateKey, keyPassphrase);
+  assert.equal(parsedKeyPublic instanceof Error, false);
+  if (parsedKeyPublic instanceof Error) throw parsedKeyPublic;
+  assert.equal(keyPublicKey.includes('BEGIN PUBLIC KEY'), true);
   const SshServer = ssh2.Server;
   const sshServer = new SshServer({ hostKeys: [privateKey] }, (client: any) => {
     client.on('authentication', (ctx: any) => {
-      if (ctx.method === 'password' && ctx.username === 'discover-user' && ctx.password === password) ctx.accept();
-      else ctx.reject();
+      if (ctx.method === 'password') {
+        if (ctx.username === 'discover-user' && ctx.password === password) ctx.accept();
+        else ctx.reject();
+        return;
+      }
+      if (ctx.method === 'publickey' && ctx.username === 'key-user') {
+        const keyMatches = Buffer.isBuffer(ctx.key?.data) && ctx.key.data.equals(parsedKeyPublic.getPublicSSH());
+        if (!keyMatches) {
+          ctx.reject();
+          return;
+        }
+        if (!ctx.signature) {
+          ctx.accept();
+          return;
+        }
+        const signatureValid = parsedKeyPublic.verify(ctx.blob, ctx.signature, ctx.hashAlgo) === true;
+        if (signatureValid) ctx.accept();
+        else ctx.reject();
+        return;
+      }
+      ctx.reject();
     });
     client.on('ready', () => {
       client.on('session', (accept: any) => {
@@ -848,8 +877,10 @@ test('SSH terminal requires manage permission and connects with saved discovery 
 
   const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
   let credentialId: string | null = null;
+  let keyCredentialId: string | null = null;
+  let wrongKeyCredentialId: string | null = null;
   let viewerId: string | null = null;
-  const assetIds = ['ast_ssh_terminal_test', 'ast_network_terminal_test'];
+  const assetIds = ['ast_ssh_terminal_test', 'ast_network_terminal_test', 'ast_ssh_key_terminal_test', 'ast_ssh_key_bad_terminal_test'];
   const cleanupDb = () => {
     const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
     try {
@@ -960,6 +991,107 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     });
     assert.match(replayError.message, /expired or is not valid/i);
 
+    const keyCredentialRes = await api('POST', '/api/credentials', {
+      name: 'SSH terminal key test profile',
+      kind: 'ssh_key',
+      hostHint: '127.0.0.1',
+      username: 'key-user',
+      fields: { port: String(sshPort) },
+      secret: { privateKey: keyPrivateKey, passphrase: keyPassphrase },
+    });
+    assert.equal(keyCredentialRes.status, 201);
+    keyCredentialId = keyCredentialRes.json.credential.id;
+    assert.match(keyCredentialRes.json.credential.summary, /with passphrase/);
+    assert.equal(keyCredentialRes.text.includes(keyPassphrase), false);
+    assert.equal(keyCredentialRes.text.includes('BEGIN RSA PRIVATE KEY'), false);
+    assert.equal(readStoredSecret('credentials', keyCredentialId!).includes(keyPassphrase), false);
+    assert.equal(readStoredSecret('credentials', keyCredentialId!).includes('BEGIN RSA PRIVATE KEY'), false);
+
+    const wrongKeyCredentialRes = await api('POST', '/api/credentials', {
+      name: 'SSH terminal wrong key passphrase profile',
+      kind: 'ssh_key',
+      hostHint: '127.0.0.1',
+      username: 'key-user',
+      fields: { port: String(sshPort) },
+      secret: { privateKey: keyPrivateKey, passphrase: 'wrong-key-passphrase' },
+    });
+    assert.equal(wrongKeyCredentialRes.status, 201);
+    wrongKeyCredentialId = wrongKeyCredentialRes.json.credential.id;
+
+    const keyNow = new Date().toISOString();
+    const keyDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      const insertKey = keyDb.prepare(`
+        INSERT INTO assets (id, hostname, ip, type, status, criticality, sources, tags, notes, open_ports, first_seen, last_seen, is_demo, created_at, updated_at, ssh_credential_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insertKey.run('ast_ssh_key_terminal_test', 'ssh-key-mock-host', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), keyNow, keyNow, 0, keyNow, keyNow, keyCredentialId);
+      insertKey.run('ast_ssh_key_bad_terminal_test', 'ssh-key-bad-mock-host', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), keyNow, keyNow, 0, keyNow, keyNow, wrongKeyCredentialId);
+    } finally {
+      keyDb.close();
+    }
+
+    const keyDetail = await api('GET', '/api/assets/ast_ssh_key_terminal_test');
+    assert.equal(keyDetail.status, 200);
+    assert.equal(keyDetail.json.sshTerminalAvailable, true);
+    assert.equal(keyDetail.text.includes(keyPassphrase), false);
+    const keyTicketRes = await request('POST', '/api/assets/ast_ssh_key_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(keyTicketRes.status, 201);
+    assert.equal(keyTicketRes.json.username, 'key-user');
+    assert.equal(keyTicketRes.json.credentialName, 'SSH terminal key test profile');
+    assert.equal(keyTicketRes.text.includes(keyPassphrase), false);
+    assert.equal(keyTicketRes.text.includes('BEGIN RSA PRIVATE KEY'), false);
+
+    const keyWsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(keyTicketRes.json.ticket)}`;
+    const keySession = await new Promise<{ messages: any[]; data: string }>((resolve, reject) => {
+      const ws = new WebSocket(keyWsUrl);
+      let buffer = '';
+      let sent = false;
+      const messages: any[] = [];
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('SSH key terminal WebSocket timed out')); }, 8000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'data') buffer += message.data;
+        if (message.type === 'ready' && !sent) {
+          sent = true;
+          ws.send(JSON.stringify({ type: 'input', data: 'key-check\r' }));
+        }
+        if (message.type === 'error') {
+          clearTimeout(timer);
+          ws.close();
+          reject(new Error(message.message));
+        } else if (buffer.includes('echo:key-check')) {
+          clearTimeout(timer);
+          ws.close();
+          resolve({ messages, data: buffer });
+        }
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    const keyReady = keySession.messages.find((message) => message.type === 'ready');
+    assert.ok(keyReady);
+    assert.equal(keyReady.credentialName, 'SSH terminal key test profile');
+    assert.equal(keyReady.username, 'key-user');
+    assert.match(keySession.data, /echo:key-check/);
+
+    const badKeyTicketRes = await request('POST', '/api/assets/ast_ssh_key_bad_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(badKeyTicketRes.status, 201);
+    const badKeyWsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(badKeyTicketRes.json.ticket)}`;
+    const badKeyError = await new Promise<any>((resolve, reject) => {
+      const ws = new WebSocket(badKeyWsUrl);
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Wrong-passphrase check timed out')); }, 5000);
+      ws.on('message', (raw) => {
+        const message = JSON.parse(raw.toString());
+        if (message.type === 'ready') { clearTimeout(timer); ws.close(); reject(new Error('Wrong passphrase was accepted')); }
+        if (message.type === 'error') { clearTimeout(timer); ws.close(); resolve(message); }
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    assert.match(badKeyError.message, /private key could not be opened/i);
+    assert.equal((await api('GET', '/api/health')).status, 200);
+
     assert.equal((await api('DELETE', `/api/credentials/${credentialId}`)).status, 200);
     credentialId = null;
     const afterDelete = await api('GET', '/api/assets/ast_ssh_terminal_test');
@@ -971,6 +1103,8 @@ test('SSH terminal requires manage permission and connects with saved discovery 
   } finally {
     if (viewerId) await api('DELETE', `/api/users/${viewerId}`);
     if (credentialId) await api('DELETE', `/api/credentials/${credentialId}`);
+    if (keyCredentialId) await api('DELETE', `/api/credentials/${keyCredentialId}`);
+    if (wrongKeyCredentialId) await api('DELETE', `/api/credentials/${wrongKeyCredentialId}`);
     cleanupDb();
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 1000);

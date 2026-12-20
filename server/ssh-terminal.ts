@@ -96,6 +96,9 @@ function friendlyError(err: Error, ticket: TerminalTicket): string {
   if (/All configured authentication methods failed/i.test(text)) {
     return `SSH authentication failed for ${ticket.username}@${ticket.host}. The saved discovery credential was not accepted.`;
   }
+  if (/Cannot parse privateKey|bad decrypt|passphrase/i.test(text)) {
+    return 'The saved SSH private key could not be opened. Check the key and its passphrase in the discovery credential.';
+  }
   if (/timed out|ETIMEDOUT/i.test(text)) return `SSH connection to ${ticket.host}:${ticket.port} timed out.`;
   if (/ECONNREFUSED/i.test(text)) return `SSH connection to ${ticket.host}:${ticket.port} was refused.`;
   if (/ENOTFOUND|EAI_AGAIN/i.test(text)) return `Host ${ticket.host} could not be resolved.`;
@@ -170,7 +173,14 @@ function runSession(ws: WebSocket, ticket: TerminalTicket): void {
     keepaliveCountMax: 3,
     tryKeyboard: true,
   };
-  client.connect(cfg);
+  try {
+    client.connect(cfg);
+  } catch (err) {
+    send({ type: 'error', message: friendlyError(err instanceof Error ? err : new Error(String(err)), ticket) });
+    cleanup();
+    if (ws.readyState === ws.OPEN) ws.close(1011);
+    return;
+  }
 
   ws.on('message', (raw) => {
     if (!stream || closed) return;

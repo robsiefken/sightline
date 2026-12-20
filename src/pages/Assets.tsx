@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Radar, RefreshCw, Search, X,
@@ -44,57 +44,55 @@ type Filters = { search: string; category: string; type: string; status: string;
 
 export function Assets() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const urlKey = searchParams.toString();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { openScan, refreshTick, bumpRefresh, can } = useAppActions();
 
-  const initialSort = searchParams.get('sort') ? `${searchParams.get('sort')}:${searchParams.get('order') ?? 'desc'}` : 'hostname:asc';
-  const [searchInput, setSearchInput] = useState(searchParams.get('search') ?? '');
-  const [search, setSearch] = useState(searchParams.get('search') ?? '');
-  const [category, setCategory] = useState(searchParams.get('category') ?? 'all');
-  const [type, setType] = useState(searchParams.get('type') ?? 'all');
-  const [status, setStatus] = useState(searchParams.get('status') ?? 'all');
-  const [source, setSource] = useState(searchParams.get('source') ?? 'all');
-  const [location, setLocation] = useState(searchParams.get('location') ?? 'all');
-  const [site, setSite] = useState(searchParams.get('site') ?? 'all');
-  const [restart, setRestart] = useState(searchParams.get('restart') ?? 'all');
-  const [sort, setSort] = useState(SORT_OPTIONS.some((s) => s.value === initialSort) ? initialSort : 'hostname:asc');
-  const [page, setPage] = useState(Number(searchParams.get('page')) || 1);
+  const search = searchParams.get('search') ?? '';
+  const category = searchParams.get('category') ?? 'all';
+  const type = searchParams.get('type') ?? 'all';
+  const status = searchParams.get('status') ?? 'all';
+  const source = searchParams.get('source') ?? 'all';
+  const location = searchParams.get('location') ?? 'all';
+  const site = searchParams.get('site') ?? 'all';
+  const restart = searchParams.get('restart') ?? 'all';
+  const sortParam = searchParams.get('sort') ? `${searchParams.get('sort')}:${searchParams.get('order') ?? 'desc'}` : 'hostname:asc';
+  const sort = SORT_OPTIONS.some((s) => s.value === sortParam) ? sortParam : 'hostname:asc';
+  const page = Math.max(1, Number(searchParams.get('page')) || 1);
 
+  const [searchInput, setSearchInput] = useState(search);
   const [result, setResult] = useState<Paged<Asset> | null>(null);
   const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync filters when navigation comes from the top bar or from dashboard links.
-  useEffect(() => {
-    const params = new URLSearchParams(urlKey);
-    const nextSearch = params.get('search') ?? '';
-    setSearchInput(nextSearch);
-    setSearch(nextSearch);
-    setCategory(params.get('category') ?? 'all');
-    setType(params.get('type') ?? 'all');
-    setStatus(params.get('status') ?? 'all');
-    setSource(params.get('source') ?? 'all');
-    setLocation(params.get('location') ?? 'all');
-    setSite(params.get('site') ?? 'all');
-    setRestart(params.get('restart') ?? 'all');
-    setPage(Number(params.get('page')) || 1);
-    const nextSort = params.get('sort') ? `${params.get('sort')}:${params.get('order') ?? 'desc'}` : null;
-    if (nextSort && SORT_OPTIONS.some((s) => s.value === nextSort)) setSort(nextSort);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlKey]);
+  const updateQuery = useCallback((updates: Record<string, string | null>, options?: { replace?: boolean }) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      for (const [key, value] of Object.entries(updates)) {
+        if (value === null || value === '' || value === 'all') next.delete(key);
+        else next.set(key, value);
+      }
+      return next;
+    }, { replace: options?.replace });
+  }, [setSearchParams]);
 
-  // Debounce the search box.
+  const setFilter = useCallback((key: string, value: string) => {
+    updateQuery({ [key]: value === 'all' ? null : value, page: null });
+  }, [updateQuery]);
+
+  // Reflect URL search changes from Back, reload or shared links in the search box.
+  useEffect(() => {
+    setSearchInput((prev) => (prev.trim() === search ? prev : search));
+  }, [search]);
+
+  // Debounce the search box into the URL; replace history so typing does not add entries.
   useEffect(() => {
     const t = window.setTimeout(() => {
-      setSearch((prev) => {
-        if (prev !== searchInput) setPage(1);
-        return searchInput;
-      });
+      const next = searchInput.trim();
+      if (next !== search) updateQuery({ search: next || null, page: null }, { replace: true });
     }, 260);
     return () => window.clearTimeout(t);
-  }, [searchInput]);
+  }, [searchInput, search, updateQuery]);
 
   useEffect(() => {
     apiGet<AssetsMeta>('/api/assets/meta').then(setMeta).catch(() => undefined);
@@ -133,18 +131,34 @@ export function Assets() {
   const filters: Filters = { search, category, type, status, source, location, site, restart };
   const selectedSiteLabel = site === 'all' ? '' : site === 'unassigned' ? 'Unassigned' : meta.sites.find((s) => s.id === site)?.name ?? 'Selected site';
   const activeChips = [
-    filters.search && { key: 'search', label: `“${filters.search}”`, clear: () => { setSearchInput(''); setSearch(''); setPage(1); } },
-    filters.category !== 'all' && { key: 'category', label: `Category: ${ASSET_CATEGORY_LABELS[filters.category] ?? filters.category}`, clear: () => { setCategory('all'); setPage(1); } },
-    filters.type !== 'all' && { key: 'type', label: `Type: ${ASSET_TYPE_LABELS[filters.type as AssetType] ?? filters.type}`, clear: () => { setType('all'); setPage(1); } },
-    filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => { setStatus('all'); setPage(1); } },
-    filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => { setSource('all'); setPage(1); } },
-    filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => { setLocation('all'); setPage(1); } },
-    filters.site !== 'all' && { key: 'site', label: `Site: ${selectedSiteLabel}`, clear: () => { setSite('all'); setPage(1); } },
-    filters.restart !== 'all' && { key: 'restart', label: RESTART_FILTER_LABELS[filters.restart] ?? `Restart: ${filters.restart}`, clear: () => { setRestart('all'); setPage(1); } },
+    filters.search && { key: 'search', label: `“${filters.search}”`, clear: clearSearch },
+    filters.category !== 'all' && { key: 'category', label: `Category: ${ASSET_CATEGORY_LABELS[filters.category] ?? filters.category}`, clear: () => setFilter('category', 'all') },
+    filters.type !== 'all' && { key: 'type', label: `Type: ${ASSET_TYPE_LABELS[filters.type as AssetType] ?? filters.type}`, clear: () => setFilter('type', 'all') },
+    filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => setFilter('status', 'all') },
+    filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => setFilter('source', 'all') },
+    filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => setFilter('location', 'all') },
+    filters.site !== 'all' && { key: 'site', label: `Site: ${selectedSiteLabel}`, clear: () => setFilter('site', 'all') },
+    filters.restart !== 'all' && { key: 'restart', label: RESTART_FILTER_LABELS[filters.restart] ?? `Restart: ${filters.restart}`, clear: () => setFilter('restart', 'all') },
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
 
+  function clearSearch() {
+    setSearchInput('');
+    updateQuery({ search: null, page: null }, { replace: true });
+  }
+
   function clearAll() {
-    setSearchInput(''); setSearch(''); setCategory('all'); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setSite('all'); setRestart('all'); setPage(1);
+    setSearchInput('');
+    updateQuery({ search: null, category: null, type: null, status: null, source: null, location: null, site: null, restart: null, page: null });
+  }
+
+  function changeSort(value: string) {
+    const [key, order] = value.split(':');
+    if (value === 'hostname:asc') updateQuery({ sort: null, order: null, page: null });
+    else updateQuery({ sort: key, order, page: null });
+  }
+
+  function goToPage(target: number) {
+    updateQuery({ page: target > 1 ? String(target) : null });
   }
 
   const exportHref = `/api/export/assets.csv?${queryString.toString()}`;
@@ -178,25 +192,25 @@ export function Assets() {
               placeholder="Search hostname, IP, serial, installed app, assigned to, tag…"
               aria-label="Search assets"
             />
-            {searchInput && <button type="button" className="filter-search__clear" onClick={() => setSearchInput('')} aria-label="Clear search"><X size={14} /></button>}
+            {searchInput && <button type="button" className="filter-search__clear" onClick={clearSearch} aria-label="Clear search"><X size={14} /></button>}
           </div>
           <label className="filter-select">
             <span>Category</span>
-            <select value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+            <select value={category} onChange={(e) => setFilter('category', e.target.value)}>
               <option value="all">All categories</option>
               {ASSET_CATEGORY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
           </label>
           <label className="filter-select">
             <span>Type</span>
-            <select value={type} onChange={(e) => { setType(e.target.value); setPage(1); }}>
+            <select value={type} onChange={(e) => setFilter('type', e.target.value)}>
               <option value="all">All types</option>
               {Object.entries(ASSET_TYPE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
           <label className="filter-select">
             <span>Status</span>
-            <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+            <select value={status} onChange={(e) => setFilter('status', e.target.value)}>
               <option value="all">Any status</option>
               <option value="online">Online</option>
               <option value="warning">Warning</option>
@@ -206,7 +220,7 @@ export function Assets() {
           </label>
           <label className="filter-select">
             <span>Pending restart</span>
-            <select value={restart} onChange={(e) => { setRestart(e.target.value); setPage(1); }}>
+            <select value={restart} onChange={(e) => setFilter('restart', e.target.value)}>
               <option value="all">Any restart</option>
               <option value="pending">Restart pending</option>
               <option value="required">Restart required</option>
@@ -216,7 +230,7 @@ export function Assets() {
           </label>
           <label className="filter-select">
             <span>Source</span>
-            <select value={source} onChange={(e) => { setSource(e.target.value); setPage(1); }}>
+            <select value={source} onChange={(e) => setFilter('source', e.target.value)}>
               <option value="all">Any source</option>
               <option value="snmp">SNMP</option>
               <option value="wmi">WMI</option>
@@ -227,7 +241,7 @@ export function Assets() {
           </label>
           <label className="filter-select filter-select--location">
             <span>Location</span>
-            <select value={location} onChange={(e) => { setLocation(e.target.value); setPage(1); }}>
+            <select value={location} onChange={(e) => setFilter('location', e.target.value)}>
               <option value="all">All locations</option>
               {meta.locations.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
               <option value="Unassigned">Unassigned</option>
@@ -235,7 +249,7 @@ export function Assets() {
           </label>
           <label className="filter-select filter-select--site">
             <span>Site</span>
-            <select value={site} onChange={(e) => { setSite(e.target.value); setPage(1); }}>
+            <select value={site} onChange={(e) => setFilter('site', e.target.value)}>
               <option value="all">All sites</option>
               <option value="unassigned">Unassigned</option>
               {site !== 'all' && site !== 'unassigned' && !meta.sites.some((s) => s.id === site) && <option value={site}>Selected site</option>}
@@ -257,7 +271,7 @@ export function Assets() {
           <label className="sort-select">
             <ArrowUpDown size={14} />
             <span className="sr-only">Sort assets</span>
-            <select value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }}>
+            <select value={sort} onChange={(e) => changeSort(e.target.value)}>
               {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
@@ -384,12 +398,12 @@ export function Assets() {
             <div className="table-foot">
               <span className="table-foot__info">Showing <b>{from}–{to}</b> of <b>{total}</b> assets</span>
               <div className="pagination">
-                <button type="button" className="page-btn" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} aria-label="Previous page"><ChevronLeft size={16} /></button>
+                <button type="button" className="page-btn" disabled={page <= 1} onClick={() => goToPage(page - 1)} aria-label="Previous page"><ChevronLeft size={16} /></button>
                 {Array.from({ length: pages }).slice(0, 6).map((_, i) => (
-                  <button type="button" key={i} className={cx('page-btn', page === i + 1 && 'page-btn--active')} onClick={() => setPage(i + 1)} aria-current={page === i + 1 ? 'page' : undefined}>{i + 1}</button>
+                  <button type="button" key={i} className={cx('page-btn', page === i + 1 && 'page-btn--active')} onClick={() => goToPage(i + 1)} aria-current={page === i + 1 ? 'page' : undefined}>{i + 1}</button>
                 ))}
                 {pages > 6 && <span className="page-ellipsis">… {pages}</span>}
-                <button type="button" className="page-btn" disabled={page >= pages} onClick={() => setPage((p) => Math.min(pages, p + 1))} aria-label="Next page"><ChevronRight size={16} /></button>
+                <button type="button" className="page-btn" disabled={page >= pages} onClick={() => goToPage(page + 1)} aria-label="Next page"><ChevronRight size={16} /></button>
               </div>
             </div>
           </>

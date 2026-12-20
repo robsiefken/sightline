@@ -2104,6 +2104,9 @@ test('sites can be managed and assigned to assets', async () => {
       const filteredCsv = await fetch(`${baseUrl}/api/export/assets.csv?site=${site.id}`, { headers: { Cookie: adminCookie } });
       assert.equal(filteredCsv.status, 200);
       assert.equal(filteredCsv.headers.get('x-total-count'), String(filtered.json.total));
+      const riskSorted = await request('GET', `/api/assets?site=${site.id}&sort=risk&order=desc`, undefined, adminCookie);
+      assert.equal(riskSorted.status, 200);
+      assert.equal(riskSorted.json.items[0]?.id, asset.id);
       const blocked = await request('DELETE', `/api/sites/${site.id}`, undefined, adminCookie);
       assert.equal(blocked.status, 409);
       assert.match(blocked.json.error, /assigned to 1 asset/);

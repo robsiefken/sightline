@@ -715,7 +715,7 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
     lastSeen: 'last_seen',
     firstSeen: 'first_seen',
     manufacturer: 'IFNULL(manufacturer, "") COLLATE NOCASE',
-    risk: '(SELECT COUNT(*) FROM findings f WHERE f.asset_id = assets.id AND f.status = "open" AND f.severity = "critical") DESC, (SELECT COUNT(*) FROM findings f WHERE f.asset_id = assets.id AND f.status = "open")',
+    risk: "(SELECT COUNT(*) FROM findings f WHERE f.asset_id = assets.id AND f.status = 'open' AND f.severity = 'critical') DESC, (SELECT COUNT(*) FROM findings f WHERE f.asset_id = assets.id AND f.status = 'open')",
   };
   const sortSql = sortMap[query.sort || 'hostname'] || sortMap.hostname;
   const orderSql = query.order === 'desc' ? 'DESC' : 'ASC';

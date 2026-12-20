@@ -2308,6 +2308,16 @@ test('sites can be managed and assigned to assets', async () => {
       const riskSorted = await request('GET', `/api/assets?site=${site.id}&sort=risk&order=desc`, undefined, adminCookie);
       assert.equal(riskSorted.status, 200);
       assert.equal(riskSorted.json.items[0]?.id, asset.id);
+      const siteSorted = await request('GET', '/api/assets?sort=site&order=asc&pageSize=100', undefined, adminCookie);
+      assert.equal(siteSorted.status, 200);
+      const siteSortedItems = siteSorted.json.items;
+      const assetIndex = siteSortedItems.findIndex((entry: any) => entry.id === asset.id);
+      const firstUnassignedIndex = siteSortedItems.findIndex((entry: any) => !entry.siteId);
+      assert.ok(assetIndex >= 0);
+      assert.ok(firstUnassignedIndex === -1 || assetIndex < firstUnassignedIndex);
+      const assignedSiteNames = siteSortedItems.map((entry: any) => entry.siteName).filter(Boolean);
+      assert.ok(assignedSiteNames.includes('Test Site Alpha Renamed'));
+      assert.deepEqual(assignedSiteNames, [...assignedSiteNames].sort((a: string, b: string) => a.localeCompare(b)));
       const blocked = await request('DELETE', `/api/sites/${site.id}`, undefined, adminCookie);
       assert.equal(blocked.status, 409);
       assert.match(blocked.json.error, /assigned to 1 asset/);

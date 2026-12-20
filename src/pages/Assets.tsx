@@ -15,6 +15,7 @@ const PAGE_SIZE = 12;
 
 const SORT_OPTIONS = [
   { value: 'hostname:asc', label: 'Hostname A–Z' },
+  { value: 'site:asc', label: 'Site A–Z' },
   { value: 'lastSeen:desc', label: 'Last seen (newest)' },
   { value: 'risk:desc', label: 'Highest risk' },
   { value: 'criticality:desc', label: 'Criticality' },

@@ -712,6 +712,7 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
 
   const sortMap: Record<string, string> = {
     hostname: 'hostname COLLATE NOCASE',
+    site: "CASE WHEN assets.site_id IS NULL THEN 1 ELSE 0 END, IFNULL((SELECT name FROM sites WHERE sites.id = assets.site_id), '') COLLATE NOCASE",
     ip: "ip COLLATE NOCASE",
     type: 'type',
     status: 'status',

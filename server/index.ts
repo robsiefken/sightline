@@ -460,7 +460,7 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
 });
 
 app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
-  const result = createSshTerminalTicket(String(req.params.id));
+  const result = createSshTerminalTicket(String(req.params.id), activityActor(req));
   if (!result.ok) throw new HttpError(result.status, result.message);
   const { ok: _ok, ...session } = result;
   res.status(201).json(session);
@@ -490,8 +490,12 @@ function describeAssetChanges(changed: string[], before: any, after: any): strin
   }).join('; ');
 }
 
+function activityActor(req: Request): string {
+  return req.authUser?.displayName?.trim() || req.authUser?.username || 'Unknown user';
+}
+
 function withActivityActor(detail: string, req: Request, action = 'Edited by'): string {
-  const actor = req.authUser?.displayName?.trim() || req.authUser?.username || 'Unknown user';
+  const actor = activityActor(req);
   return detail ? `${detail} · ${action} ${actor}` : `${action} ${actor}`;
 }
 

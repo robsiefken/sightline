@@ -106,6 +106,10 @@ The command runs locally on the target through a temporary Windows command agent
 
 Choose **PowerShell** or **Command Prompt**, enter one command and select **Run command**. The asset page shows the exit code, duration, standard output and standard error. The command runs non-interactively and stops when the timeout expires. Standard output and standard error are limited to 64 KB each. The default timeout is 60 seconds. Set `SIGHTLINE_WINDOWS_COMMAND_TIMEOUT_MS` to change it, up to 300000 ms. The target must reach the Sightline callback URL, as with the temporary Windows scanner service. Sightline records the shell, exit code or timeout, duration and discovery profile in the asset activity, but not the command text or output. Commands can change files, services and settings on the target.
 
+### SSH terminal
+
+For an asset discovered over SSH, the asset page header has an **SSH terminal** button. Users need the edit assets permission to use it. The terminal connects with the saved SSH discovery credential. A session closes automatically after 5 minutes without keyboard input. Set `SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS` to change the idle timeout (up to 3600000 ms). Sightline records connect and disconnect events in the asset activity, with the user, discovery profile and disconnect reason.
+
 ### Pending restart
 
 For Windows assets, Sightline checks common restart flags during WMI collection. The Assets page has a **Category** filter for device groups such as Computers, Network equipment, Printers, IoT and sensors, Storage and Unclassified. It also has a **Pending restart** filter and a **Restart** column to find computers that need a restart. The asset page shows if a restart is pending and marks it **Required** or **Optional**. **Required** means Windows Update or Windows servicing needs a restart, or a computer name or domain join change waits for a restart. **Optional** means only file replacement or removal operations wait for the next restart. The System profile card shows each reason and when Sightline ran the check. The check reads registry values only. It does not change the target.

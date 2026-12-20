@@ -99,7 +99,7 @@ export function SshTerminalModal({ assetId, hostname, onClose }: {
             setStatus('Connection failed');
             writeError(text);
           } else if (message?.type === 'status' && typeof message.message === 'string') {
-            setStatus((current) => (current === 'Connected' && !message.message.startsWith('Connecting') ? current : message.message));
+            setStatus(message.message);
           }
         };
         socket.onerror = () => {

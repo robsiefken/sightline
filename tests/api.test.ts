@@ -580,6 +580,7 @@ before(async () => {
       PORT: String(port),
       SIGHTLINE_DATA_DIR: dataDir,
       SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
+      SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS: '1500',
       SIGHTLINE_RDAP_BASE_URL: `http://127.0.0.1:${rdapPort}`,
       GOOGLE_DOMAIN: 'example.com',
       GOOGLE_CLIENT_ID: 'mock-client-id',
@@ -889,6 +890,17 @@ test('SSH terminal requires manage permission and connects with saved discovery 
       db.close();
     }
   };
+  const waitForTerminalActivity = async (predicate: (entry: any) => boolean, description: string) => {
+    const deadline = Date.now() + 4000;
+    let detail: any = null;
+    while (Date.now() < deadline) {
+      detail = await api('GET', '/api/assets/ast_ssh_terminal_test');
+      const found = detail.json.activity?.find(predicate);
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail(`Missing SSH terminal activity: ${description}. Last activity: ${JSON.stringify(detail?.json?.activity ?? [])}`);
+  };
   try {
     const credentialRes = await api('POST', '/api/credentials', {
       name: 'SSH terminal test profile',
@@ -980,6 +992,20 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     assert.match(session.data, /mock-ssh>/);
     assert.match(session.data, /echo:whoami/);
 
+    const connectActivity = await waitForTerminalActivity(
+      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal connected to ssh-mock-host',
+      'connect event',
+    );
+    assert.match(connectActivity.detail, /discover-user@127\.0\.0\.1:/);
+    assert.match(connectActivity.detail, /discovery SSH profile: SSH terminal test profile/);
+    assert.match(connectActivity.detail, /Opened by API Admin/);
+    const disconnectActivity = await waitForTerminalActivity(
+      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal disconnected from ssh-mock-host',
+      'disconnect event',
+    );
+    assert.match(disconnectActivity.detail, /Terminal closed/);
+    assert.match(disconnectActivity.detail, /Opened by API Admin/);
+
     const replayError = await new Promise<any>((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
       const timer = setTimeout(() => { ws.terminate(); reject(new Error('Replay check timed out')); }, 5000);
@@ -990,6 +1016,44 @@ test('SSH terminal requires manage permission and connects with saved discovery 
       ws.on('error', reject);
     });
     assert.match(replayError.message, /expired or is not valid/i);
+
+    const idleTicketRes = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(idleTicketRes.status, 201);
+    const idleWsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(idleTicketRes.json.ticket)}`;
+    const idleSession = await new Promise<{ messages: any[]; readyAt: number; closedAt: number }>((resolve, reject) => {
+      const ws = new WebSocket(idleWsUrl);
+      const messages: any[] = [];
+      let readyAt = 0;
+      let closedAt = 0;
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Idle timeout check timed out')); }, 6000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'ready') readyAt = Date.now();
+        if (message.type === 'error') {
+          clearTimeout(timer);
+          ws.close();
+          reject(new Error(message.message));
+        }
+      });
+      ws.on('close', () => {
+        closedAt = Date.now();
+        clearTimeout(timer);
+        resolve({ messages, readyAt, closedAt });
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    assert.ok(idleSession.readyAt > 0, 'Idle timeout session did not become ready.');
+    assert.ok(idleSession.closedAt - idleSession.readyAt >= 1000, 'Idle timeout closed the session too early.');
+    const idleStatuses = idleSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
+    assert.ok(idleStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing idle timeout status: ${JSON.stringify(idleStatuses)}`);
+    const idleDisconnect = await waitForTerminalActivity(
+      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal disconnected from ssh-mock-host' && /inactivity/i.test(entry.detail),
+      'idle timeout disconnect event',
+    );
+    assert.match(idleDisconnect.detail, /Closed after 1\.5 seconds of inactivity/);
+    assert.match(idleDisconnect.detail, /Opened by API Admin/);
 
     const keyCredentialRes = await api('POST', '/api/credentials', {
       name: 'SSH terminal key test profile',

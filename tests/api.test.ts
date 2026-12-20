@@ -2239,6 +2239,10 @@ test('sites can be managed and assigned to assets', async () => {
     const listedBefore = await request('GET', '/api/sites', undefined, adminCookie);
     assert.equal(listedBefore.status, 200);
     assert.equal(listedBefore.json.items.find((item: any) => item.id === site.id)?.name, 'Test Site Alpha Renamed');
+    const overviewBefore = await request('GET', '/api/overview', undefined, adminCookie);
+    assert.equal(overviewBefore.status, 200);
+    assert.equal(overviewBefore.json.siteDistribution.find((item: any) => item.id === site.id)?.count, 0);
+    assert.ok(overviewBefore.json.siteDistribution.some((item: any) => item.id === null && item.name === 'Unassigned' && item.count > 0));
 
     const assets = await request('GET', '/api/assets?pageSize=1', undefined, adminCookie);
     const asset = assets.json.items[0];
@@ -2261,6 +2265,14 @@ test('sites can be managed and assigned to assets', async () => {
 
       const listed = await request('GET', '/api/sites', undefined, adminCookie);
       assert.equal(listed.json.items.find((item: any) => item.id === site.id)?.assetCount, 1);
+      const overviewAssigned = await request('GET', '/api/overview', undefined, adminCookie);
+      assert.equal(overviewAssigned.status, 200);
+      const assignedSiteBreakdown = overviewAssigned.json.siteDistribution.find((item: any) => item.id === site.id);
+      assert.ok(assignedSiteBreakdown);
+      assert.equal(assignedSiteBreakdown.name, 'Test Site Alpha Renamed');
+      assert.equal(assignedSiteBreakdown.count, 1);
+      assert.equal(assignedSiteBreakdown.online, asset.status === 'online' ? 1 : 0);
+      assert.ok(overviewAssigned.json.siteDistribution.some((item: any) => item.id === null && item.name === 'Unassigned'));
 
       const meta = await request('GET', '/api/assets/meta', undefined, adminCookie);
       assert.equal(meta.status, 200);

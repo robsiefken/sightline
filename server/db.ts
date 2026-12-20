@@ -1845,6 +1845,24 @@ export function getOverviewData(): OverviewData {
     locationMap.set(location, entry);
   }
 
+  const siteMap = new Map<string, { id: string | null; name: string; count: number; online: number }>();
+  for (const site of listSites()) siteMap.set(site.id, { id: site.id, name: site.name, count: 0, online: 0 });
+  const unassignedSite = { id: null as string | null, name: 'Unassigned', count: 0, online: 0 };
+  for (const asset of assets) {
+    const online = asset.status === 'online' ? 1 : 0;
+    if (asset.siteId) {
+      const entry = siteMap.get(asset.siteId) ?? { id: asset.siteId, name: asset.siteName ?? 'Unknown site', count: 0, online: 0 };
+      entry.count += 1;
+      entry.online += online;
+      siteMap.set(asset.siteId, entry);
+    } else {
+      unassignedSite.count += 1;
+      unassignedSite.online += online;
+    }
+  }
+  const siteDistribution = [...siteMap.values(), ...(unassignedSite.count ? [unassignedSite] : [])]
+    .sort((a, b) => b.count - a.count || (a.id === null ? 1 : b.id === null ? -1 : a.name.localeCompare(b.name)));
+
   const osCounts = new Map<string, number>();
   for (const asset of assets) {
     const family = classifyOs(asset.os, asset.cloudProvider);
@@ -1935,6 +1953,7 @@ export function getOverviewData(): OverviewData {
       count: statusCounts[key] ?? 0,
     })),
     locationDistribution: [...locationMap.values()].sort((a, b) => b.count - a.count),
+    siteDistribution,
     severityDistribution: SEVERITIES.map((key) => ({
       key,
       label: key.charAt(0).toUpperCase() + key.slice(1),

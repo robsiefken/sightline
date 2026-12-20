@@ -404,6 +404,7 @@ export interface OverviewData {
   printerHealthFindings: Finding[];
   statusDistribution: { key: AssetStatus; label: string; count: number }[];
   locationDistribution: { location: string; count: number; online: number }[];
+  siteDistribution: { id: string | null; name: string; count: number; online: number }[];
   severityDistribution: { key: Severity; label: string; count: number }[];
   osFamilies: { name: string; count: number }[];
   recentAssets: Asset[];

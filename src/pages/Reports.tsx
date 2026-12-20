@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowUpRight, Boxes, CircleCheck, Cloud, FileJson, FileSpreadsheet, Globe, Layers, Printer, ShieldAlert,
+  ArrowDownToLine, ArrowUpRight, Boxes, CircleCheck, Cloud, FileJson, FileSpreadsheet, Globe, Layers, MapPin, Printer, ShieldAlert,
 } from 'lucide-react';
 import {
   Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -65,7 +65,7 @@ export function Reports() {
   const cloudAssets = data.locationDistribution.filter((l) => /AWS|Azure|GCP/.test(l.location)).reduce((s, l) => s + l.count, 0);
   const onPrem = stats.totalAssets - cloudAssets;
   const managedPct = stats.coveragePercent;
-  const sites = data.locationDistribution.filter((l) => l.location !== 'Unassigned' && !/AWS|Azure|GCP/.test(l.location)).length;
+  const siteGroups = data.siteDistribution.filter((site) => site.id !== null).length;
   const openPct = percent(stats.openFindings, stats.totalAssets);
   const printerFindings = data.printerHealthFindings ?? [];
 
@@ -87,7 +87,7 @@ export function Reports() {
         <div className="report-banner__pattern" aria-hidden="true" />
         <div className="report-banner__lead">
           <span className="micro-label micro-label--light">Inventory snapshot · {todayLabel()}</span>
-          <h2>{pluralize(stats.totalAssets, 'asset')}, {stats.sources} discovery channels, {sites} sites.</h2>
+          <h2>{pluralize(stats.totalAssets, 'asset')}, {stats.sources} discovery channels, {siteGroups} sites.</h2>
           <p>Everything below is calculated live from the Sightline inventory. Exports use the same data.</p>
         </div>
         <div className="report-banner__stats">
@@ -219,6 +219,36 @@ export function Reports() {
         <section className="card span-7">
           <div className="card__head">
             <div>
+              <h2 className="card__title">Assets by site</h2>
+              <p className="card__sub">Assigned sites and unassigned devices, with online status</p>
+            </div>
+            <span className="card__stamp"><MapPin size={13} /> {data.siteDistribution.length} {data.siteDistribution.length === 1 ? 'group' : 'groups'}</span>
+          </div>
+          {data.siteDistribution.length === 0 ? (
+            <div className="empty-inline"><MapPin size={16} /> No sites or assets yet. Assign a site to an asset to see the breakdown.</div>
+          ) : (
+            <div className="loc-report-list">
+              {data.siteDistribution.map((siteItem) => {
+                const pct = siteItem.count ? percent(siteItem.online, siteItem.count) : 0;
+                const barColor = siteItem.count === 0 ? '#94a3b8' : pct >= 85 ? '#36d99a' : pct >= 60 ? '#ffb454' : '#ff6b6b';
+                const href = siteItem.id ? `/assets?site=${encodeURIComponent(siteItem.id)}` : '/assets?site=unassigned';
+                return (
+                  <Link to={href} className="loc-report loc-report--link" key={siteItem.id ?? 'unassigned'} title={`View assets for ${siteItem.name}`}>
+                    <div className="loc-report__top">
+                      <span>{siteItem.name} <ArrowUpRight size={12} /></span>
+                      <span className="mono">{siteItem.count} asset{siteItem.count === 1 ? '' : 's'} · {pct}% online</span>
+                    </div>
+                    <div className="loc-report__bar"><span style={{ width: `${stats.totalAssets ? (siteItem.count / stats.totalAssets) * 100 : 0}%`, background: barColor }} /></div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="card span-7">
+          <div className="card__head">
+            <div>
               <h2 className="card__title">Discovery source adoption</h2>
               <p className="card__sub">How many assets each collection method has enriched — assets can use several</p>
             </div>
@@ -262,7 +292,33 @@ export function Reports() {
           <p className="report-chart__caption">Source counts overlap: one server can be discovered by TCP probe, confirmed by SNMP and fully inventoried over SSH or WMI.</p>
         </section>
 
-        <section className="card span-7">
+        <section className="card span-5 export-card">
+          <div className="card__head">
+            <div>
+              <h2 className="card__title">Export &amp; share</h2>
+              <p className="card__sub">Take the inventory into a spreadsheet, CMDB or ticket</p>
+            </div>
+          </div>
+          <div className="export-option">
+            <span className="export-option__icon export-option__icon--csv"><FileSpreadsheet size={20} /></span>
+            <div><strong>Inventory spreadsheet (CSV)</strong><span>One row per asset with identity, network, ownership, sources and notes. Opens in Excel, Sheets or Numbers.</span></div>
+            <a href="/api/export/assets.csv" className="btn btn--secondary btn--sm" download><ArrowDownToLine size={14} /> CSV</a>
+          </div>
+          <div className="export-option">
+            <span className="export-option__icon export-option__icon--json"><FileJson size={20} /></span>
+            <div><strong>Structured snapshot (JSON)</strong><span>Full asset objects including services, tags, cloud placement and timestamps for scripts or pipelines.</span></div>
+            <a href="/api/export/assets.json" className="btn btn--secondary btn--sm" download><ArrowDownToLine size={14} /> JSON</a>
+          </div>
+          <div className="export-note">
+            <ShieldAlert size={15} />
+            <p>Exports include asset metadata only. Credentials, API keys and secrets are never included.</p>
+          </div>
+          <div className="export-meta">
+            <span>Report generated</span><strong>{formatDateTime(new Date().toISOString())}</strong>
+          </div>
+        </section>
+
+        <section className="card span-12">
           <div className="card__head">
             <div>
               <h2 className="card__title">Inventory hygiene</h2>
@@ -294,32 +350,6 @@ export function Reports() {
               <span className="hygiene-icon hygiene-icon--neutral"><Layers size={20} /></span>
               <div><strong>{stats.sources} of 4 collection channels in use</strong><span>SNMP, WMI, SSH and cloud APIs all contribute facts to this inventory.</span></div>
             </div>
-          </div>
-        </section>
-
-        <section className="card span-5 export-card">
-          <div className="card__head">
-            <div>
-              <h2 className="card__title">Export &amp; share</h2>
-              <p className="card__sub">Take the inventory into a spreadsheet, CMDB or ticket</p>
-            </div>
-          </div>
-          <div className="export-option">
-            <span className="export-option__icon export-option__icon--csv"><FileSpreadsheet size={20} /></span>
-            <div><strong>Inventory spreadsheet (CSV)</strong><span>One row per asset with identity, network, ownership, sources and notes. Opens in Excel, Sheets or Numbers.</span></div>
-            <a href="/api/export/assets.csv" className="btn btn--secondary btn--sm" download><ArrowDownToLine size={14} /> CSV</a>
-          </div>
-          <div className="export-option">
-            <span className="export-option__icon export-option__icon--json"><FileJson size={20} /></span>
-            <div><strong>Structured snapshot (JSON)</strong><span>Full asset objects including services, tags, cloud placement and timestamps for scripts or pipelines.</span></div>
-            <a href="/api/export/assets.json" className="btn btn--secondary btn--sm" download><ArrowDownToLine size={14} /> JSON</a>
-          </div>
-          <div className="export-note">
-            <ShieldAlert size={15} />
-            <p>Exports include asset metadata only. Credentials, API keys and secrets are never included.</p>
-          </div>
-          <div className="export-meta">
-            <span>Report generated</span><strong>{formatDateTime(new Date().toISOString())}</strong>
           </div>
         </section>
       </div>

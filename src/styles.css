@@ -2834,3 +2834,8 @@ body::after {
   .ssh-terminal__viewport { height: 52vh; min-height: 240px; padding: 8px; }
   .ssh-terminal__meta { margin-left: 0; width: 100%; }
 }
+
+/* Reports site breakdown */
+.loc-report--link { display: block; color: inherit; text-decoration: none; border-radius: 8px; }
+.loc-report--link:hover .loc-report__top > span:first-child { text-decoration: underline; }
+.loc-report--link:focus-visible { outline: 2px solid var(--lime); outline-offset: 3px; }

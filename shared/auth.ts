@@ -13,6 +13,13 @@ export type Permission = typeof PERMISSIONS[number]['key'];
 
 export const ALL_PERMISSIONS: Permission[] = PERMISSIONS.map((permission) => permission.key);
 
+export const THEMES = ['dark', 'light'] as const;
+export type Theme = typeof THEMES[number];
+export const THEME_LABELS: Record<Theme, string> = {
+  dark: 'Dark Mode',
+  light: 'Light mode',
+};
+
 export const PASSWORD_HINT = 'At least 8 characters, including 1 uppercase letter, 1 lowercase letter, 1 number and 1 symbol.';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -54,6 +61,7 @@ export interface User {
   roleId: string;
   roleName: string;
   enabled: boolean;
+  theme: Theme;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -66,6 +74,7 @@ export interface AuthUser {
   roleId: string;
   roleName: string;
   permissions: Permission[];
+  theme: Theme;
 }
 
 export interface UserSession {

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { AuthStatus, AuthUser, Permission, Role, User, UserSession } from '../shared/auth';
-import { ALL_PERMISSIONS, BUILTIN_ROLES, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../shared/auth';
+import type { AuthStatus, AuthUser, Permission, Role, Theme, User, UserSession } from '../shared/auth';
+import { ALL_PERMISSIONS, BUILTIN_ROLES, ROLE_IDS, THEMES, isStrongPassword, isValidEmail, passwordError } from '../shared/auth';
 import { db, nowIso } from './db';
 import { newId } from './crypto';
 
@@ -55,6 +55,17 @@ function normalizeRoleName(value: unknown): string {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, 60) : '';
   if (name.length < 2) throw new AuthError(400, 'Role name must be at least 2 characters.');
   return name;
+}
+
+function readTheme(value: unknown): Theme {
+  return typeof value === 'string' && (THEMES as readonly string[]).includes(value) ? value as Theme : 'dark';
+}
+
+function normalizeTheme(value: unknown): Theme {
+  if (typeof value !== 'string' || !(THEMES as readonly string[]).includes(value)) {
+    throw new AuthError(400, 'Choose a valid theme.');
+  }
+  return value as Theme;
 }
 
 function normalizePermissions(value: unknown): Permission[] {
@@ -179,7 +190,7 @@ function authUserFromToken(token: string | null): AuthUser | null {
   if (!token) return null;
   const hash = tokenHash(token);
   const row = db.prepare(`
-    SELECT s.expires_at, u.id, u.username, u.display_name, u.role_id, u.enabled,
+    SELECT s.expires_at, u.id, u.username, u.display_name, u.role_id, u.enabled, u.theme,
            r.name AS role_name, r.permissions AS role_permissions
     FROM sessions s
     JOIN users u ON u.id = s.user_id
@@ -198,6 +209,7 @@ function authUserFromToken(token: string | null): AuthUser | null {
     roleId: row.role_id,
     roleName: row.role_name,
     permissions: parsePermissions(row.role_permissions),
+    theme: readTheme(row.theme),
   };
 }
 
@@ -403,6 +415,7 @@ function rowToUser(row: Row): User {
     roleId: row.role_id,
     roleName: row.role_name,
     enabled: !!row.enabled,
+    theme: readTheme(row.theme),
     lastLoginAt: row.last_login_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -410,7 +423,7 @@ function rowToUser(row: Row): User {
 }
 
 const USER_SELECT = `
-  SELECT u.id, u.username, u.display_name, u.role_id, u.enabled, u.last_login_at, u.created_at, u.updated_at,
+  SELECT u.id, u.username, u.display_name, u.role_id, u.enabled, u.theme, u.last_login_at, u.created_at, u.updated_at,
          r.name AS role_name
   FROM users u JOIN roles r ON r.id = u.role_id
 `;
@@ -438,6 +451,7 @@ function toAuthUser(user: User): AuthUser {
     roleId: user.roleId,
     roleName: user.roleName,
     permissions: role?.permissions ?? [],
+    theme: user.theme,
   };
 }
 
@@ -532,6 +546,13 @@ export function changeOwnPassword(userId: string, input: { currentPassword: unkn
     throw new AuthError(400, passwordError('New password'));
   }
   updateUserAccount(userId, userId, { password: input.password });
+}
+
+export function setOwnTheme(userId: string, value: unknown): Theme {
+  const theme = normalizeTheme(value);
+  const result = db.prepare('UPDATE users SET theme = ?, updated_at = ? WHERE id = ?').run(theme, nowIso(), userId);
+  if (!Number(result.changes)) throw new AuthError(404, 'User not found.');
+  return theme;
 }
 
 export function deleteUserAccount(actorId: string, targetId: string): void {

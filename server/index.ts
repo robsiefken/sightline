@@ -7,6 +7,7 @@ import { maskSecret } from './crypto';
 import {
   AuthError,
   changeOwnPassword,
+  setOwnTheme,
   createRole,
   createUser,
   deleteRole,
@@ -274,6 +275,11 @@ app.patch('/api/account/password', (req, res) => {
   changeOwnPassword(userId, { currentPassword: body.currentPassword, password: body.password });
   refreshUserSession(req, res, userId);
   res.json({ ok: true });
+});
+
+app.patch('/api/account/theme', (req, res) => {
+  const theme = setOwnTheme(req.authUser!.id, req.body?.theme);
+  res.json({ ok: true, theme });
 });
 
 // ── Overview ─────────────────────────────────────────────────

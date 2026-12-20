@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, BellRing, Boxes, CheckCircle2, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, PlugZap, Plus, ScanSearch, Search, ShieldAlert, Users, X, XCircle,
+  Bell, BellRing, Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, PlugZap, Plus, ScanSearch, Search, ShieldAlert, UserRound, Users, X, XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { PASSWORD_HINT, isStrongPassword, passwordError, type Permission } from '../../shared/auth';
+import { PASSWORD_HINT, THEME_LABELS, THEMES, isStrongPassword, passwordError, type Permission, type Theme } from '../../shared/auth';
 import type { WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
 import { apiGet, apiPatch, certificateStatus, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
@@ -82,6 +82,7 @@ export function Layout() {
   });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
@@ -330,6 +331,14 @@ export function Layout() {
                 type="button"
                 role="menuitem"
                 className="account-menu__item"
+                onClick={() => { setAccountOpen(false); setMobileOpen(false); setProfileOpen(true); }}
+              >
+                <UserRound size={15} /> Profile
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="account-menu__item"
                 onClick={() => { setAccountOpen(false); setMobileOpen(false); setPasswordModalOpen(true); }}
               >
                 <KeyRound size={15} /> Change password
@@ -562,6 +571,8 @@ export function Layout() {
         </main>
       </div>
 
+      {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
+
       {passwordModalOpen && (
         <ChangePasswordModal
           onClose={() => setPasswordModalOpen(false)}
@@ -572,6 +583,80 @@ export function Layout() {
         />
       )}
     </div>
+  );
+}
+
+function ProfileModal({ onClose }: { onClose: () => void }) {
+  const { user, setTheme, toast } = useAppActions();
+  const [saving, setSaving] = useState<Theme | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const initials = (user.displayName.trim().charAt(0) || user.username.charAt(0) || 'U').toUpperCase();
+
+  async function chooseTheme(theme: Theme) {
+    if (saving || theme === user.theme) return;
+    setError(null);
+    setSaving(theme);
+    try {
+      await setTheme(theme);
+      toast(`Theme changed to ${THEME_LABELS[theme]}.`, 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the theme.');
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={() => { if (!saving) onClose(); }}
+      title="User profile"
+      subtitle="Your account details and display theme."
+      icon={<UserRound size={20} />}
+      size="sm"
+    >
+      <div className="profile-summary">
+        <span className="profile-summary__avatar">{initials}</span>
+        <div className="profile-summary__text">
+          <strong>{user.displayName}</strong>
+          <span>{user.username}</span>
+          <span className="profile-summary__role">{user.roleName}</span>
+        </div>
+      </div>
+      <div className="profile-section">
+        <div className="profile-section__head">
+          <strong>Theme</strong>
+          <span>Each user saves their own theme for this account.</span>
+        </div>
+        <div className="theme-options" role="radiogroup" aria-label="Theme">
+          {THEMES.map((theme) => {
+            const active = user.theme === theme;
+            return (
+              <label key={theme} className={cx('theme-option', active && 'theme-option--active')}>
+                <input
+                  type="radio"
+                  name="theme"
+                  value={theme}
+                  checked={active}
+                  onChange={() => { void chooseTheme(theme); }}
+                  disabled={!!saving}
+                />
+                <span className={`theme-swatch theme-swatch--${theme}`} aria-hidden="true"><i /><i /><i /></span>
+                <span className="theme-option__text">
+                  <strong>{THEME_LABELS[theme]}</strong>
+                  <small>{theme === 'dark' ? 'NOC dark theme with cyan signals for low light.' : 'Field Ops light theme with high contrast for daylight.'}</small>
+                </span>
+                <span className="theme-option__state">{saving === theme ? <Spinner size={14} /> : active ? <Check size={16} /> : null}</span>
+              </label>
+            );
+          })}
+        </div>
+        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
+      </div>
+      <div className="scan-form__actions">
+        <button type="button" className="btn btn--secondary" onClick={onClose} disabled={!!saving}>Close</button>
+      </div>
+    </Modal>
   );
 }
 

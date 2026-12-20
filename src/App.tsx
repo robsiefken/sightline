@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
-import type { AuthStatus, AuthUser, Permission } from '../shared/auth';
+import type { AuthStatus, AuthUser, Permission, Theme } from '../shared/auth';
 import type { Scan } from '../shared/types';
 import { Layout } from './components/Layout';
 import { ScanModal } from './components/ScanModal';
 import { Check, CircleAlert, Info, Lock, X } from 'lucide-react';
 import { AppActionsContext, type ScanPrefill, type ToastKind } from './lib/app-context';
-import { apiGet, apiPost } from './lib/api';
+import { apiGet, apiPatch, apiPost } from './lib/api';
 import { EmptyState, Spinner } from './components/ui';
 import { AuthPage } from './pages/AuthPage';
 import { Overview } from './pages/Overview';
@@ -46,6 +46,18 @@ export default function App() {
   }, [refreshAuth]);
 
   useEffect(() => {
+    const theme = auth.user?.theme ?? 'dark';
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#edf2ee' : '#070d14');
+  }, [auth.user?.theme]);
+
+  const changeTheme = useCallback(async (theme: Theme) => {
+    const result = await apiPatch<{ theme: Theme }>('/api/account/theme', { theme });
+    setAuth((prev) => (prev.user ? { ...prev, user: { ...prev.user, theme: result.theme } } : prev));
+  }, []);
+
+  useEffect(() => {
     const onUnauthorized = () => setAuth((prev) => ({ ...prev, user: null }));
     const onRefresh = () => refreshAuth();
     window.addEventListener('sightline:unauthorized', onUnauthorized);
@@ -68,10 +80,10 @@ export default function App() {
     return <AuthPage mode={auth.needsSetup ? 'setup' : 'login'} onAuthenticated={(user) => setAuth({ loading: false, needsSetup: false, user })} />;
   }
 
-  return <AuthenticatedApp user={auth.user} onLogout={() => setAuth((prev) => ({ ...prev, user: null }))} />;
+  return <AuthenticatedApp user={auth.user} onLogout={() => setAuth((prev) => ({ ...prev, user: null }))} onThemeChange={changeTheme} />;
 }
 
-function AuthenticatedApp({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
+function AuthenticatedApp({ user, onLogout, onThemeChange }: { user: AuthUser; onLogout: () => void; onThemeChange: (theme: Theme) => Promise<void> }) {
   const navigate = useNavigate();
   const [scanModal, setScanModal] = useState<{ open: boolean; prefill?: ScanPrefill; key: number }>({ open: false, key: 0 });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -103,6 +115,10 @@ function AuthenticatedApp({ user, onLogout }: { user: AuthUser; onLogout: () => 
     navigate(`/discovery?scan=${scan.id}`);
   }, [bumpRefresh, navigate, toast]);
 
+  const setTheme = useCallback(async (theme: Theme) => {
+    await onThemeChange(theme);
+  }, [onThemeChange]);
+
   const logout = useCallback(async () => {
     try {
       await apiPost('/api/auth/logout', {});
@@ -113,7 +129,7 @@ function AuthenticatedApp({ user, onLogout }: { user: AuthUser; onLogout: () => 
     onLogout();
   }, [navigate, onLogout]);
 
-  const actions = useMemo(() => ({ openScan, toast, refreshTick, bumpRefresh, user, can, logout }), [openScan, toast, refreshTick, bumpRefresh, user, can, logout]);
+  const actions = useMemo(() => ({ openScan, toast, refreshTick, bumpRefresh, user, can, setTheme, logout }), [openScan, toast, refreshTick, bumpRefresh, user, can, setTheme, logout]);
 
   const canInventory = can('inventory.view');
   const homePath = firstAllowedPath(can);

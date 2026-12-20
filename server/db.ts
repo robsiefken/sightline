@@ -298,6 +298,7 @@ export function initSchema(): void {
       role_id TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
+      theme TEXT NOT NULL DEFAULT 'dark',
       last_login_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -349,6 +350,11 @@ export function initSchema(): void {
   }
   if (!assetColumns.some((column) => column.name === 'pending_restart')) {
     db.exec('ALTER TABLE assets ADD COLUMN pending_restart TEXT');
+  }
+
+  const userColumns = db.prepare('PRAGMA table_info(users)').all() as Row[];
+  if (!userColumns.some((column) => column.name === 'theme')) {
+    db.exec("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'dark'");
   }
 
   const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all() as Row[];

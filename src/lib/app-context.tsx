@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { AuthUser, Permission } from '../../shared/auth';
+import type { AuthUser, Permission, Theme } from '../../shared/auth';
 
 export type ToastKind = 'success' | 'error' | 'info';
 
@@ -17,6 +17,7 @@ interface AppActions {
   bumpRefresh: () => void;
   user: AuthUser;
   can: (permission: Permission) => boolean;
+  setTheme: (theme: Theme) => Promise<void>;
   logout: () => Promise<void>;
 }
 

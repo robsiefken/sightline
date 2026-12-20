@@ -21,6 +21,7 @@ import { isPrivateIp, isValidHostname } from '../shared/network';
 import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
+import { getWindowsCommandPayload, handleWindowsCommandResult, renderWindowsCommandAgentScript, renderWindowsCommandBootstrap, runWindowsCommand } from '../server/collectors/windows-command';
 import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
@@ -3328,6 +3329,106 @@ test('Windows scanner deployment timeout removes the token and starts cleanup', 
   assert.ok(launches[1].includes(`Remove-Item -LiteralPath '${workDir}'`));
 });
 
+test('Windows command agent runs locally through one-time tokens and cleans up on timeout', async () => {
+  const commandBootstrap = renderWindowsCommandBootstrap({
+    token: 'cmd-token',
+    callbackBaseUrl: 'http://127.0.0.1:3000',
+    workDir: 'C:\\ProgramData\\Sightline\\Command\\abc',
+    shell: 'powershell',
+    commandBase64: Buffer.from("Write-Output 'ok'").toString('base64'),
+    timeoutMs: 5000,
+  });
+  assert.match(commandBootstrap, /\$Token = 'cmd-token'/);
+  assert.ok(commandBootstrap.includes('/api/windows-command/$Token/agent.ps1'));
+  assert.ok(commandBootstrap.includes("Remove-Item -LiteralPath $WorkDir"));
+  const commandAgent = renderWindowsCommandAgentScript({
+    token: 'cmd-token',
+    callbackBaseUrl: 'http://127.0.0.1:3000',
+    workDir: 'C:\\ProgramData\\Sightline\\Command\\abc',
+    shell: 'powershell',
+    commandBase64: Buffer.from("Write-Output 'ok'").toString('base64'),
+    timeoutMs: 5000,
+  });
+  assert.match(commandAgent, /\$Shell = 'powershell'/);
+  assert.match(commandAgent, /\$TimeoutMs = 5000/);
+  assert.match(commandAgent, /\$ResultUrl = "\$BaseUrl\/api\/windows-command\/\$Token\/result"/);
+
+  const launches: string[] = [];
+  const psLaunch: typeof import('../server/collectors/wmi').launchWmiPowerShell = async (host, cfg, script) => {
+    assert.equal(host, '10.0.0.50');
+    assert.equal(cfg.username, 'administrator');
+    launches.push(script);
+    const token = /\$Token = '([^']+)'/.exec(script)?.[1];
+    assert.ok(token);
+    assert.ok(script.includes('/api/windows-command/$Token/agent.ps1'));
+    assert.equal(script.includes(Buffer.from('Get-Date').toString('base64')), false);
+    const payload = getWindowsCommandPayload(token);
+    assert.ok(payload);
+    assert.match(payload, /\$Shell = 'powershell'/);
+    const encoded = /\$CommandBase64 = '([^']+)'/.exec(payload)?.[1];
+    assert.ok(encoded);
+    assert.equal(Buffer.from(encoded, 'base64').toString('utf8'), 'Get-Date');
+    assert.equal(handleWindowsCommandResult(token, { ok: true, exitCode: null, timedOut: false }).status, 400);
+    assert.ok(getWindowsCommandPayload(token));
+    assert.equal(handleWindowsCommandResult(token, {
+      ok: true, shell: 'powershell', exitCode: 0, stdout: 'ok', stderr: '', timedOut: false, durationMs: 12,
+    }).status, 200);
+    assert.equal(getWindowsCommandPayload(token), null);
+    assert.equal(handleWindowsCommandResult(token, { ok: true, exitCode: 0, timedOut: false, durationMs: 1 }).status, 404);
+    return { backend: 'impacket', stdout: '', stderr: '' };
+  };
+  const psResult = await runWindowsCommand('10.0.0.50', { username: 'administrator', password: 'secret' }, 'powershell', 'Get-Date', {
+    callbackBaseUrl: 'http://127.0.0.1:3000', timeoutMs: 1000, waitMs: 1000, launch: psLaunch,
+  });
+  assert.deepEqual(psResult, { shell: 'powershell', exitCode: 0, stdout: 'ok', stderr: '', timedOut: false, durationMs: 12 });
+  assert.equal(launches.length, 1);
+
+  const cmdLaunch: typeof import('../server/collectors/wmi').launchWmiPowerShell = async (_host, _cfg, script) => {
+    const token = /\$Token = '([^']+)'/.exec(script)?.[1];
+    assert.ok(token);
+    const payload = getWindowsCommandPayload(token);
+    assert.ok(payload);
+    assert.match(payload, /\$Shell = 'cmd'/);
+    const encoded = /\$CommandBase64 = '([^']+)'/.exec(payload)?.[1];
+    assert.ok(encoded);
+    assert.equal(Buffer.from(encoded, 'base64').toString('utf8'), 'whoami /all');
+    assert.equal(handleWindowsCommandResult(token, {
+      ok: true, shell: 'cmd', exitCode: 3, stdout: 'out', stderr: 'err', timedOut: false, durationMs: 5,
+    }).status, 200);
+    return { backend: 'windows', stdout: '', stderr: '' };
+  };
+  const cmdResult = await runWindowsCommand('10.0.0.50', { username: 'administrator', password: 'secret' }, 'cmd', 'whoami /all', {
+    callbackBaseUrl: 'http://127.0.0.1:3000', timeoutMs: 1000, waitMs: 1000, launch: cmdLaunch,
+  });
+  assert.deepEqual(cmdResult, { shell: 'cmd', exitCode: 3, stdout: 'out', stderr: 'err', timedOut: false, durationMs: 5 });
+
+  const timeoutLaunches: string[] = [];
+  let timeoutToken = '';
+  const timeoutLaunch: typeof import('../server/collectors/wmi').launchWmiPowerShell = async (_host, _cfg, script) => {
+    timeoutLaunches.push(script);
+    if (!timeoutToken) {
+      timeoutToken = /\$Token = '([^']+)'/.exec(script)?.[1] ?? '';
+      assert.ok(timeoutToken);
+      assert.ok(getWindowsCommandPayload(timeoutToken));
+    } else {
+      assert.equal(getWindowsCommandPayload(timeoutToken), null);
+    }
+    return { backend: 'impacket', stdout: '', stderr: '' };
+  };
+  await assert.rejects(
+    () => runWindowsCommand('10.0.0.51', { username: 'administrator', password: 'secret' }, 'powershell', 'Start-Sleep 5', {
+      callbackBaseUrl: 'http://127.0.0.1:3000', timeoutMs: 30, waitMs: 30, launch: timeoutLaunch,
+    }),
+    /did not return a result within/,
+  );
+  assert.equal(getWindowsCommandPayload(timeoutToken), null);
+  assert.equal(timeoutLaunches.length, 2);
+  const commandWorkDir = `C:\\ProgramData\\Sightline\\Command\\${timeoutToken}`;
+  assert.match(timeoutLaunches[0], new RegExp(`\\$WorkDir = '${commandWorkDir.replace(/\\/g, '\\\\')}'`));
+  assert.ok(timeoutLaunches[1].includes(`Remove-Item -LiteralPath '${commandWorkDir}'`));
+  assert.equal(handleWindowsCommandResult(timeoutToken, { ok: true, exitCode: 0, timedOut: false }).status, 404);
+});
+
 test('Windows scanner timeout cleans up the service and falls back to direct WMI', async () => {
   const launches: string[] = [];
   const launchHosts: string[] = [];
@@ -3575,6 +3676,85 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
       assert.ok(entry);
       assert.match(entry.detail, /WMI profile: Scanner API flow profile · 127\.0\.0\.1 · Requested by Scanner Admin$/);
     }
+
+    const commandDetail = await call('GET', `/api/assets/${asset.id}`);
+    assert.equal(commandDetail.status, 200);
+    assert.equal(commandDetail.json.windowsCommandAvailable, true);
+    const psCommand = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'powershell', command: 'Get-Date' });
+    assert.equal(psCommand.status, 200);
+    assert.equal(psCommand.json.ok, true);
+    assert.equal(psCommand.json.shell, 'powershell');
+    assert.equal(psCommand.json.exitCode, 0);
+    assert.equal(psCommand.json.stdout, 'mock-powershell-output:Get-Date');
+    assert.equal(psCommand.json.stderr, 'mock-stderr');
+    assert.equal(psCommand.json.timedOut, false);
+    assert.equal(psCommand.json.credentialName, 'Scanner API flow profile');
+    assert.equal(psCommand.json.host, '127.0.0.1');
+    assert.equal(psCommand.text.includes('scanner-secret'), false);
+    const cmdCommand = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'cmd', command: 'whoami /all' });
+    assert.equal(cmdCommand.status, 200);
+    assert.equal(cmdCommand.json.shell, 'cmd');
+    assert.equal(cmdCommand.json.stdout, 'mock-cmd-output:whoami /all');
+    const secretCommand = 'Write-Output super-secret-token-123';
+    const secretCommandRes = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'powershell', command: secretCommand });
+    assert.equal(secretCommandRes.status, 200);
+    assert.equal(secretCommandRes.json.stdout, `mock-powershell-output:${secretCommand}`);
+    const badShell = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'bash', command: 'id' });
+    assert.equal(badShell.status, 400);
+    assert.match(badShell.json.error, /Shell must be powershell or cmd/);
+    const emptyCommand = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'powershell', command: '   ' });
+    assert.equal(emptyCommand.status, 400);
+    assert.match(emptyCommand.json.error, /Enter a command to run/);
+    const longCommand = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'powershell', command: 'x'.repeat(4001) });
+    assert.equal(longCommand.status, 400);
+    assert.match(longCommand.json.error, /Command is too long/);
+
+    const commandEvents = readEvents();
+    const commandBootstraps = commandEvents.filter((event) => event.type === 'command-bootstrap');
+    assert.equal(commandBootstraps.length, 3);
+    const firstCommandBootstrap = commandBootstraps[0];
+    assert.equal(firstCommandBootstrap.target, '127.0.0.1');
+    assert.equal(firstCommandBootstrap.base, scannerServer.url);
+    assert.equal(firstCommandBootstrap.workDir, `C:\\ProgramData\\Sightline\\Command\\${firstCommandBootstrap.token}`);
+    const commandDownload = commandEvents.find((event) => event.type === 'command-download' && event.token === firstCommandBootstrap.token);
+    assert.ok(commandDownload);
+    assert.equal(commandDownload.agentStatus, 200);
+    assert.equal(commandDownload.agentHasToken, true);
+    assert.equal(commandDownload.shell, 'powershell');
+    assert.equal(commandDownload.command, 'Get-Date');
+    const commandCallback = commandEvents.find((event) => event.type === 'command-callback' && event.token === firstCommandBootstrap.token);
+    assert.ok(commandCallback);
+    assert.equal(commandCallback.status, 200);
+    assert.equal(commandCallback.ok, true);
+    assert.equal((await call('GET', `/api/windows-command/${firstCommandBootstrap.token}/agent.ps1`)).status, 404);
+    assert.equal((await call('POST', `/api/windows-command/${firstCommandBootstrap.token}/result`, { ok: true, exitCode: 0, timedOut: false })).status, 404);
+
+    const commandActivityDetail = await call('GET', `/api/assets/${asset.id}`);
+    const psActivity = commandActivityDetail.json.activity.find((item: any) => item.title === 'WIN-SCANNER-API command completed');
+    assert.ok(psActivity);
+    assert.match(psActivity.detail, /PowerShell · exit code 0 · 12 ms · discovery WMI profile: Scanner API flow profile · 127\.0\.0\.1 · Requested by Scanner Admin/);
+    assert.equal(commandActivityDetail.text.includes('super-secret-token-123'), false);
+    assert.equal(commandActivityDetail.text.includes('Get-Date'), false);
+
+    const commandViewer = await call('POST', '/api/users', {
+      username: 'windows-command-viewer@example.com', displayName: 'Command Viewer', roleId: 'role_viewer', password: 'Command-Viewer-Password-1!',
+    });
+    assert.equal(commandViewer.status, 201);
+    const commandViewerLogin = await fetch(`${scannerServer.url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'windows-command-viewer@example.com', password: 'Command-Viewer-Password-1!' }),
+    });
+    assert.equal(commandViewerLogin.status, 200);
+    const commandViewerCookie = sessionCookieFrom(commandViewerLogin.headers);
+    assert.ok(commandViewerCookie);
+    const deniedCommand = await fetch(`${scannerServer.url}/api/assets/${asset.id}/windows-command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: commandViewerCookie },
+      body: JSON.stringify({ shell: 'powershell', command: 'whoami' }),
+    });
+    assert.equal(deniedCommand.status, 403);
+    assert.equal((await call('DELETE', `/api/users/${commandViewer.json.user.id}`)).status, 200);
 
     fs.writeFileSync(stateFile, 'power-fail');
     const failedPower = await call('POST', `/api/assets/${asset.id}/power`, { action: 'restart' });

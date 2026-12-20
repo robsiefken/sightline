@@ -2835,6 +2835,24 @@ body::after {
   .ssh-terminal__meta { margin-left: 0; width: 100%; }
 }
 
+/* Windows command runner */
+.command-shell-toggle { display: flex; gap: 8px; flex-wrap: wrap; }
+.command-result { border-radius: 12px; overflow: hidden; background: #081018; border: 1px solid rgba(255, 255, 255, 0.1); color: #e6edf5; }
+.command-result__bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 13px; background: #0d1722; border-bottom: 1px solid rgba(255, 255, 255, 0.08); font-size: 12px; color: #b7c4d2; }
+.command-result__bar strong { color: #e6edf5; }
+.command-result__bar > span:last-child { margin-left: auto; color: #8fa0b3; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
+.command-result__dot { width: 8px; height: 8px; border-radius: 999px; background: #7c8794; flex-shrink: 0; }
+.command-result__dot--ok { background: #9be15d; box-shadow: 0 0 0 3px rgba(155, 225, 93, 0.16); }
+.command-result__dot--warn { background: #f2b84b; box-shadow: 0 0 0 3px rgba(242, 184, 75, 0.16); }
+.command-result__block { padding: 10px 13px; }
+.command-result__block + .command-result__block { border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.command-result__block > span { display: block; margin-bottom: 6px; color: #8fa0b3; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.command-result__block pre { margin: 0; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; line-height: 1.5; color: #e6edf5; }
+.command-result__empty { padding: 12px 13px; color: #8fa0b3; font-size: 12px; }
+@media (max-width: 640px) {
+  .command-result__bar > span:last-child { margin-left: 0; width: 100%; }
+}
+
 /* Reports site breakdown */
 .loc-report--link { display: block; color: inherit; text-decoration: none; border-radius: 8px; }
 .loc-report--link:hover .loc-report__top > span:first-child { text-decoration: underline; }

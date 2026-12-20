@@ -90,8 +90,10 @@ import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
 import { lookupTool, checkPortTool, pingTool, tracerouteTool, urlStatusTool, whoisTool } from './network-tools';
 import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/runtime';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
+import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsCommandShell } from './collectors/windows-command';
 import { normalizeMemoryModules } from './collectors/wmi';
 import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable } from './ssh-terminal';
+import { isWindowsCommandAvailable, runAssetWindowsCommand, WindowsCommandError } from './windows-command';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -272,6 +274,24 @@ app.post('/api/windows-scanner/:token/result', (req, res) => {
   res.json({ ok: true });
 });
 
+// The temporary Windows command agent downloads its script and posts results here.
+// These routes use one-time deployment tokens because the agent has no sign-in session.
+app.get('/api/windows-command/:token/agent.ps1', (req, res) => {
+  const script = getWindowsCommandPayload(String(req.params.token));
+  if (!script) throw new HttpError(404, 'Command agent not found or expired.');
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('text/plain; charset=utf-8').send(script);
+});
+
+app.post('/api/windows-command/:token/result', (req, res) => {
+  const outcome = handleWindowsCommandResult(String(req.params.token), req.body);
+  if (outcome.error) {
+    res.status(outcome.status).json({ error: outcome.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 app.use('/api', requireAuth);
 
 // ── Account ──────────────────────────────────────────────────
@@ -428,7 +448,15 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   const activity = listActivity(200).filter((a) => a.assetId === asset.id).slice(0, 10);
   const lastScan = asset.lastScanId ? getScan(asset.lastScanId) : null;
   const manualState = getAssetManualState(asset.id);
-  res.json({ asset, findings, activity, lastScan, sshTerminalAvailable: isSshTerminalAvailable(asset.id), ...manualState });
+  res.json({
+    asset,
+    findings,
+    activity,
+    lastScan,
+    sshTerminalAvailable: isSshTerminalAvailable(asset.id),
+    windowsCommandAvailable: isWindowsCommandAvailable(asset.id),
+    ...manualState,
+  });
 });
 
 app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
@@ -681,6 +709,60 @@ app.post('/api/assets/:id/power', requirePermission('inventory.manage'), asyncRo
       addActivity('asset', `${label} request failed for ${existing.hostname}`, withActivityActor(message.slice(0, 240), req, 'Requested by'), existing.id);
     }
     throw new HttpError(err instanceof WindowsPowerActionError ? err.status : 502, message);
+  }
+}));
+
+const COMMAND_SHELL_LABELS: Record<WindowsCommandShell, string> = { powershell: 'PowerShell', cmd: 'Command Prompt' };
+
+app.post('/api/assets/:id/windows-command', requirePermission('inventory.manage'), asyncRoute(async (req, res) => {
+  const existing = getAsset(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Asset not found.');
+  if (!/windows/i.test(`${existing.os ?? ''} ${existing.osVersion ?? ''}`)) {
+    throw new HttpError(400, 'Commands are only available for Windows computers.');
+  }
+  if (existing.isDemo) throw new HttpError(400, 'Sample assets cannot run commands. Scan a real Windows computer first.');
+  const shell = str(req.body?.shell, 20) as WindowsCommandShell;
+  if (shell !== 'powershell' && shell !== 'cmd') {
+    throw new HttpError(400, 'Shell must be powershell or cmd.');
+  }
+  const command = typeof req.body?.command === 'string' ? req.body.command : '';
+  if (!command.trim()) throw new HttpError(400, 'Enter a command to run.');
+  if (command.length > 4000) throw new HttpError(400, 'Command is too long. Use 4000 characters or fewer.');
+  if (command.includes('\u0000')) throw new HttpError(400, 'Command contains an unsupported character.');
+  const targetInput = (existing.ip || existing.hostname || '').trim();
+  if (!targetInput) throw new HttpError(400, 'This asset has no IP address or hostname to connect to.');
+  let target: string;
+  try {
+    const resolved = await resolveTargets(targetInput, {
+      privateOnly: true,
+      privateMessage: 'Commands are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
+    });
+    if (resolved.kind === 'cidr' || resolved.kind === 'range') {
+      throw new Error('Enter a single target IPv4 address or hostname for this command.');
+    }
+    target = resolved.targets[0];
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : 'Could not resolve the asset address.');
+  }
+  try {
+    const result = await runAssetWindowsCommand(existing, target, shell, command);
+    const shellLabel = COMMAND_SHELL_LABELS[shell];
+    const outcome = result.timedOut ? 'timed out' : `exit code ${result.exitCode}`;
+    const title = result.timedOut ? `${existing.hostname} command timed out` : `${existing.hostname} command completed`;
+    addActivity(
+      'asset',
+      title,
+      withActivityActor(`${shellLabel} · ${outcome} · ${result.durationMs} ms · discovery WMI profile: ${result.credentialName}${existing.ip ? ` · ${existing.ip}` : ''}`, req, 'Requested by'),
+      existing.id,
+    );
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof WindowsCommandError && err.status !== 502) {
+      throw new HttpError(err.status, message);
+    }
+    addActivity('asset', `${existing.hostname} command failed`, withActivityActor(message.slice(0, 240), req, 'Requested by'), existing.id);
+    throw new HttpError(err instanceof WindowsCommandError ? err.status : 502, message);
   }
 }));
 

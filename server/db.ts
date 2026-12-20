@@ -366,6 +366,9 @@ export function initSchema(): void {
   if (!assetColumns.some((column) => column.name === 'ssh_credential_id')) {
     db.exec('ALTER TABLE assets ADD COLUMN ssh_credential_id TEXT');
   }
+  if (!assetColumns.some((column) => column.name === 'wmi_credential_id')) {
+    db.exec('ALTER TABLE assets ADD COLUMN wmi_credential_id TEXT');
+  }
 
   const userColumns = db.prepare('PRAGMA table_info(users)').all() as Row[];
   if (!userColumns.some((column) => column.name === 'theme')) {
@@ -751,6 +754,16 @@ export function setAssetSshCredentialId(assetId: string, credentialId: string): 
 export function getAssetSshCredentialId(assetId: string): string | null {
   const row = db.prepare('SELECT ssh_credential_id FROM assets WHERE id = ?').get(assetId) as Row | undefined;
   return row?.ssh_credential_id ?? null;
+}
+
+/** Remember which WMI credential profile successfully discovered this asset. */
+export function setAssetWmiCredentialId(assetId: string, credentialId: string): void {
+  db.prepare('UPDATE assets SET wmi_credential_id = ? WHERE id = ?').run(credentialId, assetId);
+}
+
+export function getAssetWmiCredentialId(assetId: string): string | null {
+  const row = db.prepare('SELECT wmi_credential_id FROM assets WHERE id = ?').get(assetId) as Row | undefined;
+  return row?.wmi_credential_id ?? null;
 }
 
 export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null, additionalIps: string[] = []): Asset | null {

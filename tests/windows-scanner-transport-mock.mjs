@@ -12,7 +12,7 @@ function appendEvent(event) {
 function scenario() {
   try {
     const value = fs.readFileSync(stateFile, 'utf8').trim();
-    return value === 'timeout' || value === 'power-fail' ? value : 'success';
+    return ['timeout', 'power-fail', 'command-fail', 'command-timeout', 'command-exit'].includes(value) ? value : 'success';
   } catch {
     return 'success';
   }
@@ -161,6 +161,61 @@ async function runBootstrap(script, target) {
   appendEvent({ type: 'callback', token, status: resultRes.status });
 }
 
+async function runCommandBootstrap(script, target) {
+  const token = scriptField(script, 'Token');
+  const base = scriptField(script, 'BaseUrl');
+  const workDir = scriptField(script, 'WorkDir');
+  appendEvent({ type: 'command-bootstrap', target, token, base, workDir });
+  if (scenario() === 'timeout') return;
+
+  const agentRes = await fetch(`${base}/api/windows-command/${token}/agent.ps1`);
+  const agentText = await agentRes.text();
+  const shell = scriptField(agentText, 'Shell');
+  const commandBase64 = scriptField(agentText, 'CommandBase64') ?? '';
+  const command = commandBase64 ? Buffer.from(commandBase64, 'base64').toString('utf8') : null;
+  appendEvent({
+    type: 'command-download',
+    token,
+    agentStatus: agentRes.status,
+    agentHasToken: agentText.includes(token),
+    shell,
+    command,
+  });
+
+  const resultUrl = `${base}/api/windows-command/${token}/result`;
+  if (scenario() === 'command-fail') {
+    const failRes = await fetch(resultUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ok: false, shell, error: 'mock command agent failure' }),
+    });
+    appendEvent({ type: 'command-callback', token, status: failRes.status, ok: false });
+    return;
+  }
+  const body = scenario() === 'command-timeout'
+    ? { ok: true, shell, exitCode: null, stdout: 'partial-output', stderr: '', timedOut: true, durationMs: 42 }
+    : {
+      ok: true,
+      shell,
+      exitCode: scenario() === 'command-exit' ? 3 : 0,
+      stdout: `mock-${shell}-output:${command}`,
+      stderr: 'mock-stderr',
+      timedOut: false,
+      durationMs: 12,
+    };
+  const resultRes = await fetch(resultUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  appendEvent({ type: 'command-callback', token, status: resultRes.status, ok: true });
+}
+
+function recordCommandCleanup(script, target) {
+  const workDir = /Remove-Item -LiteralPath '([^']+)'/.exec(script)?.[1] ?? null;
+  appendEvent({ type: 'command-cleanup', target, workDir, hasRemove: script.includes('Remove-Item') });
+}
+
 function recordCleanup(script, target) {
   const serviceName = /& sc\.exe stop '([^']+)'/.exec(script)?.[1] ?? null;
   const workDir = /Remove-Item -LiteralPath '([^']+)'/.exec(script)?.[1] ?? null;
@@ -181,12 +236,18 @@ function isDirectQuery(script) {
 
 async function runRemoteScript(script, target) {
   if (!script) return;
+  if (script.includes('/api/windows-command/') && script.includes('$AgentUrl')) {
+    await runCommandBootstrap(script, target);
+    return;
+  }
   if (script.includes('$Token') && script.includes('New-Service -Name $ServiceName')) {
     await runBootstrap(script, target);
     return;
   }
   if (script.includes("& sc.exe stop '")) {
     recordCleanup(script, target);
+  } else if (script.includes('Remove-Item -LiteralPath') && script.includes('Sightline\\Command')) {
+    recordCommandCleanup(script, target);
   }
 }
 

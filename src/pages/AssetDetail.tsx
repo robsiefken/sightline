@@ -10,6 +10,7 @@ import {
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { SshTerminalModal } from '../components/SshTerminalModal';
+import { WindowsCommandModal } from '../components/WindowsCommandModal';
 import {
   AssetTypeIcon, CriticalityPill, EmptyState, Field, InlineNotice, Modal, PageSkeleton, SeverityBadge, SourceIcon, Spinner,
   StatusPill, TYPE_COLORS, cx,
@@ -307,6 +308,7 @@ export function AssetDetail() {
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerError, setPowerError] = useState<string | null>(null);
   const [sshOpen, setSshOpen] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
 
   function load(showSpinner = false) {
     if (!id) return;
@@ -539,6 +541,11 @@ export function AssetDetail() {
           {canEdit && data.sshTerminalAvailable && (
             <button type="button" className="btn btn--lime" onClick={() => setSshOpen(true)} title={`Open an SSH terminal to ${asset.hostname}`}>
               <Terminal size={15} /> SSH terminal
+            </button>
+          )}
+          {canEdit && data.windowsCommandAvailable && (
+            <button type="button" className="btn btn--lime" onClick={() => setCommandOpen(true)} title={`Run a command on ${asset.hostname}`}>
+              <Terminal size={15} /> Run command
             </button>
           )}
           {webUrl && (
@@ -1242,6 +1249,10 @@ export function AssetDetail() {
 
       {sshOpen && canEdit && data.sshTerminalAvailable && (
         <SshTerminalModal assetId={asset.id} hostname={asset.hostname} onClose={() => setSshOpen(false)} />
+      )}
+
+      {commandOpen && canEdit && data.windowsCommandAvailable && (
+        <WindowsCommandModal assetId={asset.id} hostname={asset.hostname} onClose={() => setCommandOpen(false)} />
       )}
 
       {editDeviceOpen && canEditAll && (

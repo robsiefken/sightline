@@ -98,6 +98,14 @@ The action uses a saved real WMI credential profile. Sightline uses the WMI prof
 
 The action calls `Win32_OperatingSystem.Win32Shutdown` with flags 0 (log out the current user), 1 (shut down) or 2 (restart). It does not force close apps. Save open work on the target before you use these buttons.
 
+### Windows command runner
+
+For a Windows computer or server discovered with WMI, the asset page header has a **Run command** button. Users need the edit assets permission to see and use it. Sample assets, non-Windows assets and assets without a saved WMI discovery credential cannot use it.
+
+The command runs locally on the target through a temporary Windows command agent. Sightline starts the agent over WMI with the saved WMI credential used during discovery for that asset. The agent downloads a one-time PowerShell script, runs the command under that discovery account, posts the output back to Sightline and removes its files. It does not install a Windows service and does not run the command as `LocalSystem`. Sightline saves the WMI profile that succeeds during a live scan. For older assets, it recovers the WMI profile from the last scan.
+
+Choose **PowerShell** or **Command Prompt**, enter one command and select **Run command**. The asset page shows the exit code, duration, standard output and standard error. The command runs non-interactively and stops when the timeout expires. Standard output and standard error are limited to 64 KB each. The default timeout is 60 seconds. Set `SIGHTLINE_WINDOWS_COMMAND_TIMEOUT_MS` to change it, up to 300000 ms. The target must reach the Sightline callback URL, as with the temporary Windows scanner service. Sightline records the shell, exit code or timeout, duration and discovery profile in the asset activity, but not the command text or output. Commands can change files, services and settings on the target.
+
 ### Pending restart
 
 For Windows assets, Sightline checks common restart flags during WMI collection. The Assets page has a **Category** filter for device groups such as Computers, Network equipment, Printers, IoT and sensors, Storage and Unclassified. It also has a **Pending restart** filter and a **Restart** column to find computers that need a restart. The asset page shows if a restart is pending and marks it **Required** or **Optional**. **Required** means Windows Update or Windows servicing needs a restart, or a computer name or domain join change waits for a restart. **Optional** means only file replacement or removal operations wait for the next restart. The System profile card shows each reason and when Sightline ran the check. The check reads registry values only. It does not change the target.
@@ -284,7 +292,7 @@ PORT=8080 SIGHTLINE_DATA_DIR=/var/lib/sightline npm start
 - Live scans and scheduled live scans accept an IPv4 address, an IPv4 range or CIDR block, or a hostname or FQDN. Demo scans also accept these targets.
 - Sightline resolves a hostname with DNS and uses only its IPv4 addresses. The name must resolve. If the scan is live, every resolved address must be inside the allowed private ranges. Sightline resolves the name again when the scan starts and checks each address again. A DNS failure or public address stops the scan with a clear error.
 - Targets and resolved addresses must be inside these ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8` or `169.254.0.0/16`. Public addresses are rejected.
-- Sightline sends read-only inventory queries. Windows scans temporarily install a local scanner service on the target, return data, then remove the service and its files. If the temporary scanner cannot run, Sightline falls back to direct WMI queries.
+- Sightline sends read-only inventory queries. Windows scans temporarily install a local scanner service on the target, return data, then remove the service and its files. If the temporary scanner cannot run, Sightline falls back to direct WMI queries. The Windows command runner is the only feature that runs user-entered commands on a target. It uses a temporary agent and the discovery account, and only users with edit assets permission can use it.
 - Demo lab mode sends no packets. It creates synthetic results and accepts any IPv4 target.
 
 ## Enable WMI on Linux with Impacket

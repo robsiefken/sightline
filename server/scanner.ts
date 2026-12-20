@@ -18,6 +18,7 @@ import {
   nowIso,
   refreshCloudAssetCount,
   setAssetSshCredentialId,
+  setAssetWmiCredentialId,
   setFindingStatus,
   touchCredential,
   updateCloudAccount,
@@ -277,6 +278,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
 
   // Phase 3: WMI collection for Windows candidates
   let skippedNoCreds = 0;
+  const wmiCredentialByIp = new Map<string, string>();
   if (protocols.has('wmi')) {
     const winCandidates = [...candidates.values()].filter((c) => {
       const ports = new Set((c.openPorts ?? []).map((p) => p.port));
@@ -331,7 +333,10 @@ async function runLiveScan(scan: Scan): Promise<void> {
           }
         });
         for (const r of wmiResults) {
-          if (r.fact) candidates.set(r.cand.ip!, mergeFacts(r.cand, r.fact, 'wmi'));
+          if (r.fact) {
+            wmiCredentialByIp.set(r.cand.ip!, wmiEntry.credential.id);
+            candidates.set(r.cand.ip!, mergeFacts(r.cand, r.fact, 'wmi'));
+          }
         }
         await log(scanId, `Windows inventory returned for ${wmiOk} of ${winCandidates.length} host${winCandidates.length === 1 ? '' : 's'} (${scannerOk} local scanner, ${directOk} direct WMI)`, wmiOk ? 'info' : 'warn');
       }
@@ -393,6 +398,8 @@ async function runLiveScan(scan: Scan): Promise<void> {
     const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId);
     const sshCredentialId = sshCredentialByIp.get(fact.ip);
     if (sshCredentialId) setAssetSshCredentialId(asset.id, sshCredentialId);
+    const wmiCredentialId = wmiCredentialByIp.get(fact.ip);
+    if (wmiCredentialId) setAssetWmiCredentialId(asset.id, wmiCredentialId);
     if (seenIds.has(asset.id)) continue;
     seenIds.add(asset.id);
     if (created) {

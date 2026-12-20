@@ -524,20 +524,25 @@ app.patch('/api/assets/bulk', requirePermission('inventory.manage'), (req, res) 
   const assetIds: string[] = Array.from(new Set(rawAssetIds.map((value: unknown) => (value as string).trim())));
   if (assetIds.length === 0) throw new HttpError(400, 'Select at least one asset.');
   if (assetIds.length > 500) throw new HttpError(400, 'Select 500 assets or fewer.');
-  const siteId = typeof body.siteId === 'string' ? body.siteId.trim() : '';
+  const rawSiteId: unknown = body.siteId;
+  if (rawSiteId !== null && typeof rawSiteId !== 'string') {
+    throw new HttpError(400, 'Choose a valid site, or null to set assets to Unassigned.');
+  }
+  const siteId = typeof rawSiteId === 'string' ? rawSiteId.trim() : '';
   const site = siteId ? getSite(siteId) : null;
-  if (!site) throw new HttpError(400, 'Choose a valid site.');
+  if (rawSiteId !== null && !site) throw new HttpError(400, 'Choose a valid site, or null to set assets to Unassigned.');
+  const targetSiteId = site?.id ?? null;
   const assets = assetIds.map((id) => getAsset(id));
   if (assets.some((asset) => !asset)) throw new HttpError(404, 'Asset not found.');
   let updated = 0;
   for (const existing of assets) {
-    if (!existing || (existing.siteId ?? null) === site.id) continue;
-    const next = updateAssetDetails(existing.id, { siteId: site.id });
+    if (!existing || (existing.siteId ?? null) === targetSiteId) continue;
+    const next = updateAssetDetails(existing.id, { siteId: targetSiteId });
     if (!next) continue;
     updated += 1;
     addActivity('asset', `${existing.hostname} updated`, withActivityActor(describeAssetChanges(['siteId'], existing, next), req), existing.id);
   }
-  res.json({ ok: true, updated, site: { id: site.id, name: site.name } });
+  res.json({ ok: true, updated, site: site ? { id: site.id, name: site.name } : null });
 });
 
 app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) => {

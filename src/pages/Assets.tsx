@@ -171,22 +171,25 @@ export function Assets() {
     setBulkSiteId('');
   }
 
-  async function assignSelectedSite() {
+  async function updateSelectedSite() {
     if (!bulkSiteId || selectedIds.size === 0 || bulkSaving) return;
+    const unassign = bulkSiteId === 'unassigned';
     setBulkSaving(true);
     try {
-      const res = await apiPatch<{ ok: boolean; updated: number; site: { id: string; name: string } }>('/api/assets/bulk', {
+      const res = await apiPatch<{ ok: boolean; updated: number; site: { id: string; name: string } | null }>('/api/assets/bulk', {
         assetIds: Array.from(selectedIds),
-        siteId: bulkSiteId,
+        siteId: unassign ? null : bulkSiteId,
       });
+      const target = unassign ? 'Unassigned' : res.site?.name ?? 'the selected site';
+      const countLabel = `${res.updated} asset${res.updated === 1 ? '' : 's'}`;
       const message = res.updated > 0
-        ? `${res.updated} asset${res.updated === 1 ? '' : 's'} assigned to ${res.site.name}.`
-        : `Selected assets are already assigned to ${res.site.name}.`;
+        ? unassign ? `${countLabel} set to Unassigned.` : `${countLabel} assigned to ${target}.`
+        : unassign ? 'Selected assets are already Unassigned.' : `Selected assets are already assigned to ${target}.`;
       toast(message, 'success');
       clearSelection();
       bumpRefresh();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not assign the selected assets.', 'error');
+      toast(err instanceof Error ? err.message : 'Could not update the selected assets.', 'error');
     } finally {
       setBulkSaving(false);
     }
@@ -363,9 +366,10 @@ export function Assets() {
                 <div className="bulk-bar__actions">
                   {meta.sites.length > 0 ? (
                     <label className="filter-select filter-select--site bulk-bar__site">
-                      <span className="sr-only">Assign selected assets to site</span>
-                      <select value={bulkSiteId} onChange={(e) => setBulkSiteId(e.target.value)} disabled={bulkSaving} aria-label="Assign selected assets to site">
+                      <span className="sr-only">Change site for selected assets</span>
+                      <select value={bulkSiteId} onChange={(e) => setBulkSiteId(e.target.value)} disabled={bulkSaving} aria-label="Change site for selected assets">
                         <option value="">Assign to site…</option>
+                        <option value="unassigned">Unassigned</option>
                         {meta.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                       </select>
                     </label>
@@ -373,8 +377,8 @@ export function Assets() {
                     <span className="bulk-bar__hint">No sites yet. <Link to="/settings" className="link-btn">Add a site in Settings</Link></span>
                   )}
                   {meta.sites.length > 0 && (
-                    <button type="button" className="btn btn--primary btn--sm" disabled={!bulkSiteId || bulkSaving} onClick={() => void assignSelectedSite()}>
-                      {bulkSaving ? 'Assigning…' : 'Assign site'}
+                    <button type="button" className="btn btn--primary btn--sm" disabled={!bulkSiteId || bulkSaving} onClick={() => void updateSelectedSite()}>
+                      {bulkSaving ? 'Saving…' : bulkSiteId === 'unassigned' ? 'Set Unassigned' : 'Assign site'}
                     </button>
                   )}
                   <button type="button" className="btn btn--ghost btn--sm" disabled={bulkSaving} onClick={clearSelection}>Clear selection</button>

@@ -2625,6 +2625,15 @@ test('assets can be assigned to a site in bulk', async () => {
     const badSite = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0]], siteId: 'site_missing' }, adminCookie);
     assert.equal(badSite.status, 400);
     assert.match(badSite.json.error, /Choose a valid site/);
+    const missingSite = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0]] }, adminCookie);
+    assert.equal(missingSite.status, 400);
+    assert.match(missingSite.json.error, /Choose a valid site/);
+    const blankSite = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0]], siteId: '   ' }, adminCookie);
+    assert.equal(blankSite.status, 400);
+    assert.match(blankSite.json.error, /Choose a valid site/);
+    const wrongSiteType = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0]], siteId: 42 }, adminCookie);
+    assert.equal(wrongSiteType.status, 400);
+    assert.match(wrongSiteType.json.error, /Choose a valid site/);
     const empty = await request('PATCH', '/api/assets/bulk', { assetIds: [], siteId }, adminCookie);
     assert.equal(empty.status, 400);
     const missing = await request('PATCH', '/api/assets/bulk', { assetIds: [assetIds[0], 'ast_missing'], siteId }, adminCookie);
@@ -2645,6 +2654,21 @@ test('assets can be assigned to a site in bulk', async () => {
     const again = await request('PATCH', '/api/assets/bulk', { assetIds, siteId }, adminCookie);
     assert.equal(again.status, 200);
     assert.equal(again.json.updated, 0);
+
+    const unassigned = await request('PATCH', '/api/assets/bulk', { assetIds, siteId: null }, adminCookie);
+    assert.equal(unassigned.status, 200);
+    assert.equal(unassigned.json.ok, true);
+    assert.equal(unassigned.json.updated, 2);
+    assert.equal(unassigned.json.site, null);
+    for (const original of originals) {
+      const detail = await request('GET', `/api/assets/${original.id}`, undefined, adminCookie);
+      assert.equal(detail.json.asset.siteId, null);
+      assert.equal(detail.json.asset.siteName, null);
+      assert.ok(detail.json.activity.some((entry: any) => entry.title === `${detail.json.asset.hostname} updated` && entry.detail.includes('Site:')));
+    }
+    const alreadyUnassigned = await request('PATCH', '/api/assets/bulk', { assetIds, siteId: null }, adminCookie);
+    assert.equal(alreadyUnassigned.status, 200);
+    assert.equal(alreadyUnassigned.json.updated, 0);
   } finally {
     for (const original of originals) {
       await request('PATCH', `/api/assets/${original.id}`, { siteId: original.siteId }, adminCookie);

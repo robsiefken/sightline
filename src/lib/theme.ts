@@ -1,9 +1,11 @@
 import type { Theme } from '../../shared/auth';
 
+export const THEME_STORAGE_PREFIX = 'sightline:theme:';
+
 export const THEME_STORAGE = {
-  last: 'sightline:theme:last',
-  lastUser: 'sightline:theme:last-user',
-  user: (userId: string) => `sightline:theme:user:${userId}`,
+  last: `${THEME_STORAGE_PREFIX}last`,
+  lastUser: `${THEME_STORAGE_PREFIX}last-user`,
+  user: (userId: string) => `${THEME_STORAGE_PREFIX}user:${userId}`,
 } as const;
 
 export function isTheme(value: unknown): value is Theme {

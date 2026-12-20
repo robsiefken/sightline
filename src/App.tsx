@@ -20,7 +20,7 @@ import { UsersRoles } from './pages/UsersRoles';
 import { WebsiteMonitors } from './pages/WebsiteMonitors';
 import { NetworkTools } from './pages/NetworkTools';
 import { SharedContacts } from './pages/SharedContacts';
-import { applyTheme, cacheTheme, readCachedTheme } from './lib/theme';
+import { applyTheme, cacheTheme, readCachedTheme, THEME_STORAGE_PREFIX } from './lib/theme';
 
 interface ToastItem { id: number; message: string; kind: ToastKind }
 
@@ -64,6 +64,25 @@ export default function App() {
     if (userId) cacheTheme(userId, result.theme);
     setTheme(result.theme);
     setAuth((prev) => (prev.user ? { ...prev, user: { ...prev.user, theme: result.theme } } : prev));
+  }, [userId]);
+
+  // Another tab saved a theme: apply it here too so all open tabs match.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && !event.key.startsWith(THEME_STORAGE_PREFIX)) return;
+      const nextTheme = readCachedTheme(userId);
+      applyTheme(nextTheme);
+      setTheme(nextTheme);
+      if (userId) {
+        setAuth((prev) => (
+          prev.user && prev.user.id === userId && prev.user.theme !== nextTheme
+            ? { ...prev, user: { ...prev.user, theme: nextTheme } }
+            : prev
+        ));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [userId]);
 
   useEffect(() => {

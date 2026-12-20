@@ -911,3 +911,42 @@
   backdrop-filter: none;
   background: linear-gradient(145deg, rgba(255, 255, 255, 0.84), rgba(244, 251, 249, 0.64));
 }
+
+/* Other large card pages skip blur in Light mode so scrolling stays smooth. */
+:root[data-theme="light"] .reports-page .card,
+:root[data-theme="light"] .discovery .quick-card,
+:root[data-theme="light"] .discovery .schedule-card,
+:root[data-theme="light"] .asset-detail .card,
+:root[data-theme="light"] .findings-page .filter-card,
+:root[data-theme="light"] .findings-page .sev-card:not(.sev-card--active) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(130% 110% at 0% 0%, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.20) 46%, transparent 62%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.74), rgba(244, 251, 249, 0.58) 54%, rgba(226, 244, 242, 0.60));
+}
+:root[data-theme="light"] .findings-page .sev-card--active {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(130% 110% at 0% 0%, rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.20) 48%, transparent 64%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.80) 25%, color-mix(in srgb, var(--sev-bg) 86%, transparent));
+}
+:root[data-theme="light"] .reports-page .report-banner,
+:root[data-theme="light"] .discovery .scan-console,
+:root[data-theme="light"] .asset-detail .asset-hero {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(380px 220px at 96% 0%, rgba(200, 238, 74, 0.32), transparent 68%),
+    radial-gradient(120% 100% at 0% 0%, rgba(255, 255, 255, 0.18), transparent 48%),
+    linear-gradient(145deg, rgba(16, 54, 64, 0.94), rgba(8, 32, 40, 0.90));
+}
+:root[data-theme="light"] .reports-page .btn--secondary,
+:root[data-theme="light"] .discovery .btn--secondary,
+:root[data-theme="light"] .asset-detail .btn--secondary,
+:root[data-theme="light"] .findings-page .btn--secondary {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.84), rgba(244, 251, 249, 0.64));
+}

@@ -462,7 +462,10 @@ export function Layout() {
                             <XCircle size={14} />
                             <div>
                               <strong>{monitor.name} is down</strong>
-                              <span>{monitor.error ? `${monitor.error} · ${monitor.url}` : monitor.url}</span>
+                              <span>
+                                {monitor.error ? `${monitor.error} · ` : ''}
+                                <a className="alerts-menu__url" href={monitor.url} target="_blank" rel="noopener noreferrer">{monitor.url}</a>
+                              </span>
                             </div>
                           </div>
                         ))}
@@ -471,19 +474,31 @@ export function Layout() {
                     {certWarnings.length > 0 && (
                       <div className="alerts-menu__certs" role="group" aria-label="SSL certificate warnings">
                         {certStatuses.map(({ cert, status }) => (
-                          <button
-                            type="button"
+                          <div
                             role="menuitem"
+                            tabIndex={0}
                             className={cx('alerts-menu__cert-row', status.tone === 'danger' && 'alerts-menu__cert-row--danger')}
                             key={cert.id}
-                            onClick={() => { setAlertsOpen(false); navigate('/monitors'); }}
+                            onClick={(event) => {
+                              if ((event.target as HTMLElement).closest('a')) return;
+                              setAlertsOpen(false);
+                              navigate('/monitors');
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.target !== event.currentTarget) return;
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                setAlertsOpen(false);
+                                navigate('/monitors');
+                              }
+                            }}
                           >
                             <ShieldAlert size={14} />
                             <div>
                               <strong>{cert.name}: {status.title}</strong>
-                              <span>{cert.url} · {status.detail}</span>
+                              <span><a className="alerts-menu__url" href={cert.url} target="_blank" rel="noopener noreferrer">{cert.url}</a> · {status.detail}</span>
                             </div>
-                          </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -512,22 +527,34 @@ export function Layout() {
                             : 'No website alerts yet. Sightline posts a notice here when a monitor goes down, recovers, or has an SSL certificate that needs attention.'}
                         </p>
                       ) : monitorAlerts.slice(0, 12).map((alert) => (
-                        <button
-                          type="button"
+                        <div
                           role="menuitem"
+                          tabIndex={0}
                           className="alerts-menu__item"
                           key={alert.id}
-                          onClick={() => { setAlertsOpen(false); navigate('/monitors'); }}
+                          onClick={(event) => {
+                            if ((event.target as HTMLElement).closest('a')) return;
+                            setAlertsOpen(false);
+                            navigate('/monitors');
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget) return;
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              setAlertsOpen(false);
+                              navigate('/monitors');
+                            }
+                          }}
                         >
                           <span className={cx('alerts-menu__icon', alert.kind === 'down' && 'alerts-menu__icon--down')}>
                             {alert.kind === 'down' ? <XCircle size={14} /> : <CheckCircle2 size={14} />}
                           </span>
                           <span className="alerts-menu__main">
                             <strong>{alert.kind === 'down' ? `Down: ${alert.name}` : `Recovered: ${alert.name}`}</strong>
-                            <span>{alert.url} · {alert.detail}</span>
+                            <span><a className="alerts-menu__url" href={alert.url} target="_blank" rel="noopener noreferrer">{alert.url}</a> · {alert.detail}</span>
                           </span>
                           <time title={formatDateTime(alert.createdAt)}>{timeAgo(alert.createdAt)}</time>
-                        </button>
+                        </div>
                       ))}
                     </div>
                   </div>

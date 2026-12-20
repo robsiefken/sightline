@@ -550,12 +550,12 @@ export function NetworkTools() {
               <div className="tool-result__rows">
                 <div className="tool-result__row">
                   <span>Requested URL</span>
-                  <strong className="mono">{urlResult.url}</strong>
+                  <strong className="mono"><a className="tool-result__url" href={urlResult.url} target="_blank" rel="noopener noreferrer">{urlResult.url}</a></strong>
                 </div>
                 {urlResult.finalUrl && urlResult.finalUrl !== urlResult.url && (
                   <div className="tool-result__row">
                     <span>Final URL</span>
-                    <strong className="mono">{urlResult.finalUrl}</strong>
+                    <strong className="mono"><a className="tool-result__url" href={urlResult.finalUrl} target="_blank" rel="noopener noreferrer">{urlResult.finalUrl}</a></strong>
                   </div>
                 )}
                 <div className="tool-result__row">

@@ -1979,6 +1979,65 @@ test('signed-in users can change their own password without users.manage', async
   assert.equal(row.enabled, true);
 });
 
+test('users can switch their own theme and keep separate theme settings', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const first = await api('POST', '/api/users', {
+    username: 'theme.alpha@example.com', displayName: 'Theme Alpha', roleId: 'role_viewer', password: 'Theme-Alpha-Password-1!',
+  });
+  assert.equal(first.status, 201);
+  const second = await api('POST', '/api/users', {
+    username: 'theme.beta@example.com', displayName: 'Theme Beta', roleId: 'role_viewer', password: 'Theme-Beta-Password-1!',
+  });
+  assert.equal(second.status, 201);
+  const firstId = first.json.user.id;
+  const secondId = second.json.user.id;
+  const firstCookie = await loginCookie('theme.alpha@example.com', 'Theme-Alpha-Password-1!');
+  const secondCookie = await loginCookie('theme.beta@example.com', 'Theme-Beta-Password-1!');
+
+  try {
+    const anon = await request('PATCH', '/api/account/theme', { theme: 'light' }, '');
+    assert.equal(anon.status, 401);
+    assert.match(anon.json.error, /Sign in to continue/);
+
+    // New users start on Dark Mode.
+    assert.equal((await request('GET', '/api/auth/status', undefined, firstCookie)).json.user.theme, 'dark');
+    assert.equal((await request('GET', '/api/auth/status', undefined, secondCookie)).json.user.theme, 'dark');
+
+    for (const body of [{}, { theme: 'sepia' }, { theme: 'Dark' }, { theme: '' }, { theme: 'light ' }, { theme: 1 }]) {
+      const invalid = await request('PATCH', '/api/account/theme', body, firstCookie);
+      assert.equal(invalid.status, 400);
+      assert.match(invalid.json.error, /Choose a valid theme/);
+    }
+    assert.equal((await request('GET', '/api/auth/status', undefined, firstCookie)).json.user.theme, 'dark');
+
+    // First user switches to Light mode. Extra body fields cannot change the second user.
+    const light = await request('PATCH', '/api/account/theme', { theme: 'light', userId: secondId }, firstCookie);
+    assert.equal(light.status, 200);
+    assert.deepEqual(light.json, { ok: true, theme: 'light' });
+    assert.equal((await request('GET', '/api/auth/status', undefined, firstCookie)).json.user.theme, 'light');
+    assert.equal((await request('GET', '/api/auth/status', undefined, secondCookie)).json.user.theme, 'dark');
+
+    // Second user switches independently; the first user stays on Light mode.
+    const secondLight = await request('PATCH', '/api/account/theme', { theme: 'light' }, secondCookie);
+    assert.equal(secondLight.status, 200);
+    assert.deepEqual(secondLight.json, { ok: true, theme: 'light' });
+    const firstDark = await request('PATCH', '/api/account/theme', { theme: 'dark' }, firstCookie);
+    assert.equal(firstDark.status, 200);
+    assert.deepEqual(firstDark.json, { ok: true, theme: 'dark' });
+    assert.equal((await request('GET', '/api/auth/status', undefined, firstCookie)).json.user.theme, 'dark');
+    assert.equal((await request('GET', '/api/auth/status', undefined, secondCookie)).json.user.theme, 'light');
+
+    // The saved theme remains after a new sign-in.
+    const firstAgain = await loginCookie('theme.alpha@example.com', 'Theme-Alpha-Password-1!');
+    const secondAgain = await loginCookie('theme.beta@example.com', 'Theme-Beta-Password-1!');
+    assert.equal((await request('GET', '/api/auth/status', undefined, firstAgain)).json.user.theme, 'dark');
+    assert.equal((await request('GET', '/api/auth/status', undefined, secondAgain)).json.user.theme, 'light');
+  } finally {
+    assert.equal((await request('DELETE', `/api/users/${firstId}`, undefined, adminCookie)).status, 200);
+    assert.equal((await request('DELETE', `/api/users/${secondId}`, undefined, adminCookie)).status, 200);
+  }
+});
+
 test('sign-in normalizes email case and keeps legacy usernames working', async () => {
   const created = await api('POST', '/api/users', {
     username: '  Case.User@Example.COM  ', displayName: 'Case User', roleId: 'role_viewer', password: 'Case-Password-1!',

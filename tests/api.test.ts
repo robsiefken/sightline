@@ -2133,6 +2133,52 @@ test('sites can be managed and assigned to assets', async () => {
   }
 });
 
+test('users without users.manage cannot add, rename or delete sites', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let siteId: string | null = null;
+  let userId: string | null = null;
+  try {
+    const created = await request('POST', '/api/sites', { name: 'Guard Test Site' }, adminCookie);
+    assert.equal(created.status, 201);
+    siteId = created.json.site.id;
+
+    const userCreated = await request('POST', '/api/users', {
+      username: 'site-guard@example.com',
+      displayName: 'Site Guard',
+      roleId: 'role_viewer',
+      password: 'Site-Guard-Password-1!',
+    }, adminCookie);
+    assert.equal(userCreated.status, 201);
+    userId = userCreated.json.user.id;
+    const userCookie = await loginCookie('site-guard@example.com', 'Site-Guard-Password-1!');
+    const status = await request('GET', '/api/auth/status', undefined, userCookie);
+    assert.equal(status.status, 200);
+    assert.equal(status.json.user.permissions.includes('users.manage'), false);
+
+    const add = await request('POST', '/api/sites', { name: 'Forbidden Site' }, userCookie);
+    assert.equal(add.status, 403);
+    assert.match(add.json.error, /permission/);
+    const rename = await request('PATCH', `/api/sites/${siteId}`, { name: 'Forbidden Rename' }, userCookie);
+    assert.equal(rename.status, 403);
+    assert.match(rename.json.error, /permission/);
+    const remove = await request('DELETE', `/api/sites/${siteId}`, undefined, userCookie);
+    assert.equal(remove.status, 403);
+    assert.match(remove.json.error, /permission/);
+
+    const listed = await request('GET', '/api/sites', undefined, adminCookie);
+    assert.equal(listed.status, 200);
+    assert.equal(listed.json.items.some((item: any) => item.name === 'Forbidden Site'), false);
+    assert.equal(listed.json.items.find((item: any) => item.id === siteId)?.name, 'Guard Test Site');
+  } finally {
+    if (siteId) {
+      assert.equal((await request('DELETE', `/api/sites/${siteId}`, undefined, adminCookie)).status, 200);
+    }
+    if (userId) {
+      assert.equal((await request('DELETE', `/api/users/${userId}`, undefined, adminCookie)).status, 200);
+    }
+  }
+});
+
 test('sign-in normalizes email case and keeps legacy usernames working', async () => {
   const created = await api('POST', '/api/users', {
     username: '  Case.User@Example.COM  ', displayName: 'Case User', roleId: 'role_viewer', password: 'Case-Password-1!',

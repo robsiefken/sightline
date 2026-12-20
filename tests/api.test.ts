@@ -1055,6 +1055,70 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     assert.match(idleDisconnect.detail, /Closed after 1\.5 seconds of inactivity/);
     assert.match(idleDisconnect.detail, /Opened by API Admin/);
 
+    const activeTicketRes = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
+    assert.equal(activeTicketRes.status, 201);
+    const activeWsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(activeTicketRes.json.ticket)}`;
+    const activeIdleSession = await new Promise<{ messages: any[]; readyAt: number; closedAt: number; inputTimes: number[] }>((resolve, reject) => {
+      const ws = new WebSocket(activeWsUrl);
+      const messages: any[] = [];
+      const inputTimes: number[] = [];
+      const keepAliveTimers: ReturnType<typeof setTimeout>[] = [];
+      let readyAt = 0;
+      let closedAt = 0;
+      let closed = false;
+      const clearKeepAliveTimers = () => {
+        for (const keepAlive of keepAliveTimers) clearTimeout(keepAlive);
+      };
+      const timer = setTimeout(() => {
+        clearKeepAliveTimers();
+        ws.terminate();
+        reject(new Error('Active idle timeout check timed out'));
+      }, 9000);
+      const sendInput = () => {
+        if (closed) return;
+        inputTimes.push(Date.now());
+        ws.send(JSON.stringify({ type: 'input', data: 'x' }));
+      };
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'ready') {
+          readyAt = Date.now();
+          for (const delay of [400, 800, 1200, 1600, 2000]) {
+            keepAliveTimers.push(setTimeout(sendInput, delay));
+          }
+        }
+        if (message.type === 'error') {
+          clearTimeout(timer);
+          clearKeepAliveTimers();
+          ws.close();
+          reject(new Error(message.message));
+        }
+      });
+      ws.on('close', () => {
+        closed = true;
+        closedAt = Date.now();
+        clearTimeout(timer);
+        clearKeepAliveTimers();
+        resolve({ messages, readyAt, closedAt, inputTimes });
+      });
+      ws.on('error', (err) => {
+        clearTimeout(timer);
+        clearKeepAliveTimers();
+        reject(err);
+      });
+    });
+    assert.ok(activeIdleSession.readyAt > 0, 'Active idle timeout session did not become ready.');
+    assert.equal(activeIdleSession.inputTimes.length, 5, 'The active idle timeout session did not accept all keep-alive inputs.');
+    const lastInputAt = activeIdleSession.inputTimes[activeIdleSession.inputTimes.length - 1];
+    assert.ok(lastInputAt - activeIdleSession.readyAt >= 1800, 'The keep-alive inputs did not continue past the first idle period.');
+    assert.ok(activeIdleSession.closedAt > lastInputAt, 'The session closed before the last keep-alive input.');
+    assert.ok(activeIdleSession.closedAt - lastInputAt >= 1000, 'The session closed too early after the final keyboard input.');
+    assert.ok(activeIdleSession.closedAt - activeIdleSession.readyAt > 2500, 'The session did not stay open past the first idle timeout.');
+    const activeIdleStatuses = activeIdleSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
+    assert.ok(activeIdleStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing active idle timeout status: ${JSON.stringify(activeIdleStatuses)}`);
+
     const keyCredentialRes = await api('POST', '/api/credentials', {
       name: 'SSH terminal key test profile',
       kind: 'ssh_key',

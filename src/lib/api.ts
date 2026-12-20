@@ -66,6 +66,7 @@ export interface AssetDetailResponse {
 export interface AssetsMeta {
   locations: string[];
   types: { type: AssetType; count: number }[];
+  sites: { id: string; name: string }[];
 }
 
 export interface RuntimeInfo {

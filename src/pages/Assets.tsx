@@ -40,7 +40,7 @@ const ASSET_CATEGORY_OPTIONS = [
 
 const ASSET_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(ASSET_CATEGORY_OPTIONS.map((option) => [option.value, option.label]));
 
-type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; restart: string };
+type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; site: string; restart: string };
 
 export function Assets() {
   const navigate = useNavigate();
@@ -56,12 +56,13 @@ export function Assets() {
   const [status, setStatus] = useState(searchParams.get('status') ?? 'all');
   const [source, setSource] = useState(searchParams.get('source') ?? 'all');
   const [location, setLocation] = useState(searchParams.get('location') ?? 'all');
+  const [site, setSite] = useState(searchParams.get('site') ?? 'all');
   const [restart, setRestart] = useState(searchParams.get('restart') ?? 'all');
   const [sort, setSort] = useState(SORT_OPTIONS.some((s) => s.value === initialSort) ? initialSort : 'hostname:asc');
   const [page, setPage] = useState(Number(searchParams.get('page')) || 1);
 
   const [result, setResult] = useState<Paged<Asset> | null>(null);
-  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [] });
+  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,6 +77,7 @@ export function Assets() {
     setStatus(params.get('status') ?? 'all');
     setSource(params.get('source') ?? 'all');
     setLocation(params.get('location') ?? 'all');
+    setSite(params.get('site') ?? 'all');
     setRestart(params.get('restart') ?? 'all');
     setPage(Number(params.get('page')) || 1);
     const nextSort = params.get('sort') ? `${params.get('sort')}:${params.get('order') ?? 'desc'}` : null;
@@ -107,11 +109,12 @@ export function Assets() {
     if (status !== 'all') params.set('status', status);
     if (source !== 'all') params.set('source', source);
     if (location !== 'all') params.set('location', location);
+    if (site !== 'all') params.set('site', site);
     if (restart !== 'all') params.set('restart', restart);
     params.set('sort', sortKey);
     params.set('order', order);
     return params;
-  }, [search, category, type, status, source, location, restart, sort]);
+  }, [search, category, type, status, source, location, site, restart, sort]);
 
   useEffect(() => {
     let active = true;
@@ -127,7 +130,8 @@ export function Assets() {
     return () => { active = false; };
   }, [queryString, page, refreshTick]);
 
-  const filters: Filters = { search, category, type, status, source, location, restart };
+  const filters: Filters = { search, category, type, status, source, location, site, restart };
+  const selectedSiteLabel = site === 'all' ? '' : site === 'unassigned' ? 'Unassigned' : meta.sites.find((s) => s.id === site)?.name ?? 'Selected site';
   const activeChips = [
     filters.search && { key: 'search', label: `“${filters.search}”`, clear: () => { setSearchInput(''); setSearch(''); setPage(1); } },
     filters.category !== 'all' && { key: 'category', label: `Category: ${ASSET_CATEGORY_LABELS[filters.category] ?? filters.category}`, clear: () => { setCategory('all'); setPage(1); } },
@@ -135,11 +139,12 @@ export function Assets() {
     filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => { setStatus('all'); setPage(1); } },
     filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => { setSource('all'); setPage(1); } },
     filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => { setLocation('all'); setPage(1); } },
+    filters.site !== 'all' && { key: 'site', label: `Site: ${selectedSiteLabel}`, clear: () => { setSite('all'); setPage(1); } },
     filters.restart !== 'all' && { key: 'restart', label: RESTART_FILTER_LABELS[filters.restart] ?? `Restart: ${filters.restart}`, clear: () => { setRestart('all'); setPage(1); } },
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
 
   function clearAll() {
-    setSearchInput(''); setSearch(''); setCategory('all'); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setRestart('all'); setPage(1);
+    setSearchInput(''); setSearch(''); setCategory('all'); setType('all'); setStatus('all'); setSource('all'); setLocation('all'); setSite('all'); setRestart('all'); setPage(1);
   }
 
   const exportHref = `/api/export/assets.csv?${queryString.toString()}`;
@@ -226,6 +231,15 @@ export function Assets() {
               <option value="all">All locations</option>
               {meta.locations.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
               <option value="Unassigned">Unassigned</option>
+            </select>
+          </label>
+          <label className="filter-select filter-select--site">
+            <span>Site</span>
+            <select value={site} onChange={(e) => { setSite(e.target.value); setPage(1); }}>
+              <option value="all">All sites</option>
+              <option value="unassigned">Unassigned</option>
+              {site !== 'all' && site !== 'unassigned' && !meta.sites.some((s) => s.id === site) && <option value={site}>Selected site</option>}
+              {meta.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </label>
         </div>

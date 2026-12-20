@@ -623,6 +623,7 @@ export interface AssetQuery {
   status?: string;
   source?: string;
   location?: string;
+  site?: string;
   criticality?: string;
   restart?: string;
   sort?: string;
@@ -682,6 +683,15 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
   if (query.location && query.location !== 'all') {
     where.push('location = ?');
     params.push(query.location);
+  }
+  const site = (query.site ?? '').trim();
+  if (site && site !== 'all') {
+    if (site === 'unassigned') {
+      where.push('site_id IS NULL');
+    } else {
+      where.push('site_id = ?');
+      params.push(site);
+    }
   }
   const restart = (query.restart ?? '').trim().toLowerCase();
   if (restart === 'pending' || restart === 'yes') {

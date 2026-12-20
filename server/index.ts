@@ -339,7 +339,8 @@ app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
 app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => {
   const locations = (db.prepare("SELECT DISTINCT location FROM assets WHERE location IS NOT NULL AND location != '' ORDER BY location").all() as { location: string }[]).map((r) => r.location);
   const types = (db.prepare('SELECT type, COUNT(*) AS count FROM assets GROUP BY type').all() as { type: string; count: number }[]);
-  res.json({ locations, types });
+  const sites = listSites().map((site) => ({ id: site.id, name: site.name }));
+  res.json({ locations, types, sites });
 });
 
 function exportQuery(req: Request): AssetQuery {
@@ -350,6 +351,7 @@ function exportQuery(req: Request): AssetQuery {
     status: str(req.query.status, 20) || undefined,
     source: str(req.query.source, 20) || undefined,
     location: str(req.query.location, 80) || undefined,
+    site: str(req.query.site, 80) || undefined,
     criticality: str(req.query.criticality, 20) || undefined,
     restart: str(req.query.restart, 20) || undefined,
     sort: str(req.query.sort, 30) || undefined,
@@ -401,6 +403,7 @@ app.get('/api/assets', requirePermission('inventory.view'), (req, res) => {
     status: str(req.query.status, 20) || undefined,
     source: str(req.query.source, 20) || undefined,
     location: str(req.query.location, 80) || undefined,
+    site: str(req.query.site, 80) || undefined,
     criticality: str(req.query.criticality, 20) || undefined,
     restart: str(req.query.restart, 20) || undefined,
     sort: str(req.query.sort, 30) || undefined,

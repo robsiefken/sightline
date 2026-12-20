@@ -2088,6 +2088,22 @@ test('sites can be managed and assigned to assets', async () => {
 
       const listed = await request('GET', '/api/sites', undefined, adminCookie);
       assert.equal(listed.json.items.find((item: any) => item.id === site.id)?.assetCount, 1);
+
+      const meta = await request('GET', '/api/assets/meta', undefined, adminCookie);
+      assert.equal(meta.status, 200);
+      assert.ok(meta.json.sites.some((entry: any) => entry.id === site.id && entry.name === 'Test Site Alpha Renamed'));
+      const filtered = await request('GET', `/api/assets?site=${site.id}&pageSize=100`, undefined, adminCookie);
+      assert.equal(filtered.status, 200);
+      assert.ok(filtered.json.items.length > 0);
+      assert.ok(filtered.json.items.every((entry: any) => entry.siteId === site.id));
+      assert.ok(filtered.json.items.some((entry: any) => entry.id === asset.id));
+      const unassigned = await request('GET', '/api/assets?site=unassigned&pageSize=100', undefined, adminCookie);
+      assert.equal(unassigned.status, 200);
+      assert.ok(unassigned.json.items.every((entry: any) => entry.siteId === null));
+      assert.ok(!unassigned.json.items.some((entry: any) => entry.id === asset.id));
+      const filteredCsv = await fetch(`${baseUrl}/api/export/assets.csv?site=${site.id}`, { headers: { Cookie: adminCookie } });
+      assert.equal(filteredCsv.status, 200);
+      assert.equal(filteredCsv.headers.get('x-total-count'), String(filtered.json.total));
       const blocked = await request('DELETE', `/api/sites/${site.id}`, undefined, adminCookie);
       assert.equal(blocked.status, 409);
       assert.match(blocked.json.error, /assigned to 1 asset/);

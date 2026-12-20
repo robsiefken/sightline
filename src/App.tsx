@@ -20,6 +20,7 @@ import { UsersRoles } from './pages/UsersRoles';
 import { WebsiteMonitors } from './pages/WebsiteMonitors';
 import { NetworkTools } from './pages/NetworkTools';
 import { SharedContacts } from './pages/SharedContacts';
+import { applyTheme, cacheTheme, readCachedTheme } from './lib/theme';
 
 interface ToastItem { id: number; message: string; kind: ToastKind }
 
@@ -34,10 +35,18 @@ function firstAllowedPath(can: (permission: Permission) => boolean): string | nu
 
 export default function App() {
   const [auth, setAuth] = useState<{ loading: boolean; needsSetup: boolean; user: AuthUser | null }>({ loading: true, needsSetup: false, user: null });
+  const [theme, setTheme] = useState<Theme>(() => readCachedTheme());
 
   const refreshAuth = useCallback(() => {
     apiGet<AuthStatus>('/api/auth/status')
-      .then((status) => setAuth({ loading: false, needsSetup: status.needsSetup, user: status.user ?? null }))
+      .then((status) => {
+        const user = status.user ?? null;
+        if (user) {
+          cacheTheme(user.id, user.theme);
+          setTheme(user.theme);
+        }
+        setAuth({ loading: false, needsSetup: status.needsSetup, user });
+      })
       .catch(() => setAuth({ loading: false, needsSetup: false, user: null }));
   }, []);
 
@@ -46,16 +55,16 @@ export default function App() {
   }, [refreshAuth]);
 
   useEffect(() => {
-    const theme = auth.user?.theme ?? 'dark';
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#edf2ee' : '#070d14');
-  }, [auth.user?.theme]);
+    applyTheme(theme);
+  }, [theme]);
 
-  const changeTheme = useCallback(async (theme: Theme) => {
-    const result = await apiPatch<{ theme: Theme }>('/api/account/theme', { theme });
+  const userId = auth.user?.id;
+  const changeTheme = useCallback(async (nextTheme: Theme) => {
+    const result = await apiPatch<{ theme: Theme }>('/api/account/theme', { theme: nextTheme });
+    if (userId) cacheTheme(userId, result.theme);
+    setTheme(result.theme);
     setAuth((prev) => (prev.user ? { ...prev, user: { ...prev.user, theme: result.theme } } : prev));
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     const onUnauthorized = () => setAuth((prev) => ({ ...prev, user: null }));
@@ -77,7 +86,16 @@ export default function App() {
   }
 
   if (!auth.user) {
-    return <AuthPage mode={auth.needsSetup ? 'setup' : 'login'} onAuthenticated={(user) => setAuth({ loading: false, needsSetup: false, user })} />;
+    return (
+      <AuthPage
+        mode={auth.needsSetup ? 'setup' : 'login'}
+        onAuthenticated={(user) => {
+          cacheTheme(user.id, user.theme);
+          setTheme(user.theme);
+          setAuth({ loading: false, needsSetup: false, user });
+        }}
+      />
+    );
   }
 
   return <AuthenticatedApp user={auth.user} onLogout={() => setAuth((prev) => ({ ...prev, user: null }))} onThemeChange={changeTheme} />;

@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#070d14" />
+    <script>
+      (function () {
+        var theme = 'dark';
+        try {
+          var userId = localStorage.getItem('sightline:theme:last-user');
+          var userTheme = userId ? localStorage.getItem('sightline:theme:user:' + userId) : null;
+          if (userTheme === 'light' || userTheme === 'dark') theme = userTheme;
+          else {
+            var last = localStorage.getItem('sightline:theme:last');
+            if (last === 'light' || last === 'dark') theme = last;
+          }
+        } catch (e) {}
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', theme === 'light' ? '#edf2ee' : '#070d14');
+      })();
+    </script>
     <meta name="description" content="Sightline — agentless IT asset inventory for your network and cloud." />
     <title>Sightline</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />

@@ -92,7 +92,7 @@ import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsCommandShell } from './collectors/windows-command';
 import { normalizeMemoryModules } from './collectors/wmi';
-import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable } from './ssh-terminal';
+import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable, resolveIdleTimeoutMs } from './ssh-terminal';
 import { isWindowsCommandAvailable, runAssetWindowsCommand, WindowsCommandError } from './windows-command';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -454,6 +454,7 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
     activity,
     lastScan,
     sshTerminalAvailable: isSshTerminalAvailable(asset.id),
+    sshTerminalIdleTimeoutMs: resolveIdleTimeoutMs(),
     windowsCommandAvailable: isWindowsCommandAvailable(asset.id),
     ...manualState,
   });

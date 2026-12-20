@@ -14,9 +14,22 @@ interface SessionInfo {
   credentialName: string;
 }
 
-export function SshTerminalModal({ assetId, hostname, onClose }: {
+function formatIdleTimeout(ms: number): string {
+  if (ms % 60_000 === 0) {
+    const minutes = ms / 60_000;
+    return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  }
+  if (ms >= 1_000) {
+    const seconds = Math.round(ms / 100) / 10;
+    return `${seconds} second${seconds === 1 ? '' : 's'}`;
+  }
+  return `${ms} ms`;
+}
+
+export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: {
   assetId: string;
   hostname: string;
+  idleTimeoutMs: number;
   onClose: () => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -135,7 +148,7 @@ export function SshTerminalModal({ assetId, hostname, onClose }: {
       open
       onClose={onClose}
       title={`SSH terminal · ${hostname}`}
-      subtitle="Connects with the SSH credential used during discovery"
+      subtitle={`Connects with the SSH credential used during discovery. The session closes after ${formatIdleTimeout(idleTimeoutMs)} without keyboard input.`}
       icon={<TerminalIcon size={20} />}
       size="lg"
     >

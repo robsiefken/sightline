@@ -930,6 +930,7 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     const detail = await api('GET', '/api/assets/ast_ssh_terminal_test');
     assert.equal(detail.status, 200);
     assert.equal(detail.json.sshTerminalAvailable, true);
+    assert.equal(detail.json.sshTerminalIdleTimeoutMs, 1500);
     assert.equal(detail.text.includes(password), false);
     const networkDetail = await api('GET', '/api/assets/ast_network_terminal_test');
     assert.equal(networkDetail.status, 200);

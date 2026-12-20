@@ -1248,7 +1248,7 @@ export function AssetDetail() {
       )}
 
       {sshOpen && canEdit && data.sshTerminalAvailable && (
-        <SshTerminalModal assetId={asset.id} hostname={asset.hostname} onClose={() => setSshOpen(false)} />
+        <SshTerminalModal assetId={asset.id} hostname={asset.hostname} idleTimeoutMs={data.sshTerminalIdleTimeoutMs} onClose={() => setSshOpen(false)} />
       )}
 
       {commandOpen && canEdit && data.windowsCommandAvailable && (

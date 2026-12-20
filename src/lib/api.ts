@@ -62,6 +62,7 @@ export interface AssetDetailResponse {
   manualFields: AssetManualState['manualFields'];
   pendingChanges: AssetManualState['pendingChanges'];
   sshTerminalAvailable: boolean;
+  sshTerminalIdleTimeoutMs: number;
   windowsCommandAvailable: boolean;
 }
 

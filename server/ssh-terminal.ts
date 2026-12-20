@@ -26,7 +26,7 @@ const MIN_IDLE_TIMEOUT_MS = 1_000;
 const MAX_IDLE_TIMEOUT_MS = 60 * 60_000;
 const ticketStore = new Map<string, TerminalTicket>();
 
-function resolveIdleTimeoutMs(): number {
+export function resolveIdleTimeoutMs(): number {
   const envValue = Number(process.env.SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS);
   if (!Number.isFinite(envValue) || envValue <= 0) return DEFAULT_IDLE_TIMEOUT_MS;
   return Math.min(MAX_IDLE_TIMEOUT_MS, Math.max(MIN_IDLE_TIMEOUT_MS, Math.round(envValue)));

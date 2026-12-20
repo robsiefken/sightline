@@ -20,6 +20,7 @@ import { UsersRoles } from './pages/UsersRoles';
 import { WebsiteMonitors } from './pages/WebsiteMonitors';
 import { NetworkTools } from './pages/NetworkTools';
 import { SharedContacts } from './pages/SharedContacts';
+import { Settings } from './pages/Settings';
 import { applyTheme, cacheTheme, readCachedTheme, THEME_STORAGE_PREFIX } from './lib/theme';
 
 interface ToastItem { id: number; message: string; kind: ToastKind }
@@ -198,6 +199,7 @@ function AuthenticatedApp({ user, onLogout, onThemeChange }: { user: AuthUser; o
           <Route path="integrations" element={can('integrations.view') || can('integrations.manage') ? <Integrations /> : denied} />
           <Route path="findings" element={canInventory || can('findings.manage') ? <Findings /> : denied} />
           <Route path="reports" element={canInventory ? <Reports /> : denied} />
+          <Route path="settings" element={can('users.manage') ? <Settings /> : denied} />
           <Route path="users" element={can('users.manage') ? <UsersRoles /> : denied} />
           <Route path="*" element={homePath ? <Navigate to={homePath} replace /> : denied} />
         </Route>

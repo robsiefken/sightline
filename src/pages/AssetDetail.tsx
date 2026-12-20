@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, WindowsPowerAction } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, assetWebUrl, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -14,7 +14,7 @@ import {
   StatusPill, TYPE_COLORS, cx,
 } from '../components/ui';
 
-interface EditForm { type: AssetType; criticality: Criticality; owner: string; location: string; department: string; notes: string; tags: string[] }
+interface EditForm { type: AssetType; criticality: Criticality; siteId: string; owner: string; location: string; department: string; notes: string; tags: string[] }
 
 const POWER_ACTION_COPY: Record<WindowsPowerAction, { title: string; confirm: string; warning: string }> = {
   logoff: {
@@ -38,6 +38,7 @@ function toForm(asset: Asset): EditForm {
   return {
     type: asset.type,
     criticality: asset.criticality,
+    siteId: asset.siteId ?? '',
     owner: asset.owner ?? '',
     location: asset.location ?? '',
     department: asset.department ?? '',
@@ -75,6 +76,7 @@ interface DeviceEditForm {
   osVersion: string;
   loggedOnUser: string;
   firmware: string;
+  siteId: string;
   location: string;
   department: string;
   owner: string;
@@ -116,6 +118,7 @@ function toDeviceEditForm(asset: Asset): DeviceEditForm {
     osVersion: asset.osVersion ?? '',
     loggedOnUser: asset.loggedOnUser ?? '',
     firmware: asset.firmware ?? '',
+    siteId: asset.siteId ?? '',
     location: asset.location ?? '',
     department: asset.department ?? '',
     owner: asset.owner ?? '',
@@ -289,6 +292,7 @@ export function AssetDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<EditForm | null>(null);
+  const [sites, setSites] = useState<Site[]>([]);
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
@@ -319,6 +323,16 @@ export function AssetDetail() {
     load(!data);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, refreshTick]);
+
+  const canEdit = can('inventory.manage');
+  useEffect(() => {
+    if (!canEdit) { setSites([]); return; }
+    let active = true;
+    apiGet<{ items: Site[] }>('/api/sites')
+      .then((res) => { if (active) setSites(res.items); })
+      .catch(() => { if (active) setSites([]); });
+    return () => { active = false; };
+  }, [canEdit]);
 
   const original = useMemo(() => (data ? toForm(data.asset) : null), [data]);
   const dirty = !!form && !!original && JSON.stringify(form) !== JSON.stringify(original);
@@ -380,6 +394,7 @@ export function AssetDetail() {
       const res = await apiPatch<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(`/api/assets/${asset.id}`, {
         type: form.type,
         criticality: form.criticality,
+        siteId: form.siteId || null,
         owner: form.owner.trim() || null,
         location: form.location.trim() || null,
         department: form.department.trim() || null,
@@ -1039,6 +1054,7 @@ export function AssetDetail() {
                 <div><span>Business criticality</span><strong>{asset.criticality.charAt(0).toUpperCase() + asset.criticality.slice(1)}</strong></div>
                 <div><span>Assigned to</span><strong>{asset.owner ?? '—'}</strong></div>
                 <div><span>Department</span><strong>{asset.department ?? '—'}</strong></div>
+                <div><span>Site</span><strong>{asset.siteName ?? '—'}</strong></div>
                 <div><span>Location</span><strong>{asset.location ?? '—'}</strong></div>
                 <div><span>Tags</span><strong>{asset.tags.length ? asset.tags.join(', ') : '—'}</strong></div>
                 <div><span>Notes</span><strong>{asset.notes || '—'}</strong></div>
@@ -1073,8 +1089,17 @@ export function AssetDetail() {
                   </label>
                 </div>
                 <label className="field">
+                  <span className="field__label">Site</span>
+                  <select className="select" value={form.siteId} onChange={(e) => setForm({ ...form, siteId: e.target.value })}>
+                    <option value="">Unassigned</option>
+                    {sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+                    {form.siteId && !sites.some((site) => site.id === form.siteId) && <option value={form.siteId}>{asset.siteName ?? 'Current site'}</option>}
+                  </select>
+                  <span className="field__hint">{sites.length ? 'Manage sites in Settings.' : 'No sites yet. Add sites in Settings.'}</span>
+                </label>
+                <label className="field">
                   <span className="field__label">Location</span>
-                  <input className="input" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="Site, rack or cloud region" />
+                  <input className="input" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="Rack, floor or cloud region" />
                 </label>
                 <div className="field">
                   <span className="field__label">Tags</span>
@@ -1211,6 +1236,7 @@ export function AssetDetail() {
       {editDeviceOpen && canEditAll && (
         <DeviceEditModal
           asset={asset}
+          sites={sites}
           onClose={() => setEditDeviceOpen(false)}
           onSaved={(updated, state) => {
             setData((prev) => (prev ? { ...prev, asset: updated, ...(state ?? {}) } : prev));
@@ -1235,8 +1261,9 @@ function optionalNumber(value: string, label: string, integer = false): number |
   return parsed;
 }
 
-function DeviceEditModal({ asset, onClose, onSaved }: {
+function DeviceEditModal({ asset, sites, onClose, onSaved }: {
   asset: Asset;
+  sites: Site[];
   onClose: () => void;
   onSaved: (asset: Asset, state?: { manualFields: string[]; pendingChanges: AssetPendingChange[] }) => void;
 }) {
@@ -1342,6 +1369,7 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
         osVersion: form.osVersion.trim() || null,
         loggedOnUser: form.loggedOnUser.trim() || null,
         firmware: form.firmware.trim() || null,
+        siteId: form.siteId || null,
         location: form.location.trim() || null,
         department: form.department.trim() || null,
         owner: form.owner.trim() || null,
@@ -1591,7 +1619,16 @@ function DeviceEditModal({ asset, onClose, onSaved }: {
             <Field label="Assigned to"><input className="input" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
             <Field label="Department"><input className="input" value={form.department} onChange={(e) => setField('department', e.target.value)} maxLength={120} /></Field>
           </div>
-          <Field label="Location"><input className="input" value={form.location} onChange={(e) => setField('location', e.target.value)} maxLength={120} /></Field>
+          <div className="form-grid form-grid--2">
+            <Field label="Site" hint={sites.length ? 'Manage sites in Settings.' : 'No sites yet. Add sites in Settings.'}>
+              <select className="select" value={form.siteId} onChange={(e) => setField('siteId', e.target.value)}>
+                <option value="">Unassigned</option>
+                {sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+                {form.siteId && !sites.some((site) => site.id === form.siteId) && <option value={form.siteId}>{asset.siteName ?? 'Current site'}</option>}
+              </select>
+            </Field>
+            <Field label="Location"><input className="input" value={form.location} onChange={(e) => setField('location', e.target.value)} maxLength={120} /></Field>
+          </div>
           <div className="field">
             <span className="field__label">Tags</span>
             <div className="tag-editor">

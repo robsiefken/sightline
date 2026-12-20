@@ -27,6 +27,7 @@ import type {
   ScanMode,
   Schedule,
   Severity,
+  Site,
   WebsiteAlert,
   WebsiteCertificateWarning,
   WebsiteCheck,
@@ -104,6 +105,7 @@ export function initSchema(): void {
       status TEXT NOT NULL DEFAULT 'online',
       criticality TEXT NOT NULL DEFAULT 'medium',
       location TEXT,
+      site_id TEXT,
       department TEXT,
       owner TEXT,
       subnet TEXT,
@@ -318,6 +320,13 @@ export function initSchema(): void {
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+    CREATE TABLE IF NOT EXISTS sites (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as Row[];
@@ -350,6 +359,9 @@ export function initSchema(): void {
   }
   if (!assetColumns.some((column) => column.name === 'pending_restart')) {
     db.exec('ALTER TABLE assets ADD COLUMN pending_restart TEXT');
+  }
+  if (!assetColumns.some((column) => column.name === 'site_id')) {
+    db.exec('ALTER TABLE assets ADD COLUMN site_id TEXT');
   }
 
   const userColumns = db.prepare('PRAGMA table_info(users)').all() as Row[];
@@ -557,6 +569,8 @@ function rowToAsset(row: Row): Asset {
     status: row.status,
     criticality: row.criticality,
     location: row.location ?? null,
+    siteId: row.site_id ?? null,
+    siteName: row.site_name ?? null,
     department: row.department ?? null,
     owner: row.owner ?? null,
     subnet: row.subnet ?? null,
@@ -590,6 +604,8 @@ function rowToAsset(row: Row): Asset {
     updatedAt: row.updated_at,
   };
 }
+
+const ASSET_SELECT = 'SELECT *, (SELECT name FROM sites WHERE sites.id = assets.site_id) AS site_name FROM assets';
 
 const ASSET_CATEGORY_TYPES: Record<string, AssetType[]> = {
   computers: ['server', 'workstation'],
@@ -695,7 +711,7 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
   const orderSql = query.order === 'desc' ? 'DESC' : 'ASC';
   const effectiveOrder = query.sort && query.sort !== 'hostname' && query.sort !== 'ip' ? (query.order === 'asc' ? 'ASC' : 'DESC') : orderSql;
   const rows = db
-    .prepare(`SELECT * FROM assets ${whereSql} ORDER BY ${sortSql} ${effectiveOrder}, hostname COLLATE NOCASE ASC LIMIT ? OFFSET ?`)
+    .prepare(`${ASSET_SELECT} ${whereSql} ORDER BY ${sortSql} ${effectiveOrder}, hostname COLLATE NOCASE ASC LIMIT ? OFFSET ?`)
     .all(...params, pageSize, (page - 1) * pageSize) as Row[];
 
   return {
@@ -708,22 +724,22 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
 }
 
 export function getAsset(id: string): Asset | null {
-  const row = db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as Row | undefined;
+  const row = db.prepare(`${ASSET_SELECT} WHERE id = ?`).get(id) as Row | undefined;
   return row ? rowToAsset(row) : null;
 }
 
 export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null, additionalIps: string[] = []): Asset | null {
   if (externalId) {
-    const row = db.prepare('SELECT * FROM assets WHERE external_id = ?').get(externalId) as Row | undefined;
+    const row = db.prepare(`${ASSET_SELECT} WHERE external_id = ?`).get(externalId) as Row | undefined;
     if (row) return rowToAsset(row);
   }
   const ips = Array.from(new Set([...(ip ? [ip] : []), ...additionalIps].filter(Boolean)));
   for (const candidate of ips) {
-    const row = db.prepare('SELECT * FROM assets WHERE ip = ? ORDER BY created_at ASC LIMIT 1').get(candidate) as Row | undefined;
+    const row = db.prepare(`${ASSET_SELECT} WHERE ip = ? ORDER BY created_at ASC LIMIT 1`).get(candidate) as Row | undefined;
     if (row) return rowToAsset(row);
   }
   if (!ips.length) return null;
-  const rows = db.prepare("SELECT * FROM assets WHERE ip_configurations != '[]' ORDER BY created_at ASC").all() as Row[];
+  const rows = db.prepare(`${ASSET_SELECT} WHERE ip_configurations != '[]' ORDER BY created_at ASC`).all() as Row[];
   for (const row of rows) {
     const asset = rowToAsset(row);
     if (ips.some((candidate) => asset.ipConfigurations.some((config) => config.ip === candidate))) return asset;
@@ -782,6 +798,8 @@ export function upsertDiscoveredAsset(
       status: input.status ?? 'online',
       criticality: input.criticality ?? defaultCriticality(type),
       location: input.location ?? null,
+      siteId: null,
+      siteName: null,
       department: input.department ?? null,
       owner: input.owner ?? null,
       subnet: input.subnet ?? null,
@@ -1048,14 +1066,14 @@ export function updateAssetDetails(
   db.prepare(`
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
-      os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?,
+      os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, site_id = ?, department = ?,
       owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?,
       disk_gb = ?, open_ports = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, updated_at = ?
     WHERE id = ?
   `).run(
     next.externalId, next.hostname, next.ip, next.mac, next.type, next.manufacturer, next.model, next.serial, next.os,
-    next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.department,
+    next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.siteId ?? null, next.department,
     next.owner, next.subnet, next.vlan, next.gateway, next.uptimeHours, next.cpuModel, next.cpuCores, next.memoryGb,
     JSON.stringify(normalizeMemoryModules(next.memoryModules)), next.diskGb, JSON.stringify(normalizeOpenPorts(next.openPorts)), JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
     next.instanceType, JSON.stringify([...manualFields]), JSON.stringify(pending), next.updatedAt, id,
@@ -1088,6 +1106,61 @@ export function resolveAssetPendingChange(
 
 export function deleteAsset(id: string): boolean {
   const res = db.prepare('DELETE FROM assets WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── Sites ─────────────────────────────
+
+function rowToSite(row: Row): Site {
+  return {
+    id: row.id,
+    name: row.name,
+    assetCount: Number(row.asset_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listSites(): Site[] {
+  const rows = db.prepare(`
+    SELECT s.*, (SELECT COUNT(*) FROM assets a WHERE a.site_id = s.id) AS asset_count
+    FROM sites s
+    ORDER BY s.name COLLATE NOCASE ASC
+  `).all() as Row[];
+  return rows.map(rowToSite);
+}
+
+export function getSite(id: string): Site | null {
+  const row = db.prepare(`
+    SELECT s.*, (SELECT COUNT(*) FROM assets a WHERE a.site_id = s.id) AS asset_count
+    FROM sites s WHERE s.id = ?
+  `).get(id) as Row | undefined;
+  return row ? rowToSite(row) : null;
+}
+
+export function findSiteByName(name: string, excludeId?: string): Site | null {
+  const row = (excludeId
+    ? db.prepare('SELECT id FROM sites WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1').get(name, excludeId)
+    : db.prepare('SELECT id FROM sites WHERE name = ? COLLATE NOCASE LIMIT 1').get(name)) as Row | undefined;
+  return row ? getSite(row.id) : null;
+}
+
+export function createSite(name: string): Site {
+  const id = newId('site');
+  const now = nowIso();
+  db.prepare('INSERT INTO sites (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, name, now, now);
+  return getSite(id)!;
+}
+
+export function updateSite(id: string, name: string): Site | null {
+  const existing = getSite(id);
+  if (!existing) return null;
+  db.prepare('UPDATE sites SET name = ?, updated_at = ? WHERE id = ?').run(name, nowIso(), id);
+  return getSite(id);
+}
+
+export function deleteSite(id: string): boolean {
+  const res = db.prepare('DELETE FROM sites WHERE id = ?').run(id);
   return Number(res.changes) > 0;
 }
 
@@ -1724,7 +1797,7 @@ function classifyOs(os: string | null, cloudProvider: string | null): string {
 }
 
 export function getOverviewData(): OverviewData {
-  const assets = (db.prepare('SELECT * FROM assets').all() as Row[]).map(rowToAsset);
+  const assets = (db.prepare(ASSET_SELECT).all() as Row[]).map(rowToAsset);
   const scans = listScans(6);
   const findings = listFindings({ status: 'open' });
   const printerHealthFindings = findings.filter((finding) => finding.category === 'Printer health');

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, BellRing, Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, PlugZap, Plus, ScanSearch, Search, ShieldAlert, UserRound, Users, X, XCircle,
+  Bell, BellRing, Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, FileBarChart, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, PlugZap, Plus, ScanSearch, Search, Settings as SettingsIcon, ShieldAlert, UserRound, Users, X, XCircle,
   type LucideIcon,
 } from 'lucide-react';
 import { PASSWORD_HINT, THEME_LABELS, THEMES, isStrongPassword, passwordError, type Permission, type Theme } from '../../shared/auth';
@@ -24,6 +24,7 @@ const NAV: NavItem[] = [
   { to: '/integrations', label: 'Integrations', icon: PlugZap, key: 'integrations', any: ['integrations.view', 'integrations.manage'] },
   { to: '/reports', label: 'Reports', icon: FileBarChart, key: 'reports', any: ['inventory.view'] },
   { to: '/users', label: 'Users & roles', icon: Users, key: 'users', any: ['users.manage'] },
+  { to: '/settings', label: 'Settings', icon: SettingsIcon, key: 'settings', any: ['users.manage'] },
 ];
 
 const PAGE_NAMES: Record<string, string> = {
@@ -36,6 +37,7 @@ const PAGE_NAMES: Record<string, string> = {
   findings: 'Findings',
   integrations: 'Integrations',
   reports: 'Reports',
+  settings: 'Settings',
   users: 'Users & roles',
 };
 

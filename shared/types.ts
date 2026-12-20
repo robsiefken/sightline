@@ -158,6 +158,8 @@ export interface Asset {
   status: AssetStatus;
   criticality: Criticality;
   location: string | null;
+  siteId: string | null;
+  siteName: string | null;
   department: string | null;
   owner: string | null;
   subnet: string | null;
@@ -195,7 +197,7 @@ export type AssetInput = Partial<Omit<Asset, 'id' | 'firstSeen' | 'lastSeen' | '
 
 export type AssetDetailsPatch = Partial<Pick<Asset,
   | 'externalId' | 'hostname' | 'ip' | 'mac' | 'type' | 'manufacturer' | 'model' | 'serial' | 'os' | 'osVersion'
-  | 'loggedOnUser' | 'firmware' | 'status' | 'criticality' | 'location' | 'department' | 'owner' | 'subnet' | 'vlan'
+  | 'loggedOnUser' | 'firmware' | 'status' | 'criticality' | 'location' | 'siteId' | 'department' | 'owner' | 'subnet' | 'vlan'
   | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'memoryModules' | 'diskGb' | 'openPorts' | 'tags' | 'notes'
   | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType'
 >>;
@@ -214,6 +216,14 @@ export interface AssetPendingChange {
 export interface AssetManualState {
   manualFields: string[];
   pendingChanges: AssetPendingChange[];
+}
+
+export interface Site {
+  id: string;
+  name: string;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Finding {

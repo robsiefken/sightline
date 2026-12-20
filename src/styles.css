@@ -1406,6 +1406,15 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
   .history-table th:nth-child(7), .history-table td:nth-child(7) { display: none; }
   .history-name { min-width: 0; }
   .history-name strong { overflow-wrap: anywhere; }
+  .sites-table { table-layout: auto; }
+  .sites-table th:nth-child(2) { width: 108px; }
+  .sites-table td:nth-child(2) { white-space: nowrap; }
+  .sites-table th:nth-child(3), .sites-table td:nth-child(3) { display: none; }
+  .sites-table th:last-child, .sites-table td:last-child { width: 78px; }
+  .sites-table .row-actions { justify-content: flex-end; }
+  .sites-table .site-cell { min-width: 0; }
+  .sites-table .site-cell > div { min-width: 0; }
+  .sites-table .site-cell strong { overflow-wrap: anywhere; }
 }
 
 @media (max-width: 760px) {
@@ -2674,6 +2683,20 @@ body::after {
   }
 }
 
+
+/* ── Settings: Sites ───────────────────────────────────────── */
+
+.site-cell { display: flex; align-items: center; gap: 10px; }
+.site-cell__icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--chip);
+  color: var(--accent);
+}
+.site-cell strong { display: block; font-size: 13px; font-weight: 650; }
+.site-cell small { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); }
 
 /* ── User profile and theme selector ───────────────────────── */
 

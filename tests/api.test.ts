@@ -2038,6 +2038,75 @@ test('users can switch their own theme and keep separate theme settings', async 
   }
 });
 
+test('sites can be managed and assigned to assets', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const anon = await request('GET', '/api/sites', undefined, '');
+  assert.equal(anon.status, 401);
+
+  const created = await request('POST', '/api/sites', { name: '  Test Site Alpha  ' }, adminCookie);
+  assert.equal(created.status, 201);
+  const site = created.json.site;
+  assert.equal(site.name, 'Test Site Alpha');
+  assert.equal(site.assetCount, 0);
+  const second = await request('POST', '/api/sites', { name: 'Test Site Beta' }, adminCookie);
+  assert.equal(second.status, 201);
+  assert.ok(second.json.site?.id);
+
+  try {
+    const duplicate = await request('POST', '/api/sites', { name: 'test site alpha' }, adminCookie);
+    assert.equal(duplicate.status, 400);
+    assert.match(duplicate.json.error, /already exists/);
+    const blank = await request('POST', '/api/sites', { name: '   ' }, adminCookie);
+    assert.equal(blank.status, 400);
+    assert.match(blank.json.error, /Site name is required/);
+
+    const renamed = await request('PATCH', `/api/sites/${site.id}`, { name: 'Test Site Alpha Renamed' }, adminCookie);
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.site.name, 'Test Site Alpha Renamed');
+    const listedBefore = await request('GET', '/api/sites', undefined, adminCookie);
+    assert.equal(listedBefore.status, 200);
+    assert.equal(listedBefore.json.items.find((item: any) => item.id === site.id)?.name, 'Test Site Alpha Renamed');
+
+    const assets = await request('GET', '/api/assets?pageSize=1', undefined, adminCookie);
+    const asset = assets.json.items[0];
+    assert.ok(asset);
+    const originalSiteId = asset.siteId ?? null;
+    try {
+      const invalid = await request('PATCH', `/api/assets/${asset.id}`, { siteId: 'site_missing' }, adminCookie);
+      assert.equal(invalid.status, 400);
+      assert.match(invalid.json.error, /Choose a valid site/);
+      const assigned = await request('PATCH', `/api/assets/${asset.id}`, { siteId: site.id }, adminCookie);
+      assert.equal(assigned.status, 200);
+      assert.equal(assigned.json.asset.siteId, site.id);
+      assert.equal(assigned.json.asset.siteName, 'Test Site Alpha Renamed');
+      assert.equal(assigned.json.asset.location, asset.location);
+
+      const detail = await request('GET', `/api/assets/${asset.id}`, undefined, adminCookie);
+      assert.equal(detail.json.asset.siteId, site.id);
+      assert.equal(detail.json.asset.siteName, 'Test Site Alpha Renamed');
+      assert.ok(detail.json.activity.some((entry: any) => entry.detail.includes('Site:') && entry.detail.includes('Test Site Alpha Renamed')));
+
+      const listed = await request('GET', '/api/sites', undefined, adminCookie);
+      assert.equal(listed.json.items.find((item: any) => item.id === site.id)?.assetCount, 1);
+      const blocked = await request('DELETE', `/api/sites/${site.id}`, undefined, adminCookie);
+      assert.equal(blocked.status, 409);
+      assert.match(blocked.json.error, /assigned to 1 asset/);
+
+      const cleared = await request('PATCH', `/api/assets/${asset.id}`, { siteId: originalSiteId }, adminCookie);
+      assert.equal(cleared.status, 200);
+      assert.equal(cleared.json.asset.siteId, originalSiteId);
+    } finally {
+      await request('PATCH', `/api/assets/${asset.id}`, { siteId: originalSiteId }, adminCookie);
+    }
+
+    assert.equal((await request('DELETE', `/api/sites/${site.id}`, undefined, adminCookie)).status, 200);
+    assert.equal((await request('DELETE', `/api/sites/${second.json.site.id}`, undefined, adminCookie)).status, 200);
+  } finally {
+    await request('DELETE', `/api/sites/${site.id}`, undefined, adminCookie);
+    await request('DELETE', `/api/sites/${second.json.site.id}`, undefined, adminCookie);
+  }
+});
+
 test('sign-in normalizes email case and keeps legacy usernames working', async () => {
   const created = await api('POST', '/api/users', {
     username: '  Case.User@Example.COM  ', displayName: 'Case User', roleId: 'role_viewer', password: 'Case-Password-1!',

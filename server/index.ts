@@ -38,14 +38,17 @@ import {
   createCredential,
   createScan,
   createSchedule,
+  createSite,
   createWebsiteMonitor,
   db,
   deleteAsset,
   deleteCloudAccount,
   deleteCredential,
   deleteSchedule,
+  deleteSite,
   deleteWebsiteMonitor,
   failStaleScans,
+  findSiteByName,
   getAsset,
   getAssetManualState,
   getCloudAccount,
@@ -54,6 +57,7 @@ import {
   getFinding,
   getOverviewData,
   getScan,
+  getSite,
   getWebsiteMonitor,
   initSchema,
   listActivity,
@@ -65,6 +69,7 @@ import {
   listDownWebsiteMonitors,
   listWebsiteCertificateWarnings,
   listSchedules,
+  listSites,
   listWebsiteAlerts,
   listWebsiteMonitors,
   normalizeOpenPorts,
@@ -73,6 +78,7 @@ import {
   TYPE_LABELS,
   updateAssetDetails,
   updateSchedule,
+  updateSite,
   updateWebsiteMonitor,
   type AssetQuery,
 } from './db';
@@ -282,6 +288,46 @@ app.patch('/api/account/theme', (req, res) => {
   res.json({ ok: true, theme });
 });
 
+// ── Sites ────────────────────────────────────────────────────
+
+app.get('/api/sites', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
+  res.json({ items: listSites() });
+});
+
+function validateSiteName(value: unknown, excludeId?: string): string {
+  const name = str(value, 80).replace(/\s+/g, ' ').trim();
+  if (!name) throw new HttpError(400, 'Site name is required.');
+  if (findSiteByName(name, excludeId)) throw new HttpError(400, 'A site with this name already exists.');
+  return name;
+}
+
+app.post('/api/sites', requirePermission('users.manage'), (req, res) => {
+  const name = validateSiteName(req.body?.name);
+  const site = createSite(name);
+  addActivity('system', 'Site created', name);
+  res.status(201).json({ site });
+});
+
+app.patch('/api/sites/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getSite(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Site not found.');
+  const name = validateSiteName(req.body?.name, existing.id);
+  const site = updateSite(existing.id, name)!;
+  addActivity('system', 'Site updated', existing.name === name ? name : `${existing.name} → ${name}`);
+  res.json({ site });
+});
+
+app.delete('/api/sites/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getSite(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Site not found.');
+  if (existing.assetCount > 0) {
+    throw new HttpError(409, `This site is assigned to ${existing.assetCount} asset${existing.assetCount === 1 ? '' : 's'}. Move those assets before deleting it.`);
+  }
+  deleteSite(existing.id);
+  addActivity('system', 'Site deleted', existing.name);
+  res.json({ ok: true });
+});
+
 // ── Overview ─────────────────────────────────────────────────
 
 app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
@@ -375,13 +421,13 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   res.json({ asset, findings, activity, lastScan, ...manualState });
 });
 
-const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'criticality', 'status', 'owner', 'location', 'department', 'notes', 'tags']);
+const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'criticality', 'status', 'owner', 'location', 'siteId', 'department', 'notes', 'tags']);
 
 const ASSET_FIELD_LABELS: Record<string, string> = {
   externalId: 'External ID', hostname: 'Hostname', ip: 'IP address', mac: 'MAC address', type: 'Type',
   manufacturer: 'Manufacturer', model: 'Model', serial: 'Serial', os: 'OS', osVersion: 'OS version',
   loggedOnUser: 'Logged-on user', firmware: 'Firmware', status: 'Status', criticality: 'Criticality',
-  location: 'Location', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
+  location: 'Location', siteId: 'Site', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
   gateway: 'Gateway', uptimeHours: 'Uptime hours', cpuModel: 'CPU model', cpuCores: 'CPU threads',
   memoryGb: 'Memory (GB)', memoryModules: 'Memory modules', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes',
   cloudProvider: 'Cloud provider', cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
@@ -393,9 +439,10 @@ function describeActivityValue(value: unknown): string {
 }
 
 function describeAssetChanges(changed: string[], before: any, after: any): string {
-  return changed.map((field) =>
-    `${ASSET_FIELD_LABELS[field] ?? field}: ${describeActivityValue(before[field])} → ${describeActivityValue(after[field])}`,
-  ).join('; ');
+  return changed.map((field) => {
+    if (field === 'siteId') return `Site: ${describeActivityValue(before.siteName)} → ${describeActivityValue(after.siteName)}`;
+    return `${ASSET_FIELD_LABELS[field] ?? field}: ${describeActivityValue(before[field])} → ${describeActivityValue(after[field])}`;
+  }).join('; ');
 }
 
 function withActivityActor(detail: string, req: Request, action = 'Edited by'): string {
@@ -450,6 +497,12 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
     if (!(key in body)) continue;
     if (body[key] !== null && typeof body[key] !== 'string') throw new HttpError(400, `Invalid ${key}.`);
     patch[key] = (body[key] === null ? null : str(body[key], ADMIN_TEXT_LIMITS[key]) || null) as any;
+  }
+  if ('siteId' in body) {
+    if (body.siteId !== null && typeof body.siteId !== 'string') throw new HttpError(400, 'Choose a valid site.');
+    const siteId = body.siteId === null ? null : str(body.siteId, 80) || null;
+    if (siteId && !getSite(siteId)) throw new HttpError(400, 'Choose a valid site.');
+    patch.siteId = siteId;
   }
   for (const field of ADMIN_NUMBER_FIELDS) {
     if (!(field.key in body)) continue;

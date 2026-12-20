@@ -52,7 +52,7 @@ export function Overview() {
   if (!data) return null;
 
   const { stats } = data;
-  const sites = data.locationDistribution.filter((l) => l.location !== 'Unassigned').length;
+  const sites = data.siteDistribution.filter((site) => site.id !== null).length;
   const onlinePct = percent(stats.online, stats.totalAssets);
   const coveredPct = stats.coveragePercent;
   const knownTypes = data.typeDistribution.filter((t) => t.key !== 'unknown');
@@ -70,7 +70,7 @@ export function Overview() {
           <div className="eyebrow">{todayLabel()} <span className="eyebrow__sep">/</span> Network overview</div>
           <h1>{greeting()}. Here&apos;s what&apos;s on your network.</h1>
           <p className="page-sub">
-            {pluralize(stats.totalAssets, 'asset')} across {sites} sites &amp; clouds.
+            {pluralize(stats.totalAssets, 'asset')} across {pluralize(sites, 'site')}.
             {stats.criticalFindings > 0 ? ` ${stats.criticalFindings} critical finding${stats.criticalFindings === 1 ? '' : 's'} need${stats.criticalFindings === 1 ? 's' : ''} attention.` : ' No critical findings right now.'}
           </p>
         </div>

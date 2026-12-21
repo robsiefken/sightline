@@ -244,7 +244,7 @@ export function Assets() {
         </div>
         <div className="page-head__actions">
           <a className="btn btn--secondary" href={exportHref} download><ArrowDownToLine size={15} /> Export CSV</a>
-          {can('discovery.run') && <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={16} /> New scan</button>}
+          {can('discovery.run') && <button type="button" className="btn btn--primary" onClick={() => openScan()}><Radar size={16} /> New scan</button>}
         </div>
       </div>
 
@@ -356,7 +356,7 @@ export function Assets() {
             icon={<Boxes size={28} />}
             title="No assets match these filters"
             description={activeChips.length ? 'Try a different search term or clear the filters to see the full inventory.' : 'Run a discovery scan to find devices on your network.'}
-            action={activeChips.length ? <button className="btn btn--secondary" onClick={clearAll}>Clear filters</button> : can('discovery.run') ? <button className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={15} /> Run discovery</button> : undefined}
+            action={activeChips.length ? <button className="btn btn--secondary" onClick={clearAll}>Clear filters</button> : can('discovery.run') ? <button className="btn btn--primary" onClick={() => openScan()}><Radar size={15} /> Run discovery</button> : undefined}
           />
         ) : (
           <>

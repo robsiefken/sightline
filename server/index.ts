@@ -189,7 +189,7 @@ function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
 const DEFAULT_PROTOCOLS: Record<string, Protocol[]> = {
   quick: ['snmp'],
   deep: ['snmp', 'wmi', 'ssh'],
-  'windows-wmi': ['snmp', 'wmi'],
+  'windows-wmi': ['wmi'],
   'network-snmp': ['snmp', 'ssh'],
   'linux-ssh': ['snmp', 'ssh'],
   custom: ['snmp'],

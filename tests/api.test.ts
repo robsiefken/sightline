@@ -15,6 +15,7 @@ import snmp from 'net-snmp';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
+import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId } from '../src/lib/scan-modal-defaults';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification } from '../src/lib/website-alert-notifications';
 import { isPrivateIp, isValidHostname } from '../shared/network';
@@ -6298,6 +6299,28 @@ test('asset device image uses manufacturer and model and caches the result', asy
       cleanupDb.close();
     }
   }
+});
+
+test('new scan defaults select WMI and the last used WMI profile', () => {
+  assert.equal(DEFAULT_SCAN_PROFILE, 'windows-wmi');
+  assert.deepEqual(DEFAULT_SCAN_PROTOCOLS, ['wmi']);
+  const credentials = [
+    { id: 'wmi-old', protocol: 'wmi', isDemo: false, lastUsedAt: '2026-12-18T10:00:00Z', name: 'Old WMI' },
+    { id: 'wmi-new', protocol: 'wmi', isDemo: false, lastUsedAt: '2026-12-19T10:00:00Z', name: 'New WMI' },
+    { id: 'snmp-1', protocol: 'snmp', isDemo: false, lastUsedAt: '2026-12-20T10:00:00Z', name: 'SNMP' },
+  ] as any[];
+  const scans = [
+    { createdAt: '2026-12-19T09:00:00Z', protocols: ['wmi'], credentialIds: ['wmi-old'] },
+    { createdAt: '2026-12-20T09:00:00Z', protocols: ['snmp'], credentialIds: ['snmp-1'] },
+  ] as any[];
+  assert.equal(lastUsedWmiCredentialId(credentials, scans), 'wmi-old');
+  const latestScans = [
+    { createdAt: '2026-12-19T09:00:00Z', protocols: ['wmi'], credentialIds: ['wmi-old'] },
+    { createdAt: '2026-12-20T09:00:00Z', protocols: ['wmi', 'ssh'], credentialIds: ['wmi-new', 'ssh-1'] },
+  ] as any[];
+  assert.equal(lastUsedWmiCredentialId(credentials, latestScans), 'wmi-new');
+  assert.equal(lastUsedWmiCredentialId(credentials, []), 'wmi-new');
+  assert.equal(lastUsedWmiCredentialId([{ id: 'snmp-only', protocol: 'snmp' } as any], scans), null);
 });
 
 // This test runs last because it disables the first administrator.

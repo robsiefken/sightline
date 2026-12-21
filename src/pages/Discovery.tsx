@@ -16,7 +16,7 @@ import {
 } from '../components/ui';
 
 const QUICK_PLAYBOOKS = [
-  { profile: 'windows-wmi', title: 'Windows fleet', target: '10.10.30.0/24', desc: 'SNMP + WMI · workstations', icon: 'win' },
+  { profile: 'windows-wmi', title: 'Windows fleet', target: '10.10.30.0/24', desc: 'WMI · workstations', icon: 'win' },
   { profile: 'deep', title: 'Deep inventory', target: '10.20.0.0/24', desc: 'SNMP + WMI + SSH · data centre', icon: 'deep' },
   { profile: 'quick', title: 'Print & IoT VLAN', target: '10.10.40.0/24', desc: 'SNMP system group · fast sweep', icon: 'quick' },
 ];
@@ -194,7 +194,7 @@ export function Discovery() {
         </div>
         {canRun && (
           <div className="page-head__actions">
-            <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'deep' })}><Plus size={16} /> New scan</button>
+            <button type="button" className="btn btn--primary" onClick={() => openScan()}><Plus size={16} /> New scan</button>
           </div>
         )}
       </div>
@@ -267,7 +267,7 @@ export function Discovery() {
             </>
           ) : (
             <div className="scan-console__empty">
-              <EmptyState icon={<ScanSearch size={28} />} title="No discovery scans yet" description="Start with a quick sweep of your network. Sightline probes common ports, queries SNMP and adds what it finds to your inventory." action={canRun ? <button type="button" className="btn btn--lime" onClick={() => openScan({ profile: 'quick' })}><Play size={15} /> Run your first scan</button> : undefined} />
+              <EmptyState icon={<ScanSearch size={28} />} title="No discovery scans yet" description="Start with a quick sweep of your network. Sightline probes common ports, queries SNMP and adds what it finds to your inventory." action={canRun ? <button type="button" className="btn btn--lime" onClick={() => openScan()}><Play size={15} /> Run your first scan</button> : undefined} />
             </div>
           )}
         </section>

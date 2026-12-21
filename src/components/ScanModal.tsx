@@ -4,6 +4,7 @@ import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal,
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
+import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId } from '../lib/scan-modal-defaults';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
 type CollectorProtocol = 'snmp' | 'wmi' | 'ssh';
@@ -11,7 +12,7 @@ type CollectorProtocol = 'snmp' | 'wmi' | 'ssh';
 export const SCAN_PROFILES: { key: string; label: string; desc: string; protocols: CollectorProtocol[] }[] = [
   { key: 'deep', label: 'Deep inventory', desc: 'SNMP, WMI and SSH for complete hardware and OS facts', protocols: ['snmp', 'wmi', 'ssh'] },
   { key: 'quick', label: 'Quick sweep', desc: 'Network probe plus SNMP system group — fast and low impact', protocols: ['snmp'] },
-  { key: 'windows-wmi', label: 'Windows fleet', desc: 'SNMP plus WMI for Windows workstations and servers', protocols: ['snmp', 'wmi'] },
+  { key: 'windows-wmi', label: 'Windows fleet', desc: 'WMI for Windows workstations and servers', protocols: ['wmi'] },
   { key: 'network-snmp', label: 'Network gear', desc: 'SNMP system group plus SSH where port 22 is open', protocols: ['snmp', 'ssh'] },
   { key: 'linux-ssh', label: 'Linux servers', desc: 'SSH OS and hardware facts plus SNMP', protocols: ['snmp', 'ssh'] },
   { key: 'custom', label: 'Custom', desc: 'Pick the protocols yourself', protocols: ['snmp'] },
@@ -33,8 +34,8 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   const [name, setName] = useState(prefill?.name ?? '');
   const [mode, setMode] = useState<'live' | 'demo'>(prefill?.mode ?? 'live');
   const [target, setTarget] = useState(prefill?.target ?? '');
-  const [profile, setProfile] = useState(prefill?.profile ?? 'quick');
-  const [protocols, setProtocols] = useState<CollectorProtocol[]>(SCAN_PROFILES.find((p) => p.key === (prefill?.profile ?? 'quick'))?.protocols ?? ['snmp']);
+  const [profile, setProfile] = useState(prefill?.profile ?? DEFAULT_SCAN_PROFILE);
+  const [protocols, setProtocols] = useState<CollectorProtocol[]>(SCAN_PROFILES.find((p) => p.key === (prefill?.profile ?? DEFAULT_SCAN_PROFILE))?.protocols ?? DEFAULT_SCAN_PROTOCOLS);
   const [credentials, setCredentials] = useState<CredentialsResponse['items']>([]);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +44,19 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   useEffect(() => {
     if (!open) return;
     setError(null);
-    apiGet<CredentialsResponse>('/api/credentials').then((res) => setCredentials(res.items.filter((item) => !item.isDemo))).catch(() => setCredentials([]));
+    setSelected({});
+    let active = true;
+    Promise.all([
+      apiGet<CredentialsResponse>('/api/credentials').catch(() => ({ items: [], runtime: { wmi: { backend: null, command: null, note: '', setupCommand: null } } } as CredentialsResponse)),
+      apiGet<{ items: Scan[] }>('/api/scans').catch(() => ({ items: [] as Scan[] })),
+    ]).then(([credRes, scanRes]) => {
+      if (!active) return;
+      const live = credRes.items.filter((item) => !item.isDemo);
+      setCredentials(live);
+      const lastUsedId = lastUsedWmiCredentialId(live, scanRes.items);
+      if (lastUsedId) setSelected((prev) => ({ ...prev, wmi: prev.wmi || lastUsedId }));
+    });
+    return () => { active = false; };
   }, [open]);
 
   const hint = useMemo(() => hostCountHint(target), [target]);

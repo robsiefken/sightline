@@ -76,7 +76,7 @@ export function Overview() {
         </div>
         <div className="page-head__actions">
           <button type="button" className="btn btn--secondary" onClick={load} title="Refresh overview"><RefreshCw size={15} /> Refresh</button>
-          {can('discovery.run') && <button type="button" className="btn btn--primary" onClick={() => openScan({ profile: 'quick' })}><Radar size={16} /> Run discovery</button>}
+          {can('discovery.run') && <button type="button" className="btn btn--primary" onClick={() => openScan()}><Radar size={16} /> Run discovery</button>}
         </div>
       </div>
 

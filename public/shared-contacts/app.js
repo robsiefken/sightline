@@ -381,6 +381,12 @@ function contactsInScope() {
   });
 }
 
+function sortColumnOf(sort) {
+  if (sort.startsWith('active_')) return 'active';
+  if (sort.startsWith('sync_')) return 'sync';
+  return 'name';
+}
+
 function visibleContacts(scoped = contactsInScope()) {
   const filtered = scoped.filter((contact) => {
     if (state.filter === 'active') return contact.active;
@@ -388,13 +394,26 @@ function visibleContacts(scoped = contactsInScope()) {
     return true;
   });
 
-  const primary = state.sort.startsWith('first_') ? 'first_name' : 'last_name';
-  const secondary = primary === 'first_name' ? 'last_name' : 'first_name';
+  const column = sortColumnOf(state.sort);
   const direction = state.sort.endsWith('_desc') ? -1 : 1;
   return filtered.sort((a, b) => {
-    const main = NAME_COLLATOR.compare(a[primary] || '', b[primary] || '') * direction;
+    let main = 0;
+    if (column === 'active') {
+      main = (Number(Boolean(b.active)) - Number(Boolean(a.active))) * direction;
+    } else if (column === 'sync') {
+      const aLabel = SYNC_INFO[a.sync_state]?.label || a.sync_state || '';
+      const bLabel = SYNC_INFO[b.sync_state]?.label || b.sync_state || '';
+      main = NAME_COLLATOR.compare(aLabel, bLabel) * direction;
+    } else if (state.sort.startsWith('name_')) {
+      main = NAME_COLLATOR.compare(nameOf(a), nameOf(b)) * direction;
+    } else {
+      const primary = state.sort.startsWith('first_') ? 'first_name' : 'last_name';
+      const secondary = primary === 'first_name' ? 'last_name' : 'first_name';
+      main = NAME_COLLATOR.compare(a[primary] || '', b[primary] || '') * direction;
+      if (main === 0) main = NAME_COLLATOR.compare(a[secondary] || '', b[secondary] || '');
+    }
     if (main !== 0) return main;
-    const tie = NAME_COLLATOR.compare(a[secondary] || '', b[secondary] || '');
+    const tie = NAME_COLLATOR.compare(nameOf(a), nameOf(b));
     if (tie !== 0) return tie;
     return NAME_COLLATOR.compare(a.email || '', b.email || '');
   });
@@ -545,6 +564,26 @@ function renderTabs(counts) {
     tab.classList.toggle('is-active', selected);
     tab.setAttribute('aria-pressed', selected ? 'true' : 'false');
   });
+
+  const hideButton = $('hide-inactive-btn');
+  const hidden = state.filter === 'active';
+  hideButton.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+  hideButton.title = hidden ? 'Show inactive contacts' : 'Hide inactive contacts';
+  $('hide-inactive-label').textContent = hidden ? 'Show inactive' : 'Hide inactive';
+}
+
+function renderSortHeaders() {
+  const activeColumn = sortColumnOf(state.sort);
+  const descending = state.sort.endsWith('_desc');
+  document.querySelectorAll('.sort-header').forEach((button) => {
+    const column = button.dataset.sortColumn;
+    const active = column === activeColumn;
+    const header = button.closest('th');
+    if (header) header.setAttribute('aria-sort', active ? (descending ? 'descending' : 'ascending') : 'none');
+    button.classList.toggle('is-sorted', active);
+    const indicator = button.querySelector('.sort-indicator');
+    if (indicator) indicator.textContent = active ? (descending ? '↓' : '↑') : '↕';
+  });
 }
 
 function contactRowHtml(contact) {
@@ -669,6 +708,7 @@ function renderAll() {
   renderSchedule();
   renderStats(counts);
   renderTabs(tabCounts);
+  renderSortHeaders();
 
   if (counts.pending > 0) {
     badge.hidden = false;
@@ -706,6 +746,22 @@ $('sync-filter').addEventListener('change', (event) => {
 
 $('sort-filter').addEventListener('change', (event) => {
   state.sort = event.target.value;
+  renderAll();
+});
+
+$('hide-inactive-btn').addEventListener('click', () => {
+  state.filter = state.filter === 'active' ? 'all' : 'active';
+  renderAll();
+});
+
+document.querySelector('.contacts-table thead').addEventListener('click', (event) => {
+  const button = event.target.closest('.sort-header');
+  if (!button) return;
+  const column = button.dataset.sortColumn;
+  const current = sortColumnOf(state.sort);
+  const descending = state.sort.endsWith('_desc');
+  state.sort = current === column ? `${column}_${descending ? 'asc' : 'desc'}` : `${column}_asc`;
+  $('sort-filter').value = state.sort;
   renderAll();
 });
 

@@ -14,7 +14,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23126b52'/%3E%3Ccircle cx='12' cy='12.5' r='4' fill='%23fffdf8'/%3E%3Cpath d='M5.5 23.2c.9-3.2 3.4-4.9 6.5-4.9s5.6 1.7 6.5 4.9' fill='none' stroke='%23fffdf8' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M19.5 11h6M19.5 15.5h6M19.5 20h4' stroke='%23d7ef6b' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/shared-contacts/styles.css?v=3" />
+    <link rel="stylesheet" href="/shared-contacts/styles.css?v=4" />
   </head>
   <body>
     <svg class="svg-sprite" aria-hidden="true" focusable="false">
@@ -170,6 +170,10 @@
               </button>
             </div>
             <div class="panel-tools">
+              <button id="hide-inactive-btn" class="btn btn--ghost btn--small toggle-btn" type="button" aria-pressed="false" title="Hide inactive contacts">
+                <svg class="icon"><use href="#icon-check"></use></svg>
+                <span id="hide-inactive-label">Hide inactive</span>
+              </button>
               <select id="sync-filter" class="filter-select" aria-label="Filter by Google sync status">
                 <option value="all">All sync statuses</option>
                 <option value="synced">Synced</option>
@@ -183,6 +187,12 @@
                 <option value="last_desc">Last name (Z-A)</option>
                 <option value="first_asc">First name (A-Z)</option>
                 <option value="first_desc">First name (Z-A)</option>
+                <option value="name_asc">Name (A-Z)</option>
+                <option value="name_desc">Name (Z-A)</option>
+                <option value="active_asc">Active status (Active first)</option>
+                <option value="active_desc">Active status (Inactive first)</option>
+                <option value="sync_asc">Sync status (A-Z)</option>
+                <option value="sync_desc">Sync status (Z-A)</option>
               </select>
               <label class="search" for="search-input">
                 <svg class="icon"><use href="#icon-search"></use></svg>
@@ -215,9 +225,21 @@
             <table class="contacts-table">
               <thead>
                 <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Active status</th>
-                  <th scope="col">Sync status</th>
+                  <th scope="col" aria-sort="ascending">
+                    <button class="sort-header" type="button" data-sort-column="name" title="Sort by name">
+                      <span>Name</span><span class="sort-indicator" aria-hidden="true">↑</span>
+                    </button>
+                  </th>
+                  <th scope="col" aria-sort="none">
+                    <button class="sort-header" type="button" data-sort-column="active" title="Sort by active status">
+                      <span>Active status</span><span class="sort-indicator" aria-hidden="true">↕</span>
+                    </button>
+                  </th>
+                  <th scope="col" aria-sort="none">
+                    <button class="sort-header" type="button" data-sort-column="sync" title="Sort by sync status">
+                      <span>Sync status</span><span class="sort-indicator" aria-hidden="true">↕</span>
+                    </button>
+                  </th>
                   <th id="actions-head" scope="col"><span class="sr-only">Actions</span></th>
                 </tr>
               </thead>
@@ -441,6 +463,6 @@
 
     <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/shared-contacts/app.js?v=3"></script>
+    <script type="module" src="/shared-contacts/app.js?v=4"></script>
   </body>
 </html>

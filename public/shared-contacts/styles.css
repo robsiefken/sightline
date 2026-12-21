@@ -1073,6 +1073,43 @@ button {
   white-space: nowrap;
 }
 
+.sort-header {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.sort-header:hover,
+.sort-header.is-sorted {
+  color: var(--green-dark);
+}
+
+.sort-indicator {
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.55;
+}
+
+.sort-header.is-sorted .sort-indicator {
+  opacity: 1;
+}
+
+.toggle-btn[aria-pressed="true"] {
+  background: var(--green-soft);
+  border-color: rgba(18, 107, 82, 0.38);
+  color: var(--green-dark);
+}
+
 .contacts-table th:last-child,
 .contacts-table td:last-child {
   width: 64px;

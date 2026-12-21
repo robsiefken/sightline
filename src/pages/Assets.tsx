@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Plus, Radar, RefreshCw, Search, X,
@@ -72,6 +72,7 @@ export function Assets() {
   const [addOpen, setAddOpen] = useState(false);
   const [manualForm, setManualForm] = useState<ManualAssetForm>(EMPTY_MANUAL_ASSET);
   const [manualError, setManualError] = useState<string | null>(null);
+  const manualFormRef = useRef<HTMLFormElement>(null);
   const [manualSaving, setManualSaving] = useState(false);
   const canEdit = can('inventory.manage');
 
@@ -196,6 +197,7 @@ export function Assets() {
       navigate(`/assets/${res.asset.id}`);
     } catch (err) {
       setManualError(err instanceof Error ? err.message : 'Could not add the asset.');
+      requestAnimationFrame(() => manualFormRef.current?.closest('.modal-backdrop')?.scrollTo({ top: 0, behavior: 'smooth' }));
     } finally {
       setManualSaving(false);
     }
@@ -586,7 +588,7 @@ export function Assets() {
           </>
         }
       >
-        <form id="manual-asset-form" className="edit-form" onSubmit={submitManualAsset}>
+        <form id="manual-asset-form" ref={manualFormRef} className="edit-form" onSubmit={submitManualAsset} noValidate>
           {manualError && <InlineNotice tone="error">{manualError}</InlineNotice>}
           <div className="form-grid form-grid--2">
             <label className="field">

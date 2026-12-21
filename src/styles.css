@@ -835,6 +835,19 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .detail-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.85fr); gap: 15px; align-items: start; }
 .detail-main, .detail-side { display: flex; flex-direction: column; gap: 15px; min-width: 0; }
 .fact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 22px; border-top: 1px solid var(--line); }
+.system-profile__layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
+.system-profile__layout--with-image { grid-template-columns: minmax(0, 1fr) 230px; }
+.system-profile__main { min-width: 0; }
+.system-profile__media { margin: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.system-profile__media-frame { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 4 / 3; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden; }
+.system-profile__media-frame img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+.system-profile__media figcaption { display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.system-profile__media figcaption a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.system-profile__media figcaption a:hover { color: var(--ink); }
+@media (max-width: 900px) {
+  .system-profile__layout--with-image { grid-template-columns: 1fr; }
+  .system-profile__media-frame { aspect-ratio: 16 / 9; max-height: 220px; }
+}
 .fact { display: flex; flex-direction: column; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--line); min-width: 0; }
 .fact__label { font-family: var(--font-mono); font-size: 8.8px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
 .fact__value { font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }

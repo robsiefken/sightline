@@ -30,6 +30,7 @@ import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../s
 import { clearGeoCache, lookupIpGeo, parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 import sharedContactsWorker from '../server/shared-contacts/index';
 import { migrateDatabase, openLocalDatabase } from '../server/shared-contacts/sqlite';
+import { deviceImageKey, findDeviceImage, selectDeviceImage } from '../server/device-image';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -40,6 +41,8 @@ let baseUrl = '';
 let sessionCookie = '';
 let rdapMockServer: http.Server | null = null;
 const rdapMockRequests: { method: string; url: string; accept: string }[] = [];
+let deviceImageMockServer: http.Server | null = null;
+const deviceImageRequests: string[] = [];
 let googleMockServer: http.Server | null = null;
 let googleMockBase = '';
 const googleMockRequests: { method: string; url: string; body: string }[] = [];
@@ -571,6 +574,26 @@ before(async () => {
   await new Promise<void>((resolve) => { rdapMockServer!.listen(0, '127.0.0.1', () => resolve()); });
   const rdapAddress = rdapMockServer.address();
   const rdapPort = typeof rdapAddress === 'object' && rdapAddress ? rdapAddress.port : 0;
+
+  deviceImageMockServer = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const query = url.searchParams.get('q') ?? '';
+    deviceImageRequests.push(query);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (query === 'dell optiplex 7010') {
+      res.end(JSON.stringify({
+        results: [
+          { title: 'Dell Latitude 3540 laptop', url: 'https://images.example.test/latitude.jpg', foreign_landing_url: 'https://example.test/latitude', creator: 'Someone', license: 'by', license_version: '4.0', width: 900, height: 600 },
+          { title: 'Dell OptiPlex 7010 DT (Front)', url: 'https://images.example.test/optiplex-7010.jpg', foreign_landing_url: 'https://commons.example.test/optiplex-7010', creator: 'Bindydad123', license: 'by-sa', license_version: '4.0', width: 1600, height: 1200 },
+        ],
+      }));
+      return;
+    }
+    res.end(JSON.stringify({ results: [] }));
+  });
+  await new Promise<void>((resolve) => { deviceImageMockServer!.listen(0, '127.0.0.1', () => resolve()); });
+  const deviceImageAddress = deviceImageMockServer.address();
+  const deviceImagePort = typeof deviceImageAddress === 'object' && deviceImageAddress ? deviceImageAddress.port : 0;
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, ['--import', 'tsx', '--import', './tests/dns-mock.mjs', 'server/index.ts'], {
@@ -582,6 +605,7 @@ before(async () => {
       SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
       SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS: '1500',
       SIGHTLINE_RDAP_BASE_URL: `http://127.0.0.1:${rdapPort}`,
+      SIGHTLINE_DEVICE_IMAGE_SEARCH_URL: `http://127.0.0.1:${deviceImagePort}/v1/images/`,
       GOOGLE_DOMAIN: 'example.com',
       GOOGLE_CLIENT_ID: 'mock-client-id',
       GOOGLE_CLIENT_SECRET: 'mock-client-secret',
@@ -634,6 +658,11 @@ after(async () => {
   if (googleMockServer) {
     const mock = googleMockServer;
     googleMockServer = null;
+    await new Promise<void>((resolve) => { mock.close(() => resolve()); });
+  }
+  if (deviceImageMockServer) {
+    const mock = deviceImageMockServer;
+    deviceImageMockServer = null;
     await new Promise<void>((resolve) => { mock.close(() => resolve()); });
   }
   if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
@@ -6176,6 +6205,84 @@ test('shared contacts scheduled sync reports a failed contact as issues and keep
     googleMockRejectCreateEmails.clear();
     sharedDb.close();
     fs.rmSync(testDir, { recursive: true, force: true });
+  }
+});
+
+test('device image lookup sends the manufacturer and model as the search query', async () => {
+  assert.equal(deviceImageKey('Dell', '  '), null);
+  assert.equal(deviceImageKey(null, 'OptiPlex 7010'), null);
+  assert.equal(deviceImageKey(' Dell ', ' OptiPlex   7010 '), 'dell optiplex 7010');
+
+  const seen: string[] = [];
+  const mockFetch = (async (input: string | URL | Request) => {
+    seen.push(String(input));
+    return new Response(JSON.stringify({
+      results: [
+        { title: 'Dell Latitude 3540', url: 'https://example.test/latitude.jpg' },
+        { title: 'Dell OptiPlex 7010 rear', url: 'https://example.test/optiplex-rear.svg' },
+        { title: 'Dell OptiPlex 7010 DT (Front)', url: 'https://example.test/optiplex.jpg' },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  const previous = process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL;
+  process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = 'http://images.example.test/v1/images/';
+  try {
+    const image = await findDeviceImage('Dell', 'OptiPlex 7010', mockFetch);
+    assert.ok(image);
+    assert.equal(image.url, 'https://example.test/optiplex.jpg');
+    assert.match(seen[0], /^http:\/\/images\.example\.test\/v1\/images\/\?q=dell\+optiplex\+7010&page_size=20$/);
+    const unmatched = selectDeviceImage([{ title: 'Dell Latitude 3540', url: 'https://example.test/latitude.jpg' }], 'Dell', 'OptiPlex 7010');
+    assert.equal(unmatched, null);
+  } finally {
+    if (previous === undefined) delete process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL;
+    else process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = previous;
+  }
+});
+
+test('asset device image uses manufacturer and model and caches the result', async () => {
+  const now = new Date().toISOString();
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    const insert = db.prepare(`
+      INSERT INTO assets (id, hostname, ip, type, manufacturer, model, first_seen, last_seen, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insert.run('ast_device_image_test', 'image-mock-host', '192.168.50.10', 'workstation', 'Dell', 'OptiPlex 7010', now, now, now, now);
+    insert.run('ast_device_image_missing_test', 'image-missing-host', '192.168.50.11', 'unknown', 'Dell', null, now, now, now, now);
+  } finally {
+    db.close();
+  }
+  try {
+    const requestsBefore = deviceImageRequests.length;
+    const first = await api('GET', '/api/assets/ast_device_image_test/device-image');
+    assert.equal(first.status, 200);
+    assert.equal(first.json.image.url, 'https://images.example.test/optiplex-7010.jpg');
+    assert.equal(first.json.image.title, 'Dell OptiPlex 7010 DT (Front)');
+    assert.equal(first.json.image.sourceUrl, 'https://commons.example.test/optiplex-7010');
+    assert.equal(first.json.image.author, 'Bindydad123');
+    assert.equal(first.json.image.license, 'by-sa');
+    assert.equal(deviceImageRequests.length, requestsBefore + 1);
+    assert.equal(deviceImageRequests[deviceImageRequests.length - 1], 'dell optiplex 7010');
+
+    const second = await api('GET', '/api/assets/ast_device_image_test/device-image');
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.json.image, first.json.image);
+    assert.equal(deviceImageRequests.length, requestsBefore + 1, 'The device image lookup was not cached.');
+
+    const missing = await api('GET', '/api/assets/ast_device_image_missing_test/device-image');
+    assert.equal(missing.status, 200);
+    assert.equal(missing.json.image, null);
+    assert.equal(deviceImageRequests.length, requestsBefore + 1, 'A lookup started without a model number.');
+
+    const notFound = await api('GET', '/api/assets/ast_missing_device_image/device-image');
+    assert.equal(notFound.status, 404);
+  } finally {
+    const cleanupDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      cleanupDb.prepare("DELETE FROM assets WHERE id IN ('ast_device_image_test', 'ast_device_image_missing_test')").run();
+    } finally {
+      cleanupDb.close();
+    }
   }
 });
 

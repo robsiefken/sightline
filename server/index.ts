@@ -51,6 +51,7 @@ import {
   failStaleScans,
   findSiteByName,
   getAsset,
+  getAssetDeviceImage,
   getAssetManualState,
   getCloudAccount,
   getCredential,
@@ -75,6 +76,7 @@ import {
   listWebsiteMonitors,
   normalizeOpenPorts,
   resolveAssetPendingChange,
+  setAssetDeviceImage,
   setFindingStatus,
   TYPE_LABELS,
   updateAssetDetails,
@@ -94,6 +96,7 @@ import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsComma
 import { normalizeMemoryModules } from './collectors/wmi';
 import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable, resolveIdleTimeoutMs } from './ssh-terminal';
 import { isWindowsCommandAvailable, runAssetWindowsCommand, WindowsCommandError } from './windows-command';
+import { deviceImageKey, findDeviceImage } from './device-image';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -459,6 +462,25 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
     ...manualState,
   });
 });
+
+app.get('/api/assets/:id/device-image', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
+  const asset = getAsset(String(req.params.id));
+  if (!asset) throw new HttpError(404, 'Asset not found.');
+  const key = deviceImageKey(asset.manufacturer, asset.model);
+  if (!key) {
+    res.json({ image: null });
+    return;
+  }
+  const cached = getAssetDeviceImage(asset.id);
+  if (cached && cached.key === key) {
+    res.json({ image: cached });
+    return;
+  }
+  const found = await findDeviceImage(asset.manufacturer, asset.model);
+  const image = found ? { key, ...found } : null;
+  if (image) setAssetDeviceImage(asset.id, image);
+  res.json({ image });
+}));
 
 app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
   const result = createSshTerminalTicket(String(req.params.id), activityActor(req));

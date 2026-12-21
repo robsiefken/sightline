@@ -15,6 +15,7 @@ import type {
   CloudProvider,
   Credential,
   Criticality,
+  DeviceImage,
   DiscoverySource,
   Finding,
   IpConfiguration,
@@ -133,6 +134,7 @@ export function initSchema(): void {
       cloud_region TEXT,
       cloud_account_id TEXT,
       instance_type TEXT,
+      device_image TEXT,
       first_seen TEXT NOT NULL,
       last_seen TEXT NOT NULL,
       last_scan_id TEXT,
@@ -368,6 +370,9 @@ export function initSchema(): void {
   }
   if (!assetColumns.some((column) => column.name === 'wmi_credential_id')) {
     db.exec('ALTER TABLE assets ADD COLUMN wmi_credential_id TEXT');
+  }
+  if (!assetColumns.some((column) => column.name === 'device_image')) {
+    db.exec('ALTER TABLE assets ADD COLUMN device_image TEXT');
   }
 
   const userColumns = db.prepare('PRAGMA table_info(users)').all() as Row[];
@@ -744,6 +749,22 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
 export function getAsset(id: string): Asset | null {
   const row = db.prepare(`${ASSET_SELECT} WHERE id = ?`).get(id) as Row | undefined;
   return row ? rowToAsset(row) : null;
+}
+
+export interface StoredDeviceImage extends DeviceImage {
+  /** Manufacturer and model key that produced this image. */
+  key: string;
+}
+
+export function getAssetDeviceImage(assetId: string): StoredDeviceImage | null {
+  const row = db.prepare('SELECT device_image FROM assets WHERE id = ?').get(assetId) as Row | undefined;
+  const image = jsonParse<StoredDeviceImage | null>(row?.device_image, null);
+  if (!image || typeof image !== 'object' || typeof image.url !== 'string' || typeof image.key !== 'string') return null;
+  return image;
+}
+
+export function setAssetDeviceImage(assetId: string, image: StoredDeviceImage): void {
+  db.prepare('UPDATE assets SET device_image = ? WHERE id = ?').run(JSON.stringify(image), assetId);
 }
 
 /** Remember which SSH credential profile successfully discovered this asset. */

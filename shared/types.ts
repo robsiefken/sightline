@@ -138,6 +138,17 @@ export interface PendingRestart {
   collectedAt: string;
 }
 
+export interface DeviceImage {
+  url: string;
+  title: string;
+  sourceUrl: string | null;
+  author: string | null;
+  license: string | null;
+  licenseVersion: string | null;
+  width: number | null;
+  height: number | null;
+}
+
 export interface Asset {
   id: string;
   externalId: string | null;

@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, Terminal, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DeviceImage, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, assetWebUrl, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -35,6 +35,12 @@ const POWER_ACTION_COPY: Record<WindowsPowerAction, { title: string; confirm: st
     warning: 'Windows restarts now. The computer is offline for a short time. Save open work first.',
   },
 };
+
+function formatImageLicense(image: DeviceImage): string | null {
+  if (!image.license) return null;
+  const name = image.license.toUpperCase();
+  return `CC ${name}${image.licenseVersion ? ` ${image.licenseVersion}` : ''}`;
+}
 
 function toForm(asset: Asset): EditForm {
   return {
@@ -309,6 +315,8 @@ export function AssetDetail() {
   const [powerError, setPowerError] = useState<string | null>(null);
   const [sshOpen, setSshOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [deviceImage, setDeviceImage] = useState<DeviceImage | null>(null);
+  const [deviceImageFailed, setDeviceImageFailed] = useState(false);
 
   function load(showSpinner = false) {
     if (!id) return;
@@ -327,6 +335,19 @@ export function AssetDetail() {
     load(!data);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, refreshTick]);
+
+  const assetManufacturer = data?.asset.manufacturer ?? null;
+  const assetModel = data?.asset.model ?? null;
+  useEffect(() => {
+    setDeviceImage(null);
+    setDeviceImageFailed(false);
+    if (!id || !assetManufacturer || !assetModel) return;
+    let active = true;
+    apiGet<{ image: DeviceImage | null }>(`/api/assets/${id}/device-image`)
+      .then((res) => { if (active) setDeviceImage(res.image); })
+      .catch(() => { if (active) setDeviceImage(null); });
+    return () => { active = false; };
+  }, [id, assetManufacturer, assetModel, refreshTick]);
 
   const canEdit = can('inventory.manage');
   useEffect(() => {
@@ -460,6 +481,9 @@ export function AssetDetail() {
   const canEditAll = can('inventory.manage') && can('users.manage');
   const canViewPowerProfiles = can('integrations.view') || can('integrations.manage') || can('discovery.run');
   const showPowerActions = isWindowsAsset && !asset.isDemo && can('inventory.manage');
+  const showDeviceImage = !!deviceImage && !deviceImageFailed;
+  const deviceImageAlt = [asset.manufacturer, asset.model].filter(Boolean).join(' ');
+  const deviceImageLicense = deviceImage ? formatImageLicense(deviceImage) : null;
 
   function openPowerAction(action: WindowsPowerAction) {
     setPowerAction(action);
@@ -654,6 +678,8 @@ export function AssetDetail() {
                 )}
               </div>
             </div>
+            <div className={cx('system-profile__layout', showDeviceImage && 'system-profile__layout--with-image')}>
+              <div className="system-profile__main">
             <div className="fact-grid">
               <Fact label="Operating system" value={asset.os ? `${asset.os}${asset.osVersion ? ` ${asset.osVersion}` : ''}` : 'Unknown'} />
               {(asset.loggedOnUser || /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`)) && (
@@ -708,6 +734,31 @@ export function AssetDetail() {
                 </div>
               </>
             )}
+              </div>
+              {showDeviceImage && deviceImage && (
+                <figure className="system-profile__media">
+                  <div className="system-profile__media-frame">
+                    <img
+                      src={deviceImage.url}
+                      alt={deviceImageAlt || deviceImage.title}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={() => setDeviceImageFailed(true)}
+                    />
+                  </div>
+                  <figcaption>
+                    {deviceImage.sourceUrl ? (
+                      <a href={deviceImage.sourceUrl} target="_blank" rel="noopener noreferrer">{deviceImage.title}</a>
+                    ) : (
+                      <span>{deviceImage.title}</span>
+                    )}
+                    {(deviceImage.author || deviceImageLicense) && (
+                      <span>{[deviceImage.author, deviceImageLicense].filter(Boolean).join(' · ')}</span>
+                    )}
+                  </figcaption>
+                </figure>
+              )}
+            </div>
           </section>
 
           {printerHealth && (

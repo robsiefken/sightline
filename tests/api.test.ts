@@ -6248,9 +6248,110 @@ test('device image lookup sends the manufacturer and model as the search query',
     assert.match(seen[0], /^http:\/\/images\.example\.test\/v1\/images\/\?q=dell\+optiplex\+7010&page_size=20$/);
     const unmatched = selectDeviceImage([{ title: 'Dell Latitude 3540', url: 'https://example.test/latitude.jpg' }], 'Dell', 'OptiPlex 7010');
     assert.equal(unmatched, null);
+    assert.equal(selectDeviceImage([{ title: 'Dell OptiPlex 70100', url: 'https://example.test/optiplex.jpg' }], 'Dell', 'OptiPlex 7010'), null);
+    assert.equal(selectDeviceImage([{ title: 'LaserJet Enterprise M611dn', url: 'https://example.test/m611dn.jpg' }], 'HP', 'LaserJet Enterprise M611dn'), null);
+    assert.equal(selectDeviceImage([{ title: 'HP LaserJet Enterprise M610', url: 'https://example.test/m610.jpg' }], 'HP', 'LaserJet Enterprise M611dn'), null);
+    const printerPhoto = selectDeviceImage(
+      [{ title: 'HP LaserJet Enterprise M611dn printer', url: 'https://example.test/m611dn.jpg' }],
+      'HP',
+      'LaserJet Enterprise M611dn',
+    );
+    assert.equal(printerPhoto?.url, 'https://example.test/m611dn.jpg');
+    const switchPhoto = selectDeviceImage(
+      [{ title: 'Cisco Catalyst 9300 Switch', url: 'https://example.test/9300.jpg' }],
+      'Cisco',
+      'Catalyst 9300-48P',
+    );
+    assert.equal(switchPhoto, null);
   } finally {
     if (previous === undefined) delete process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL;
     else process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = previous;
+  }
+});
+
+test('device image lookup uses Brave first when an API key is set', async () => {
+  const requests: { url: string; headers: Record<string, string> }[] = [];
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    requests.push({ url: String(input), headers: Object.fromEntries(new Headers(init?.headers as HeadersInit).entries()) });
+    return new Response(JSON.stringify({
+      results: [
+        { title: 'HP LaserJet Enterprise M610 printer', url: 'https://example.test/m610', properties: { url: 'https://cdn.example.test/m610.jpg', width: 800, height: 600 }, meta_url: { hostname: 'example.test' } },
+        { title: 'HP LaserJet Enterprise M611dn printer', url: 'https://hp.example.test/m611dn', properties: { url: 'https://cdn.example.test/m611dn.jpg', width: 1200, height: 900 }, meta_url: { hostname: 'hp.example.test' } },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  const previous = {
+    key: process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY,
+    braveUrl: process.env.SIGHTLINE_BRAVE_IMAGE_SEARCH_URL,
+    openverseUrl: process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL,
+  };
+  process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY = 'test-brave-key';
+  process.env.SIGHTLINE_BRAVE_IMAGE_SEARCH_URL = 'http://brave.example.test/images';
+  process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = 'http://openverse.example.test/v1/images/';
+  try {
+    const image = await findDeviceImage('HP', 'LaserJet Enterprise M611dn', mockFetch);
+    assert.ok(image);
+    assert.equal(image.url, 'https://cdn.example.test/m611dn.jpg');
+    assert.equal(image.sourceUrl, 'https://hp.example.test/m611dn');
+    assert.equal(image.author, 'hp.example.test');
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /^http:\/\/brave\.example\.test\/images\?q=hp\+laserjet\+enterprise\+m611dn&/);
+    assert.equal(requests[0].headers['x-subscription-token'], 'test-brave-key');
+  } finally {
+    if (previous.key === undefined) delete process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY;
+    else process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY = previous.key;
+    if (previous.braveUrl === undefined) delete process.env.SIGHTLINE_BRAVE_IMAGE_SEARCH_URL;
+    else process.env.SIGHTLINE_BRAVE_IMAGE_SEARCH_URL = previous.braveUrl;
+    if (previous.openverseUrl === undefined) delete process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL;
+    else process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = previous.openverseUrl;
+  }
+});
+
+test('device image lookup falls back from Openverse to Wikimedia Commons', async () => {
+  const requests: string[] = [];
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    requests.push(url);
+    if (url.startsWith('http://openverse.example.test/')) {
+      return new Response(JSON.stringify({ detail: 'Too Many Requests' }), { status: 429, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.startsWith('http://commons.example.test/')) {
+      return new Response(JSON.stringify({
+        query: {
+          pages: {
+            1: { title: 'File:Cisco Catalyst 9300-48P switch.jpg', imageinfo: [{ url: 'https://upload.example.test/catalyst-9300-48p.jpg', descriptionurl: 'https://commons.example.test/wiki/File:Cisco_Catalyst_9300-48P_switch.jpg', width: 1200, height: 800, extmetadata: { Artist: { value: '<a href="https://example.test">Tester</a>' }, LicenseShortName: { value: 'CC BY-SA 4.0' } } }] },
+            2: { title: 'File:Cisco Catalyst 9300 switch.jpg', imageinfo: [{ url: 'https://upload.example.test/catalyst-9300.jpg', descriptionurl: 'https://commons.example.test/wiki/File:Cisco_Catalyst_9300_switch.jpg', width: 1200, height: 800, extmetadata: {} }] },
+          },
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const previous = {
+    key: process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY,
+    openverseUrl: process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL,
+    commonsUrl: process.env.SIGHTLINE_COMMONS_IMAGE_SEARCH_URL,
+  };
+  delete process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY;
+  process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = 'http://openverse.example.test/v1/images/';
+  process.env.SIGHTLINE_COMMONS_IMAGE_SEARCH_URL = 'http://commons.example.test/w/api.php';
+  try {
+    const image = await findDeviceImage('Cisco', 'Catalyst 9300-48P', mockFetch);
+    assert.ok(image);
+    assert.equal(image.url, 'https://upload.example.test/catalyst-9300-48p.jpg');
+    assert.equal(image.sourceUrl, 'https://commons.example.test/wiki/File:Cisco_Catalyst_9300-48P_switch.jpg');
+    assert.equal(image.author, 'Tester');
+    assert.equal(image.license, 'CC BY-SA 4.0');
+    assert.equal(requests.length, 2);
+    assert.match(requests[0], /^http:\/\/openverse\.example\.test\//);
+    assert.match(requests[1], /^http:\/\/commons\.example\.test\/w\/api\.php\?action=query/);
+    assert.match(requests[1], /gsrsearch=cisco\+catalyst\+9300-48p/);
+  } finally {
+    if (previous.key !== undefined) process.env.SIGHTLINE_BRAVE_SEARCH_API_KEY = previous.key;
+    if (previous.openverseUrl === undefined) delete process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL;
+    else process.env.SIGHTLINE_DEVICE_IMAGE_SEARCH_URL = previous.openverseUrl;
+    if (previous.commonsUrl === undefined) delete process.env.SIGHTLINE_COMMONS_IMAGE_SEARCH_URL;
+    else process.env.SIGHTLINE_COMMONS_IMAGE_SEARCH_URL = previous.commonsUrl;
   }
 });
 

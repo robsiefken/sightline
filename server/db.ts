@@ -21,6 +21,7 @@ import type {
   DiscoverySource,
   Finding,
   IpConfiguration,
+  Manufacturer,
   OverviewData,
   Paged,
   Person,
@@ -362,6 +363,13 @@ export function initSchema(): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS manufacturers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS device_types (
       id TEXT PRIMARY KEY,
       key TEXT NOT NULL UNIQUE,
@@ -683,6 +691,8 @@ export interface AssetQuery {
   status?: string;
   source?: string;
   location?: string;
+  department?: string;
+  manufacturer?: string;
   site?: string;
   criticality?: string;
   restart?: string;
@@ -744,6 +754,24 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
   if (query.location && query.location !== 'all') {
     where.push('location = ?');
     params.push(query.location);
+  }
+  const department = (query.department ?? '').trim();
+  if (department && department !== 'all') {
+    if (department.toLowerCase() === 'unassigned') {
+      where.push("(department IS NULL OR TRIM(department) = '' OR department = 'Unassigned' COLLATE NOCASE)");
+    } else {
+      where.push('department = ? COLLATE NOCASE');
+      params.push(department);
+    }
+  }
+  const manufacturer = (query.manufacturer ?? '').trim();
+  if (manufacturer && manufacturer !== 'all') {
+    if (manufacturer.toLowerCase() === 'unassigned') {
+      where.push("(manufacturer IS NULL OR TRIM(manufacturer) = '' OR manufacturer = 'Unassigned' COLLATE NOCASE)");
+    } else {
+      where.push('manufacturer = ? COLLATE NOCASE');
+      params.push(manufacturer);
+    }
   }
   const site = (query.site ?? '').trim();
   if (site && site !== 'all') {
@@ -1419,6 +1447,65 @@ export function updateDepartment(id: string, name: string): Department | null {
 
 export function deleteDepartment(id: string): boolean {
   const res = db.prepare('DELETE FROM departments WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── Manufacturers ─────────────────────────────
+
+function rowToManufacturer(row: Row): Manufacturer {
+  return {
+    id: row.id,
+    name: row.name,
+    assetCount: Number(row.asset_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listManufacturers(): Manufacturer[] {
+  const rows = db.prepare(`
+    SELECT m.*, (SELECT COUNT(*) FROM assets a WHERE a.manufacturer = m.name COLLATE NOCASE) AS asset_count
+    FROM manufacturers m
+    ORDER BY m.name COLLATE NOCASE ASC
+  `).all() as Row[];
+  return rows.map(rowToManufacturer);
+}
+
+export function getManufacturer(id: string): Manufacturer | null {
+  const row = db.prepare(`
+    SELECT m.*, (SELECT COUNT(*) FROM assets a WHERE a.manufacturer = m.name COLLATE NOCASE) AS asset_count
+    FROM manufacturers m WHERE m.id = ?
+  `).get(id) as Row | undefined;
+  return row ? rowToManufacturer(row) : null;
+}
+
+export function findManufacturerByName(name: string, excludeId?: string): Manufacturer | null {
+  const row = (excludeId
+    ? db.prepare('SELECT id FROM manufacturers WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1').get(name, excludeId)
+    : db.prepare('SELECT id FROM manufacturers WHERE name = ? COLLATE NOCASE LIMIT 1').get(name)) as Row | undefined;
+  return row ? getManufacturer(row.id) : null;
+}
+
+export function createManufacturer(name: string): Manufacturer {
+  const id = newId('mfr');
+  const now = nowIso();
+  db.prepare('INSERT INTO manufacturers (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, name, now, now);
+  return getManufacturer(id)!;
+}
+
+export function updateManufacturer(id: string, name: string): Manufacturer | null {
+  const existing = getManufacturer(id);
+  if (!existing) return null;
+  const now = nowIso();
+  db.prepare('UPDATE manufacturers SET name = ?, updated_at = ? WHERE id = ?').run(name, now, id);
+  if (existing.name !== name) {
+    db.prepare('UPDATE assets SET manufacturer = ?, updated_at = ? WHERE manufacturer = ? COLLATE NOCASE').run(name, now, existing.name);
+  }
+  return getManufacturer(id);
+}
+
+export function deleteManufacturer(id: string): boolean {
+  const res = db.prepare('DELETE FROM manufacturers WHERE id = ?').run(id);
   return Number(res.changes) > 0;
 }
 

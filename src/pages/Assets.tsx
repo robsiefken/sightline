@@ -42,7 +42,7 @@ const ASSET_CATEGORY_OPTIONS = [
 
 const ASSET_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(ASSET_CATEGORY_OPTIONS.map((option) => [option.value, option.label]));
 
-type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; site: string; restart: string };
+type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; site: string; department: string; manufacturer: string; restart: string };
 
 export function Assets() {
   const navigate = useNavigate();
@@ -56,6 +56,8 @@ export function Assets() {
   const source = searchParams.get('source') ?? 'all';
   const location = searchParams.get('location') ?? 'all';
   const site = searchParams.get('site') ?? 'all';
+  const department = searchParams.get('department') ?? 'all';
+  const manufacturer = searchParams.get('manufacturer') ?? 'all';
   const restart = searchParams.get('restart') ?? 'all';
   const sortParam = searchParams.get('sort') ? `${searchParams.get('sort')}:${searchParams.get('order') ?? 'desc'}` : 'hostname:asc';
   const sort = SORT_OPTIONS.some((s) => s.value === sortParam) ? sortParam : 'hostname:asc';
@@ -63,7 +65,7 @@ export function Assets() {
 
   const [searchInput, setSearchInput] = useState(search);
   const [result, setResult] = useState<Paged<Asset> | null>(null);
-  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [], departments: [], deviceTypes: [] });
+  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [], departments: [], manufacturers: [], deviceTypes: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -119,11 +121,13 @@ export function Assets() {
     if (source !== 'all') params.set('source', source);
     if (location !== 'all') params.set('location', location);
     if (site !== 'all') params.set('site', site);
+    if (department !== 'all') params.set('department', department);
+    if (manufacturer !== 'all') params.set('manufacturer', manufacturer);
     if (restart !== 'all') params.set('restart', restart);
     params.set('sort', sortKey);
     params.set('order', order);
     return params;
-  }, [search, category, type, status, source, location, site, restart, sort]);
+  }, [search, category, type, status, source, location, site, department, manufacturer, restart, sort]);
 
   useEffect(() => {
     let active = true;
@@ -227,7 +231,7 @@ export function Assets() {
     }
   }
 
-  const filters: Filters = { search, category, type, status, source, location, site, restart };
+  const filters: Filters = { search, category, type, status, source, location, site, department, manufacturer, restart };
   const selectedSiteLabel = site === 'all' ? '' : site === 'unassigned' ? 'Unassigned' : meta.sites.find((s) => s.id === site)?.name ?? 'Selected site';
   const activeChips = [
     filters.search && { key: 'search', label: `“${filters.search}”`, clear: clearSearch },
@@ -237,6 +241,8 @@ export function Assets() {
     filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => setFilter('source', 'all') },
     filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => setFilter('location', 'all') },
     filters.site !== 'all' && { key: 'site', label: `Site: ${selectedSiteLabel}`, clear: () => setFilter('site', 'all') },
+    filters.department !== 'all' && { key: 'department', label: `Department: ${filters.department === 'unassigned' ? 'Unassigned' : filters.department}`, clear: () => setFilter('department', 'all') },
+    filters.manufacturer !== 'all' && { key: 'manufacturer', label: `Manufacturer: ${filters.manufacturer === 'unassigned' ? 'Unassigned' : filters.manufacturer}`, clear: () => setFilter('manufacturer', 'all') },
     filters.restart !== 'all' && { key: 'restart', label: RESTART_FILTER_LABELS[filters.restart] ?? `Restart: ${filters.restart}`, clear: () => setFilter('restart', 'all') },
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
 
@@ -247,7 +253,7 @@ export function Assets() {
 
   function clearAll() {
     setSearchInput('');
-    updateQuery({ search: null, category: null, type: null, status: null, source: null, location: null, site: null, restart: null, page: null });
+    updateQuery({ search: null, category: null, type: null, status: null, source: null, location: null, site: null, department: null, manufacturer: null, restart: null, page: null });
   }
 
   function changeSort(value: string) {
@@ -354,6 +360,24 @@ export function Assets() {
               <option value="unassigned">Unassigned</option>
               {site !== 'all' && site !== 'unassigned' && !meta.sites.some((s) => s.id === site) && <option value={site}>Selected site</option>}
               {meta.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+          <label className="filter-select">
+            <span>Manufacturer</span>
+            <select value={manufacturer} onChange={(e) => setFilter('manufacturer', e.target.value)}>
+              <option value="all">All manufacturers</option>
+              <option value="unassigned">Unassigned</option>
+              {manufacturer !== 'all' && manufacturer.toLowerCase() !== 'unassigned' && !meta.manufacturers.some((name) => name.toLowerCase() === manufacturer.toLowerCase()) && <option value={manufacturer}>{manufacturer}</option>}
+              {meta.manufacturers.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+          <label className="filter-select">
+            <span>Department</span>
+            <select value={department} onChange={(e) => setFilter('department', e.target.value)}>
+              <option value="all">All departments</option>
+              <option value="unassigned">Unassigned</option>
+              {department !== 'all' && department.toLowerCase() !== 'unassigned' && !meta.departments.some((name) => name.toLowerCase() === department.toLowerCase()) && <option value={department}>{department}</option>}
+              {meta.departments.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
         </div>
@@ -632,7 +656,8 @@ export function Assets() {
           <div className="form-grid form-grid--2">
             <label className="field">
               <span className="field__label">Manufacturer</span>
-              <input className="input" value={manualForm.manufacturer} onChange={(e) => setManualField('manufacturer', e.target.value)} placeholder="e.g. Dell" />
+              <input className="input" list="manual-asset-manufacturers" value={manualForm.manufacturer} onChange={(e) => setManualField('manufacturer', e.target.value)} placeholder="e.g. Dell" />
+              <datalist id="manual-asset-manufacturers">{meta.manufacturers.map((name) => <option key={name} value={name} />)}</datalist>
             </label>
             <label className="field">
               <span className="field__label">Model</span>

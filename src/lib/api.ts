@@ -72,6 +72,7 @@ export interface AssetsMeta {
   sites: { id: string; name: string }[];
   people: string[];
   departments: string[];
+  manufacturers: string[];
   deviceTypes: { key: string; label: string }[];
 }
 

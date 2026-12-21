@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Boxes, Building2, Layers, MapPin, Pencil, Plus, Trash2, UserRound, Users, X } from 'lucide-react';
-import type { Department, DeviceType, Person, Site } from '../../shared/types';
+import { Boxes, Building2, Factory, Layers, MapPin, Pencil, Plus, Trash2, UserRound, Users, X } from 'lucide-react';
+import type { Department, DeviceType, Manufacturer, Person, Site } from '../../shared/types';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
-type EntityKind = 'site' | 'person' | 'department' | 'deviceType';
+type EntityKind = 'site' | 'person' | 'department' | 'manufacturer' | 'deviceType';
 
 interface EntityMeta {
   endpoint: string;
@@ -57,9 +57,19 @@ const ENTITY_META: Record<EntityKind, EntityMeta> = {
     placeholder: 'e.g. Finance', maxLength: 120, emptyError: 'Department name is required.',
     modalTitleAdd: 'Add department', modalTitleEdit: 'Edit department',
     modalSubtitleAdd: 'Add a department for the Department field on assets.', modalSubtitleEdit: 'Rename this department. Assets in it are updated.',
-    sectionTitle: 'Departments', sectionSub: 'These names suggest choices in the Department field on each asset and in the Add asset manually form.',
+    sectionTitle: 'Departments', sectionSub: 'These names suggest choices in the Department field on each asset, in the Add asset manually form and in the Assets filter.',
     emptyTitle: 'No departments yet', emptyDescription: 'Add departments so Department has a ready list of names.',
     tableColumn: 'Department', summaryLabel: 'department',
+  },
+  manufacturer: {
+    endpoint: '/api/manufacturers', payloadKey: 'name', singular: 'manufacturer', addLabel: 'Add manufacturer', addFirstLabel: 'Add your first manufacturer',
+    fieldLabel: 'Manufacturer name', fieldHint: 'Enter a manufacturer or vendor name. It will appear as a suggestion in Manufacturer on assets.',
+    placeholder: 'e.g. Dell', maxLength: 200, emptyError: 'Manufacturer name is required.',
+    modalTitleAdd: 'Add manufacturer', modalTitleEdit: 'Edit manufacturer',
+    modalSubtitleAdd: 'Add a manufacturer for the Manufacturer field on assets.', modalSubtitleEdit: 'Rename this manufacturer. Assets from it are updated.',
+    sectionTitle: 'Manufacturers', sectionSub: 'These names suggest choices in the Manufacturer field on each asset, in the Add asset manually form and in the Assets filter.',
+    emptyTitle: 'No manufacturers yet', emptyDescription: 'Add manufacturers so Manufacturer has a ready list of names.',
+    tableColumn: 'Manufacturer', summaryLabel: 'manufacturer',
   },
   deviceType: {
     endpoint: '/api/device-types', payloadKey: 'label', singular: 'device type', addLabel: 'Add device type', addFirstLabel: 'Add your first device type',
@@ -77,6 +87,7 @@ function entityIcon(kind: EntityKind, size = 15) {
   if (kind === 'site') return <MapPin size={size} />;
   if (kind === 'person') return <UserRound size={size} />;
   if (kind === 'department') return <Building2 size={size} />;
+  if (kind === 'manufacturer') return <Factory size={size} />;
   return <Layers size={size} />;
 }
 
@@ -141,6 +152,7 @@ export function Settings() {
   const [sites, setSites] = useState<Site[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [manufacturers, setManufacturers] = useState<Manufacturer[]>([]);
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -155,12 +167,14 @@ export function Settings() {
       apiGet<{ items: Site[] }>('/api/sites'),
       apiGet<{ items: Person[] }>('/api/people'),
       apiGet<{ items: Department[] }>('/api/departments'),
+      apiGet<{ items: Manufacturer[] }>('/api/manufacturers'),
       apiGet<{ items: DeviceType[] }>('/api/device-types'),
     ])
-      .then(([siteRes, peopleRes, departmentRes, typeRes]) => {
+      .then(([siteRes, peopleRes, departmentRes, manufacturerRes, typeRes]) => {
         setSites(siteRes.items);
         setPeople(peopleRes.items);
         setDepartments(departmentRes.items);
+        setManufacturers(manufacturerRes.items);
         setDeviceTypes(typeRes.items);
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Could not load settings.'))
@@ -194,7 +208,7 @@ export function Settings() {
     }
   }
 
-  if (loading && sites.length === 0 && people.length === 0 && departments.length === 0 && deviceTypes.length === 0) return <PageSkeleton rows={3} />;
+  if (loading && sites.length === 0 && people.length === 0 && departments.length === 0 && manufacturers.length === 0 && deviceTypes.length === 0) return <PageSkeleton rows={3} />;
 
   const assigned = sites.reduce((sum, site) => sum + site.assetCount, 0);
   const deleteMeta = deleting ? ENTITY_META[deleting.kind] : null;
@@ -206,11 +220,14 @@ export function Settings() {
         <div>
           <div className="eyebrow">Settings <span className="eyebrow__sep">/</span> Workspace</div>
           <h1>Settings</h1>
-          <p className="page-sub">Define the sites, people, departments and device types your organization uses. Then pick them on each asset.</p>
+          <p className="page-sub">Define the sites, people, departments, manufacturers and device types your organization uses. Then pick them on each asset.</p>
         </div>
         <div className="page-head__actions">
           <button type="button" className="btn btn--secondary" onClick={() => openModal('department')}>
             <Building2 size={16} /> Add department
+          </button>
+          <button type="button" className="btn btn--secondary" onClick={() => openModal('manufacturer')}>
+            <Factory size={16} /> Add manufacturer
           </button>
           <button type="button" className="btn btn--secondary" onClick={() => openModal('deviceType')}>
             <Layers size={16} /> Add device type
@@ -228,6 +245,7 @@ export function Settings() {
         <div className="integration-summary__item"><Boxes size={16} /><span><b>{pluralize(assigned, 'asset')}</b> assigned</span></div>
         <div className="integration-summary__item"><UserRound size={16} /><span><b>{pluralize(people.length, 'person')}</b> defined</span></div>
         <div className="integration-summary__item"><Building2 size={16} /><span><b>{pluralize(departments.length, 'department')}</b> defined</span></div>
+        <div className="integration-summary__item"><Factory size={16} /><span><b>{pluralize(manufacturers.length, 'manufacturer')}</b> defined</span></div>
         <div className="integration-summary__item"><Layers size={16} /><span><b>{pluralize(deviceTypes.length, 'device type')}</b> defined</span></div>
       </div>
 
@@ -404,6 +422,60 @@ export function Settings() {
       <section>
         <div className="section-head">
           <div>
+            <h2 className="section-title">Manufacturers</h2>
+            <p className="page-sub">{ENTITY_META.manufacturer.sectionSub}</p>
+          </div>
+          <button type="button" className="btn btn--secondary btn--sm" onClick={() => openModal('manufacturer')}><Plus size={14} /> Add manufacturer</button>
+        </div>
+        <div className="card table-card">
+          {manufacturers.length === 0 ? (
+            <EmptyState
+              icon={<Factory size={28} />}
+              title="No manufacturers yet"
+              description={ENTITY_META.manufacturer.emptyDescription}
+              action={<button type="button" className="btn btn--primary" onClick={() => openModal('manufacturer')}><Plus size={15} /> Add your first manufacturer</button>}
+            />
+          ) : (
+            <>
+              <div className="table-scroll">
+                <table className="data-table sites-table">
+                  <thead>
+                    <tr><th>Manufacturer</th><th>Assigned assets</th><th>Last updated</th><th aria-label="Actions" /></tr>
+                  </thead>
+                  <tbody>
+                    {manufacturers.map((manufacturer) => (
+                      <tr key={manufacturer.id}>
+                        <td>
+                          <div className="site-cell">
+                            <span className="site-cell__icon"><Factory size={15} /></span>
+                            <div><strong>{manufacturer.name}</strong><small>Manufacturer</small></div>
+                          </div>
+                        </td>
+                        <td><span className={cx('pill', manufacturer.assetCount > 0 ? 'pill--info' : 'pill--neutral')}>{pluralize(manufacturer.assetCount, 'asset')}</span></td>
+                        <td><span className="time-cell" title={formatDateTime(manufacturer.updatedAt)}>{timeAgo(manufacturer.updatedAt)}</span></td>
+                        <td>
+                          <div className="row-actions">
+                            <button type="button" className="icon-btn icon-btn--sm" onClick={() => openModal('manufacturer', { id: manufacturer.id, name: manufacturer.name })} aria-label={`Edit ${manufacturer.name}`} title="Edit manufacturer"><Pencil size={14} /></button>
+                            <button type="button" className="icon-btn icon-btn--sm" onClick={() => { setDeleteError(null); setDeleting({ kind: 'manufacturer', id: manufacturer.id, name: manufacturer.name }); }} aria-label={`Delete ${manufacturer.name}`} title="Delete manufacturer"><Trash2 size={14} /></button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-foot">
+                <span className="table-foot__info">Names appear as suggestions in the Manufacturer field on each asset and in the Assets filter.</span>
+                <span className="table-foot__hint">Deleting a manufacturer removes the suggestion only. Assets keep their current Manufacturer value.</span>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section>
+        <div className="section-head">
+          <div>
             <h2 className="section-title">Device types</h2>
             <p className="page-sub">{ENTITY_META.deviceType.sectionSub}</p>
           </div>
@@ -494,6 +566,7 @@ export function Settings() {
         {deleting?.kind === 'site' && <p>No assets are assigned to this site. After you delete it, it will no longer appear in the Site dropdown.</p>}
         {deleting?.kind === 'person' && <p>Assets keep their current Assigned to value. The name will no longer appear as a suggestion in Assigned to.</p>}
         {deleting?.kind === 'department' && <p>Assets keep their current Department value. The name will no longer appear as a suggestion in Department.</p>}
+        {deleting?.kind === 'manufacturer' && <p>Assets keep their current Manufacturer value. The name will no longer appear as a suggestion in Manufacturer.</p>}
         {deleting?.kind === 'deviceType' && <p>No assets use this device type. After you delete it, it will no longer appear in Type lists.</p>}
         {deleteUsesAssets && <span className="sr-only">Items in use cannot be deleted.</span>}
       </ConfirmDialog>

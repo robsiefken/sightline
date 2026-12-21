@@ -38,6 +38,7 @@ import {
   createCredential,
   createDepartment,
   createDeviceType,
+  createManufacturer,
   createManualAsset,
   createPerson,
   createScan,
@@ -50,6 +51,7 @@ import {
   deleteCredential,
   deleteDepartment,
   deleteDeviceType,
+  deleteManufacturer,
   deletePerson,
   deleteSchedule,
   deleteSite,
@@ -57,6 +59,7 @@ import {
   failStaleScans,
   findDepartmentByName,
   findDeviceTypeByLabel,
+  findManufacturerByName,
   findPersonByName,
   findSiteByName,
   getAsset,
@@ -68,6 +71,7 @@ import {
   getCredential,
   getDataCounts,
   getFinding,
+  getManufacturer,
   getOverviewData,
   getPerson,
   getScan,
@@ -82,6 +86,7 @@ import {
   listDepartments,
   listDeviceTypes,
   listFindings,
+  listManufacturers,
   listPeople,
   listScans,
   listDownWebsiteMonitors,
@@ -98,6 +103,7 @@ import {
   updateAssetDetails,
   updateDepartment,
   updateDeviceTypeLabel,
+  updateManufacturer,
   updatePerson,
   updateSchedule,
   updateSite,
@@ -446,6 +452,43 @@ app.delete('/api/departments/:id', requirePermission('users.manage'), (req, res)
   res.json({ ok: true });
 });
 
+// ── Manufacturers ────────────────────────────────────────────
+
+app.get('/api/manufacturers', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
+  res.json({ items: listManufacturers() });
+});
+
+function validateManufacturerName(value: unknown, excludeId?: string): string {
+  const name = str(value, 200).replace(/\s+/g, ' ').trim();
+  if (!name) throw new HttpError(400, 'Manufacturer name is required.');
+  if (findManufacturerByName(name, excludeId)) throw new HttpError(400, 'A manufacturer with this name already exists.');
+  return name;
+}
+
+app.post('/api/manufacturers', requirePermission('users.manage'), (req, res) => {
+  const name = validateManufacturerName(req.body?.name);
+  const manufacturer = createManufacturer(name);
+  addActivity('system', 'Manufacturer created', name);
+  res.status(201).json({ manufacturer });
+});
+
+app.patch('/api/manufacturers/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getManufacturer(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Manufacturer not found.');
+  const name = validateManufacturerName(req.body?.name, existing.id);
+  const manufacturer = updateManufacturer(existing.id, name)!;
+  addActivity('system', 'Manufacturer updated', existing.name === name ? name : `${existing.name} → ${name}`);
+  res.json({ manufacturer });
+});
+
+app.delete('/api/manufacturers/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getManufacturer(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Manufacturer not found.');
+  deleteManufacturer(existing.id);
+  addActivity('system', 'Manufacturer deleted', existing.name);
+  res.json({ ok: true });
+});
+
 // ── Device types ─────────────────────────────────────────────
 
 app.get('/api/device-types', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
@@ -495,14 +538,31 @@ app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
 
 // ── Assets ───────────────────────────────────────────────────
 
+function mergeFilterNames(primary: string[], extra: string[]): string[] {
+  const names = new Map<string, string>();
+  for (const raw of [...primary, ...extra]) {
+    const name = raw.trim();
+    if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  }
+  return Array.from(names.values())
+    .filter((name) => name.toLowerCase() !== 'unassigned')
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+function distinctAssetValues(column: 'department' | 'manufacturer'): string[] {
+  const rows = db.prepare(`SELECT DISTINCT ${column} AS value FROM assets WHERE ${column} IS NOT NULL AND TRIM(${column}) != ''`).all() as { value: string }[];
+  return rows.map((row) => row.value);
+}
+
 app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => {
   const locations = (db.prepare("SELECT DISTINCT location FROM assets WHERE location IS NOT NULL AND location != '' ORDER BY location").all() as { location: string }[]).map((r) => r.location);
   const types = (db.prepare('SELECT type, COUNT(*) AS count FROM assets GROUP BY type').all() as { type: string; count: number }[]);
   const sites = listSites().map((site) => ({ id: site.id, name: site.name }));
   const people = listPeople().map((person) => person.name);
-  const departments = listDepartments().map((department) => department.name);
+  const departments = mergeFilterNames(listDepartments().map((department) => department.name), distinctAssetValues('department'));
+  const manufacturers = mergeFilterNames(listManufacturers().map((manufacturer) => manufacturer.name), distinctAssetValues('manufacturer'));
   const deviceTypes = listDeviceTypes().map((type) => ({ key: type.key, label: type.label }));
-  res.json({ locations, types, sites, people, departments, deviceTypes });
+  res.json({ locations, types, sites, people, departments, manufacturers, deviceTypes });
 });
 
 function exportQuery(req: Request): AssetQuery {
@@ -513,6 +573,8 @@ function exportQuery(req: Request): AssetQuery {
     status: str(req.query.status, 20) || undefined,
     source: str(req.query.source, 20) || undefined,
     location: str(req.query.location, 80) || undefined,
+    department: str(req.query.department, 120) || undefined,
+    manufacturer: str(req.query.manufacturer, 200) || undefined,
     site: str(req.query.site, 80) || undefined,
     criticality: str(req.query.criticality, 20) || undefined,
     restart: str(req.query.restart, 20) || undefined,
@@ -570,6 +632,8 @@ app.get('/api/assets', requirePermission('inventory.view'), (req, res) => {
     status: str(req.query.status, 20) || undefined,
     source: str(req.query.source, 20) || undefined,
     location: str(req.query.location, 80) || undefined,
+    department: str(req.query.department, 120) || undefined,
+    manufacturer: str(req.query.manufacturer, 200) || undefined,
     site: str(req.query.site, 80) || undefined,
     criticality: str(req.query.criticality, 20) || undefined,
     restart: str(req.query.restart, 20) || undefined,

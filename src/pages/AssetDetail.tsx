@@ -306,6 +306,7 @@ export function AssetDetail() {
   const [sites, setSites] = useState<Site[]>([]);
   const [people, setPeople] = useState<string[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
+  const [manufacturers, setManufacturers] = useState<string[]>([]);
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
@@ -363,19 +364,21 @@ export function AssetDetail() {
     apiGet<{ items: DeviceType[] }>('/api/device-types')
       .then((res) => { if (active) setDeviceTypes(res.items); })
       .catch(() => { if (active) setDeviceTypes([]); });
-    if (!canEdit) { setSites([]); setPeople([]); setDepartments([]); return () => { active = false; }; }
+    if (!canEdit) { setSites([]); setPeople([]); setDepartments([]); setManufacturers([]); return () => { active = false; }; }
     Promise.all([
       apiGet<{ items: Site[] }>('/api/sites'),
       apiGet<{ items: { name: string }[] }>('/api/people'),
       apiGet<{ items: { name: string }[] }>('/api/departments'),
+      apiGet<{ items: { name: string }[] }>('/api/manufacturers'),
     ])
-      .then(([siteRes, peopleRes, departmentRes]) => {
+      .then(([siteRes, peopleRes, departmentRes, manufacturerRes]) => {
         if (!active) return;
         setSites(siteRes.items);
         setPeople(peopleRes.items.map((person) => person.name));
         setDepartments(departmentRes.items.map((department) => department.name));
+        setManufacturers(manufacturerRes.items.map((manufacturer) => manufacturer.name));
       })
-      .catch(() => { if (active) { setSites([]); setPeople([]); setDepartments([]); } });
+      .catch(() => { if (active) { setSites([]); setPeople([]); setDepartments([]); setManufacturers([]); } });
     return () => { active = false; };
   }, [canEdit]);
 
@@ -1336,6 +1339,7 @@ export function AssetDetail() {
           sites={sites}
           typeLabels={typeLabels}
           departments={departments}
+          manufacturers={manufacturers}
           onClose={() => setEditDeviceOpen(false)}
           onSaved={(updated, state) => {
             setData((prev) => (prev ? { ...prev, asset: updated, ...(state ?? {}) } : prev));
@@ -1360,11 +1364,12 @@ function optionalNumber(value: string, label: string, integer = false): number |
   return parsed;
 }
 
-function DeviceEditModal({ asset, sites, typeLabels, departments, onClose, onSaved }: {
+function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers, onClose, onSaved }: {
   asset: Asset;
   sites: Site[];
   typeLabels: Record<string, string>;
   departments: string[];
+  manufacturers: string[];
   onClose: () => void;
   onSaved: (asset: Asset, state?: { manualFields: string[]; pendingChanges: AssetPendingChange[] }) => void;
 }) {
@@ -1564,7 +1569,10 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, onClose, onSav
             <Field label="OS version"><input className="input mono" value={form.osVersion} onChange={(e) => setField('osVersion', e.target.value)} maxLength={120} /></Field>
             <Field label="Logged-on user"><input className="input" value={form.loggedOnUser} onChange={(e) => setField('loggedOnUser', e.target.value)} placeholder="DOMAIN\User" maxLength={200} /></Field>
             <Field label="Firmware"><input className="input mono" value={form.firmware} onChange={(e) => setField('firmware', e.target.value)} maxLength={200} /></Field>
-            <Field label="Manufacturer"><input className="input" value={form.manufacturer} onChange={(e) => setField('manufacturer', e.target.value)} maxLength={200} /></Field>
+            <Field label="Manufacturer">
+              <input className="input" list="device-edit-manufacturers" value={form.manufacturer} onChange={(e) => setField('manufacturer', e.target.value)} maxLength={200} />
+              <datalist id="device-edit-manufacturers">{manufacturers.map((name) => <option key={name} value={name} />)}</datalist>
+            </Field>
             <Field label="Model"><input className="input" value={form.model} onChange={(e) => setField('model', e.target.value)} maxLength={200} /></Field>
             <Field label="Serial number"><input className="input mono" value={form.serial} onChange={(e) => setField('serial', e.target.value)} maxLength={200} /></Field>
             <Field label="Processor"><input className="input" value={form.cpuModel} onChange={(e) => setField('cpuModel', e.target.value)} maxLength={200} /></Field>

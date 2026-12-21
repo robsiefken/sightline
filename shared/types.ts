@@ -254,6 +254,14 @@ export interface Department {
   updatedAt: string;
 }
 
+export interface Manufacturer {
+  id: string;
+  name: string;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DeviceType {
   id: string;
   key: string;

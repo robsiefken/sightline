@@ -6885,6 +6885,88 @@ test('departments can be managed in settings and selected for assets', async () 
   }
 });
 
+test('manufacturers can be managed in settings and filter assets', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let manufacturerId: string | null = null;
+  let viewerId: string | null = null;
+  const assetIds: string[] = [];
+  try {
+    const created = await api('POST', '/api/manufacturers', { name: 'Dell' });
+    assert.equal(created.status, 201);
+    manufacturerId = created.json.manufacturer.id;
+    assert.equal(created.json.manufacturer.name, 'Dell');
+    assert.equal((await api('POST', '/api/manufacturers', { name: 'dell' })).status, 400);
+    assert.equal((await api('POST', '/api/manufacturers', { name: '   ' })).status, 400);
+
+    const list = await api('GET', '/api/manufacturers');
+    assert.equal(list.status, 200);
+    assert.ok(list.json.items.some((item: any) => item.id === manufacturerId && item.name === 'Dell'));
+
+    const assetA = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-A', type: 'workstation', manufacturer: 'Dell', department: 'Finance' });
+    const assetB = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-B', type: 'workstation', manufacturer: 'HP', department: 'Operations' });
+    const assetC = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-C', type: 'workstation' });
+    const assetD = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-D', type: 'workstation', department: 'Unassigned' });
+    for (const res of [assetA, assetB, assetC, assetD]) {
+      assert.equal(res.status, 201);
+      assetIds.push(res.json.asset.id);
+    }
+
+    const meta = await api('GET', '/api/assets/meta');
+    assert.equal(meta.status, 200);
+    assert.ok(meta.json.manufacturers.includes('Dell'));
+    assert.ok(meta.json.manufacturers.includes('HP'));
+    assert.ok(meta.json.departments.includes('Finance'));
+    assert.ok(meta.json.departments.includes('Operations'));
+    assert.equal(meta.json.departments.some((name: string) => name.toLowerCase() === 'unassigned'), false);
+
+    const byManufacturer = await api('GET', '/api/assets?manufacturer=dell&search=MFR-FILTER&pageSize=50');
+    assert.equal(byManufacturer.status, 200);
+    assert.deepEqual(byManufacturer.json.items.map((item: any) => item.hostname), ['MFR-FILTER-A']);
+    const byDepartment = await api('GET', '/api/assets?department=FINANCE&search=MFR-FILTER&pageSize=50');
+    assert.equal(byDepartment.status, 200);
+    assert.deepEqual(byDepartment.json.items.map((item: any) => item.hostname), ['MFR-FILTER-A']);
+    const unassignedManufacturer = await api('GET', '/api/assets?manufacturer=unassigned&search=MFR-FILTER&pageSize=50');
+    assert.equal(unassignedManufacturer.status, 200);
+    assert.deepEqual(unassignedManufacturer.json.items.map((item: any) => item.hostname), ['MFR-FILTER-C', 'MFR-FILTER-D']);
+    const unassignedDepartment = await api('GET', '/api/assets?department=unassigned&search=MFR-FILTER&pageSize=50');
+    assert.equal(unassignedDepartment.status, 200);
+    assert.deepEqual(unassignedDepartment.json.items.map((item: any) => item.hostname), ['MFR-FILTER-C', 'MFR-FILTER-D']);
+
+    const renamed = await api('PATCH', `/api/manufacturers/${manufacturerId}`, { name: 'Dell Technologies' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.manufacturer.name, 'Dell Technologies');
+    assert.equal(renamed.json.manufacturer.assetCount, 1);
+    const assetAfterRename = await api('GET', `/api/assets/${assetIds[0]}`);
+    assert.equal(assetAfterRename.json.asset.manufacturer, 'Dell Technologies');
+    const byRenamed = await api('GET', '/api/assets?manufacturer=Dell%20Technologies&search=MFR-FILTER&pageSize=50');
+    assert.deepEqual(byRenamed.json.items.map((item: any) => item.hostname), ['MFR-FILTER-A']);
+
+    const viewerRes = await request('POST', '/api/users', {
+      username: 'manufacturer-viewer@example.com', displayName: 'Manufacturer Viewer', roleId: 'role_viewer', password: 'Manufacturer-Viewer-Password-1!',
+    }, adminCookie);
+    assert.equal(viewerRes.status, 201);
+    viewerId = viewerRes.json.user.id;
+    const viewerCookie = await loginCookie('manufacturer-viewer@example.com', 'Manufacturer-Viewer-Password-1!');
+    assert.equal((await request('GET', '/api/manufacturers', undefined, viewerCookie)).status, 200);
+    assert.equal((await request('POST', '/api/manufacturers', { name: 'Denied Manufacturer' }, viewerCookie)).status, 403);
+    assert.equal((await request('PATCH', `/api/manufacturers/${manufacturerId}`, { name: 'Denied Rename' }, viewerCookie)).status, 403);
+    assert.equal((await request('DELETE', `/api/manufacturers/${manufacturerId}`, undefined, viewerCookie)).status, 403);
+
+    const deletedId = manufacturerId;
+    const removed = await api('DELETE', `/api/manufacturers/${manufacturerId}`);
+    assert.equal(removed.status, 200);
+    manufacturerId = null;
+    const listAfterDelete = await api('GET', '/api/manufacturers');
+    assert.equal(listAfterDelete.json.items.some((item: any) => item.id === deletedId), false);
+    const assetAfterDelete = await api('GET', `/api/assets/${assetIds[0]}`);
+    assert.equal(assetAfterDelete.json.asset.manufacturer, 'Dell Technologies');
+  } finally {
+    for (const assetId of assetIds) await api('DELETE', `/api/assets/${assetId}`);
+    if (manufacturerId) await api('DELETE', `/api/manufacturers/${manufacturerId}`);
+    if (viewerId) await request('DELETE', `/api/users/${viewerId}`, undefined, adminCookie);
+  }
+});
+
 test('device types can be managed in settings and used on assets', async () => {
   const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
   let viewerId: string | null = null;

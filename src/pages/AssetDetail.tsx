@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, Terminal, X,
@@ -1377,6 +1377,12 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
   const [tagInput, setTagInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    requestAnimationFrame(() => formRef.current?.closest('.modal-backdrop')?.scrollTo({ top: 0, behavior: 'smooth' }));
+  }
 
   function setField<K extends keyof DeviceEditForm>(key: K, value: DeviceEditForm[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -1416,7 +1422,7 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
     setError(null);
     const hostname = form.hostname.trim();
     if (!hostname) {
-      setError('Hostname is required.');
+      showError('Hostname is required.');
       return;
     }
     let payload: AssetDetailsPatch;
@@ -1497,7 +1503,7 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
         notes: form.notes,
       };
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Check the number fields.');
+      showError(err instanceof Error ? err.message : 'Check the number fields.');
       return;
     }
     setSaving(true);
@@ -1505,7 +1511,7 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
       const res = await apiPatch<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(`/api/assets/${asset.id}`, payload);
       onSaved(res.asset, { manualFields: res.manualFields, pendingChanges: res.pendingChanges });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the device.');
+      showError(err instanceof Error ? err.message : 'Could not save the device.');
     } finally {
       setSaving(false);
     }
@@ -1520,7 +1526,8 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
       icon={<Pencil size={20} />}
       size="lg"
     >
-      <form onSubmit={submit} className="scan-form" noValidate>
+      <form ref={formRef} onSubmit={submit} className="scan-form" noValidate>
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <InlineNotice tone="neutral">Manually edited fields are protected. If a later scan finds a different value, Sightline shows the change and waits for your choice.</InlineNotice>
 
         <section className="form-section">
@@ -1763,7 +1770,6 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
           <Field label="Notes"><textarea className="textarea" rows={4} value={form.notes} onChange={(e) => setField('notes', e.target.value)} maxLength={4000} /></Field>
         </section>
 
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>

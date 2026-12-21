@@ -6,6 +6,7 @@ import {
 import type { Asset, AssetStatus, AssetType, Criticality, Paged } from '../../shared/types';
 import { apiGet, apiPatch, apiPost, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
 import { buildManualAssetPayload, EMPTY_MANUAL_ASSET, type ManualAssetForm } from '../lib/manual-asset-form';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { useAppActions } from '../lib/app-context';
 import {
   CriticalityPill, EmptyState, InlineNotice, Modal, SourcePill, Spinner, StatusPill, TYPE_COLORS, TypeGlyph, cx,
@@ -201,7 +202,7 @@ export function Assets() {
       navigate(`/assets/${res.asset.id}`);
     } catch (err) {
       setManualError(err instanceof Error ? err.message : 'Could not add the asset.');
-      requestAnimationFrame(() => manualFormRef.current?.closest('.modal-backdrop')?.scrollTo({ top: 0, behavior: 'smooth' }));
+      scrollModalToTop(manualFormRef.current);
     } finally {
       setManualSaving(false);
     }

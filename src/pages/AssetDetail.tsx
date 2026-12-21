@@ -10,6 +10,7 @@ import {
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { rescanTargetForAsset } from '../lib/rescan-target';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { rescanScanDefaults } from '../lib/scan-modal-defaults';
 import { deviceTypeLabel, mergeDeviceTypeLabels } from '../lib/device-types';
 import { SshTerminalModal } from '../components/SshTerminalModal';
@@ -1364,7 +1365,7 @@ function optionalNumber(value: string, label: string, integer = false): number |
   return parsed;
 }
 
-function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers, onClose, onSaved }: {
+export function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers, onClose, onSaved }: {
   asset: Asset;
   sites: Site[];
   typeLabels: Record<string, string>;
@@ -1381,7 +1382,7 @@ function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers,
 
   function showError(message: string) {
     setError(message);
-    requestAnimationFrame(() => formRef.current?.closest('.modal-backdrop')?.scrollTo({ top: 0, behavior: 'smooth' }));
+    scrollModalToTop(formRef.current);
   }
 
   function setField<K extends keyof DeviceEditForm>(key: K, value: DeviceEditForm[K]) {

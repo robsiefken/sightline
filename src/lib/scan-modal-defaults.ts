@@ -22,6 +22,19 @@ export function rescanScanDefaults(lastScan: Pick<Scan, 'profile' | 'protocols' 
   };
 }
 
+/** Keep the stored profile for a rescan, even when the last scan used custom protocols. */
+export function initialScanProfile(prefillProfile: string | undefined, availableProfiles: readonly string[]): string {
+  return prefillProfile && availableProfiles.includes(prefillProfile) ? prefillProfile : DEFAULT_SCAN_PROFILE;
+}
+
+/** Keep the selected profile while protocols match its defaults; otherwise mark the scan as custom. */
+export function profileAfterProtocolToggle(currentProfile: string, profileProtocols: readonly string[], nextProtocols: readonly string[]): string {
+  if (currentProfile === 'custom') return 'custom';
+  return normalizeCollectorProtocols(nextProtocols).join(',') === normalizeCollectorProtocols(profileProtocols).join(',')
+    ? currentProfile
+    : 'custom';
+}
+
 /** Select the saved credential for each protocol, ignoring deleted or mismatched profiles. */
 export function prefillCredentialSelection(
   credentials: Pick<Credential, 'id' | 'protocol'>[],

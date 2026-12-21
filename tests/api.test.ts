@@ -15,7 +15,7 @@ import snmp from 'net-snmp';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
-import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId, prefillCredentialSelection, rescanScanDefaults } from '../src/lib/scan-modal-defaults';
+import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, prefillCredentialSelection, profileAfterProtocolToggle, rescanScanDefaults } from '../src/lib/scan-modal-defaults';
 import { rescanTargetForAsset } from '../src/lib/rescan-target';
 import { buildManualAssetPayload, EMPTY_MANUAL_ASSET } from '../src/lib/manual-asset-form';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
@@ -7134,6 +7134,14 @@ test('device rescans reuse last scan protocols and credential profiles by defaul
   const noProtocols = rescanScanDefaults({ profile: 'quick', protocols: [], credentialIds: [] });
   assert.equal(noProtocols.profile, 'quick');
   assert.equal('protocols' in noProtocols, false);
+
+  const profileKeys = ['deep', 'quick', 'windows-wmi', 'network-snmp', 'linux-ssh', 'custom'];
+  assert.equal(initialScanProfile('quick', profileKeys), 'quick');
+  assert.equal(initialScanProfile('missing', profileKeys), DEFAULT_SCAN_PROFILE);
+  assert.equal(initialScanProfile(undefined, profileKeys), DEFAULT_SCAN_PROFILE);
+  assert.equal(profileAfterProtocolToggle('quick', ['snmp'], ['snmp', 'wmi']), 'custom');
+  assert.equal(profileAfterProtocolToggle('deep', ['snmp', 'wmi', 'ssh'], ['ssh', 'snmp', 'wmi']), 'deep');
+  assert.equal(profileAfterProtocolToggle('custom', ['snmp'], ['snmp', 'ssh']), 'custom');
 
   const credentials = [
     { id: 'snmp-1', protocol: 'snmp' },

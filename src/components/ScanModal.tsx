@@ -4,7 +4,7 @@ import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal,
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
-import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId, normalizeCollectorProtocols, prefillCredentialSelection } from '../lib/scan-modal-defaults';
+import { DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, normalizeCollectorProtocols, prefillCredentialSelection, profileAfterProtocolToggle } from '../lib/scan-modal-defaults';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
 type CollectorProtocol = 'snmp' | 'wmi' | 'ssh';
@@ -32,10 +32,9 @@ const PROTOCOL_HELP: Record<CollectorProtocol, { label: string; none: string }> 
 
 export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean; prefill?: ScanPrefill; onClose: () => void; onCreated: (scan: Scan) => void }) {
   const prefillProtocols = normalizeCollectorProtocols(prefill?.protocols);
-  const requestedProfile = prefill?.profile && SCAN_PROFILES.some((p) => p.key === prefill.profile) ? prefill.profile : DEFAULT_SCAN_PROFILE;
-  const requestedProfileProtocols = SCAN_PROFILES.find((p) => p.key === requestedProfile)?.protocols ?? DEFAULT_SCAN_PROTOCOLS;
+  const initialProfile = initialScanProfile(prefill?.profile, SCAN_PROFILES.map((p) => p.key));
+  const requestedProfileProtocols = SCAN_PROFILES.find((p) => p.key === initialProfile)?.protocols ?? DEFAULT_SCAN_PROTOCOLS;
   const hasPrefillProtocols = prefillProtocols.length > 0;
-  const initialProfile = hasPrefillProtocols && prefillProtocols.join(',') !== requestedProfileProtocols.join(',') ? 'custom' : requestedProfile;
   const initialProtocols = hasPrefillProtocols ? prefillProtocols : requestedProfileProtocols;
   const [name, setName] = useState(prefill?.name ?? '');
   const [mode, setMode] = useState<'live' | 'demo'>(prefill?.mode ?? 'live');
@@ -80,7 +79,10 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   }
 
   function toggleProtocol(key: CollectorProtocol) {
-    setProtocols((prev) => (prev.includes(key) ? prev.filter((p) => p !== key) : [...prev, key]));
+    const nextProtocols = protocols.includes(key) ? protocols.filter((p) => p !== key) : [...protocols, key];
+    const active = SCAN_PROFILES.find((p) => p.key === profile);
+    if (active) setProfile(profileAfterProtocolToggle(profile, active.protocols, nextProtocols));
+    setProtocols(nextProtocols);
   }
 
   async function submit(e: React.FormEvent) {

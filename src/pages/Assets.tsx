@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Radar, RefreshCw, Search, X,
+  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Plus, Radar, RefreshCw, Search, X,
 } from 'lucide-react';
-import type { Asset, AssetType, Paged } from '../../shared/types';
-import { apiGet, apiPatch, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
+import type { Asset, AssetStatus, AssetType, Criticality, Paged } from '../../shared/types';
+import { apiGet, apiPatch, apiPost, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import {
-  CriticalityPill, EmptyState, SourcePill, StatusPill, TYPE_COLORS, TypeGlyph, cx,
+  CriticalityPill, EmptyState, InlineNotice, Modal, SourcePill, Spinner, StatusPill, TYPE_COLORS, TypeGlyph, cx,
 } from '../components/ui';
 import { ASSET_TYPE_LABELS } from '../lib/api';
 
@@ -43,6 +43,22 @@ const ASSET_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(ASSET_C
 
 type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; site: string; restart: string };
 
+type ManualAssetForm = {
+  hostname: string; type: AssetType; status: AssetStatus; criticality: Criticality;
+  manufacturer: string; model: string; serial: string; os: string; osVersion: string;
+  siteId: string; location: string; owner: string; department: string;
+  ip: string; mac: string; cpuModel: string; cpuCores: string; memoryGb: string; diskGb: string;
+  tags: string; notes: string;
+};
+
+const EMPTY_MANUAL_ASSET: ManualAssetForm = {
+  hostname: '', type: 'unknown', status: 'unknown', criticality: 'medium',
+  manufacturer: '', model: '', serial: '', os: '', osVersion: '',
+  siteId: '', location: '', owner: '', department: '',
+  ip: '', mac: '', cpuModel: '', cpuCores: '', memoryGb: '', diskGb: '',
+  tags: '', notes: '',
+};
+
 export function Assets() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -68,6 +84,10 @@ export function Assets() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkSiteId, setBulkSiteId] = useState('');
   const [bulkSaving, setBulkSaving] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [manualForm, setManualForm] = useState<ManualAssetForm>(EMPTY_MANUAL_ASSET);
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [manualSaving, setManualSaving] = useState(false);
   const canEdit = can('inventory.manage');
 
   const updateQuery = useCallback((updates: Record<string, string | null>, options?: { replace?: boolean }) => {
@@ -171,6 +191,62 @@ export function Assets() {
     setBulkSiteId('');
   }
 
+  function setManualField<K extends keyof ManualAssetForm>(key: K, value: ManualAssetForm[K]) {
+    setManualForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  async function submitManualAsset(e: FormEvent) {
+    e.preventDefault();
+    if (manualSaving) return;
+    const hostname = manualForm.hostname.trim();
+    if (!hostname) {
+      setManualError('Hostname is required.');
+      return;
+    }
+    setManualError(null);
+    try {
+      const payload: Record<string, unknown> = {
+        hostname,
+        type: manualForm.type,
+        status: manualForm.status,
+        criticality: manualForm.criticality,
+        siteId: manualForm.siteId || null,
+      };
+      for (const key of ['manufacturer', 'model', 'serial', 'os', 'osVersion', 'location', 'owner', 'department', 'ip', 'mac', 'cpuModel'] as const) {
+        const value = manualForm[key].trim();
+        if (value) payload[key] = value;
+      }
+      const numbers: { key: 'cpuCores' | 'memoryGb' | 'diskGb'; label: string; integer?: boolean }[] = [
+        { key: 'cpuCores', label: 'CPU threads', integer: true },
+        { key: 'memoryGb', label: 'Memory (GB)' },
+        { key: 'diskGb', label: 'Storage (GB)' },
+      ];
+      for (const field of numbers) {
+        const raw = manualForm[field.key].trim();
+        if (!raw) continue;
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value < 0 || (field.integer && !Number.isInteger(value))) {
+          throw new Error(`${field.label} must be ${field.integer ? 'a whole number' : 'a number'} of 0 or more.`);
+        }
+        payload[field.key] = value;
+      }
+      const tags = Array.from(new Set(manualForm.tags.split(',').map((tag) => tag.trim().toLowerCase()).filter(Boolean)));
+      if (tags.length) payload.tags = tags;
+      if (manualForm.notes.trim()) payload.notes = manualForm.notes;
+      setManualSaving(true);
+      const res = await apiPost<{ asset: Asset }>('/api/assets', payload);
+      setAddOpen(false);
+      setManualForm(EMPTY_MANUAL_ASSET);
+      toast(`${res.asset.hostname} added to inventory.`, 'success');
+      bumpRefresh();
+      navigate(`/assets/${res.asset.id}`);
+    } catch (err) {
+      setManualError(err instanceof Error ? err.message : 'Could not add the asset.');
+    } finally {
+      setManualSaving(false);
+    }
+  }
+
   async function updateSelectedSite() {
     if (!bulkSiteId || selectedIds.size === 0 || bulkSaving) return;
     const unassign = bulkSiteId === 'unassigned';
@@ -244,6 +320,7 @@ export function Assets() {
         </div>
         <div className="page-head__actions">
           <a className="btn btn--secondary" href={exportHref} download><ArrowDownToLine size={15} /> Export CSV</a>
+          {canEdit && <button type="button" className="btn btn--secondary" onClick={() => { setManualError(null); setAddOpen(true); }}><Plus size={16} /> Add manually</button>}
           {can('discovery.run') && <button type="button" className="btn btn--primary" onClick={() => openScan()}><Radar size={16} /> New scan</button>}
         </div>
       </div>
@@ -303,6 +380,7 @@ export function Assets() {
               <option value="ssh">SSH</option>
               <option value="cloud">Cloud API</option>
               <option value="network">Network probe</option>
+              <option value="manual">Manual</option>
             </select>
           </label>
           <label className="filter-select filter-select--location">
@@ -355,8 +433,8 @@ export function Assets() {
           <EmptyState
             icon={<Boxes size={28} />}
             title="No assets match these filters"
-            description={activeChips.length ? 'Try a different search term or clear the filters to see the full inventory.' : 'Run a discovery scan to find devices on your network.'}
-            action={activeChips.length ? <button className="btn btn--secondary" onClick={clearAll}>Clear filters</button> : can('discovery.run') ? <button className="btn btn--primary" onClick={() => openScan()}><Radar size={15} /> Run discovery</button> : undefined}
+            description={activeChips.length ? 'Try a different search term or clear the filters to see the full inventory.' : canEdit ? 'Run a discovery scan, or add a device manually if it has no network connection.' : 'Run a discovery scan to find devices on your network.'}
+            action={activeChips.length ? <button className="btn btn--secondary" onClick={clearAll}>Clear filters</button> : can('discovery.run') ? <button className="btn btn--primary" onClick={() => openScan()}><Radar size={15} /> Run discovery</button> : canEdit ? <button className="btn btn--primary" onClick={() => { setManualError(null); setAddOpen(true); }}><Plus size={15} /> Add manually</button> : undefined}
           />
         ) : (
           <>
@@ -535,6 +613,137 @@ export function Assets() {
       <div className="table-note">
         <ArrowRight size={13} /> Select any asset to see hardware, network, findings and its discovery trail.
       </div>
+
+      <Modal
+        open={addOpen}
+        onClose={() => { if (!manualSaving) setAddOpen(false); }}
+        title="Add asset manually"
+        subtitle="Record a device that cannot be reached by a network scan. No network access is needed."
+        icon={<Plus size={18} />}
+        size="lg"
+        footer={
+          <>
+            <button type="button" className="btn btn--ghost" onClick={() => setAddOpen(false)} disabled={manualSaving}>Cancel</button>
+            <button type="submit" form="manual-asset-form" className="btn btn--primary" disabled={manualSaving}>
+              {manualSaving ? <Spinner size={14} /> : <Plus size={14} />} {manualSaving ? 'Adding…' : 'Add asset'}
+            </button>
+          </>
+        }
+      >
+        <form id="manual-asset-form" className="edit-form" onSubmit={submitManualAsset}>
+          {manualError && <InlineNotice tone="error">{manualError}</InlineNotice>}
+          <div className="form-grid form-grid--2">
+            <label className="field">
+              <span className="field__label">Hostname <span className="field__req">*</span></span>
+              <input className="input" required value={manualForm.hostname} onChange={(e) => setManualField('hostname', e.target.value)} placeholder="e.g. LAB-PRINTER-02" autoFocus />
+            </label>
+            <label className="field">
+              <span className="field__label">Device type</span>
+              <select className="select" value={manualForm.type} onChange={(e) => setManualField('type', e.target.value as AssetType)}>
+                {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((type) => <option key={type} value={type}>{ASSET_TYPE_LABELS[type]}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="form-grid form-grid--3">
+            <label className="field">
+              <span className="field__label">Status</span>
+              <select className="select" value={manualForm.status} onChange={(e) => setManualField('status', e.target.value as AssetStatus)}>
+                <option value="unknown">Unknown</option>
+                <option value="online">Online</option>
+                <option value="warning">Warning</option>
+                <option value="offline">Offline</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field__label">Business criticality</span>
+              <select className="select" value={manualForm.criticality} onChange={(e) => setManualField('criticality', e.target.value as Criticality)}>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field__label">Site</span>
+              <select className="select" value={manualForm.siteId} onChange={(e) => setManualField('siteId', e.target.value)}>
+                <option value="">Unassigned</option>
+                {meta.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="form-grid form-grid--2">
+            <label className="field">
+              <span className="field__label">Manufacturer</span>
+              <input className="input" value={manualForm.manufacturer} onChange={(e) => setManualField('manufacturer', e.target.value)} placeholder="e.g. Dell" />
+            </label>
+            <label className="field">
+              <span className="field__label">Model</span>
+              <input className="input" value={manualForm.model} onChange={(e) => setManualField('model', e.target.value)} placeholder="e.g. OptiPlex 7010" />
+            </label>
+            <label className="field">
+              <span className="field__label">Serial number</span>
+              <input className="input" value={manualForm.serial} onChange={(e) => setManualField('serial', e.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field__label">Operating system</span>
+              <input className="input" value={manualForm.os} onChange={(e) => setManualField('os', e.target.value)} placeholder="e.g. Windows 11 Pro" />
+            </label>
+            <label className="field">
+              <span className="field__label">OS version</span>
+              <input className="input" value={manualForm.osVersion} onChange={(e) => setManualField('osVersion', e.target.value)} placeholder="e.g. 24H2" />
+            </label>
+            <label className="field">
+              <span className="field__label">Location</span>
+              <input className="input" value={manualForm.location} onChange={(e) => setManualField('location', e.target.value)} placeholder="Rack, floor or room" />
+            </label>
+          </div>
+          <div className="form-grid form-grid--2">
+            <label className="field">
+              <span className="field__label">Assigned to</span>
+              <input className="input" value={manualForm.owner} onChange={(e) => setManualField('owner', e.target.value)} placeholder="Team or person" />
+            </label>
+            <label className="field">
+              <span className="field__label">Department</span>
+              <input className="input" value={manualForm.department} onChange={(e) => setManualField('department', e.target.value)} placeholder="e.g. Finance" />
+            </label>
+            <label className="field">
+              <span className="field__label">IP address (optional)</span>
+              <input className="input" value={manualForm.ip} onChange={(e) => setManualField('ip', e.target.value)} placeholder="Leave blank if offline" />
+              <span className="field__hint">Not needed for a device with no network connection.</span>
+            </label>
+            <label className="field">
+              <span className="field__label">MAC address (optional)</span>
+              <input className="input" value={manualForm.mac} onChange={(e) => setManualField('mac', e.target.value)} placeholder="e.g. 00:1A:2B:3C:4D:5E" />
+            </label>
+          </div>
+          <div className="form-grid form-grid--2">
+            <label className="field">
+              <span className="field__label">CPU model</span>
+              <input className="input" value={manualForm.cpuModel} onChange={(e) => setManualField('cpuModel', e.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field__label">CPU threads</span>
+              <input className="input" type="number" min={0} step={1} value={manualForm.cpuCores} onChange={(e) => setManualField('cpuCores', e.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field__label">Memory (GB)</span>
+              <input className="input" type="number" min={0} step="any" value={manualForm.memoryGb} onChange={(e) => setManualField('memoryGb', e.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field__label">Storage (GB)</span>
+              <input className="input" type="number" min={0} step="any" value={manualForm.diskGb} onChange={(e) => setManualField('diskGb', e.target.value)} />
+            </label>
+          </div>
+          <label className="field">
+            <span className="field__label">Tags</span>
+            <input className="input" value={manualForm.tags} onChange={(e) => setManualField('tags', e.target.value)} placeholder="Comma separated, e.g. lab, offline" />
+          </label>
+          <label className="field">
+            <span className="field__label">Notes</span>
+            <textarea className="textarea" rows={3} value={manualForm.notes} onChange={(e) => setManualField('notes', e.target.value)} placeholder="Maintenance details, dependencies or anything the next engineer should know…" />
+          </label>
+        </form>
+      </Modal>
     </div>
   );
 }

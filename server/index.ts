@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetDetailsPatch, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity, WindowsPowerAction } from '../shared/types';
+import type { AssetDetailsPatch, AssetInput, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity, WindowsPowerAction } from '../shared/types';
 import { maskSecret } from './crypto';
 import {
   AuthError,
@@ -37,6 +37,7 @@ import {
   addActivity,
   createCloudAccount,
   createCredential,
+  createManualAsset,
   createScan,
   createSchedule,
   createSite,
@@ -543,6 +544,55 @@ const ADMIN_NUMBER_FIELDS: { key: 'uptimeHours' | 'cpuCores' | 'memoryGb' | 'dis
   { key: 'memoryGb', label: 'memory' },
   { key: 'diskGb', label: 'storage' },
 ];
+
+app.post('/api/assets', requirePermission('inventory.manage'), (req, res) => {
+  const body = req.body ?? {};
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new HttpError(400, 'Request body must be a JSON object.');
+  }
+  if (typeof body.hostname !== 'string') throw new HttpError(400, 'Hostname must be text.');
+  const hostname = str(body.hostname, 255);
+  if (!hostname) throw new HttpError(400, 'Hostname is required.');
+  const type = body.type === undefined ? 'unknown' : body.type;
+  if (!ASSET_TYPES.includes(type as AssetType)) throw new HttpError(400, 'Invalid asset type.');
+  const status = body.status === undefined ? 'unknown' : body.status;
+  if (!STATUSES.includes(status)) throw new HttpError(400, 'Invalid status.');
+  const criticality = body.criticality === undefined ? 'medium' : body.criticality;
+  if (!CRITICALITIES.includes(criticality)) throw new HttpError(400, 'Invalid criticality.');
+  const input: AssetInput = { hostname, type: type as AssetType, status: status as AssetStatus, criticality: criticality as Criticality };
+  for (const key of Object.keys(ADMIN_TEXT_LIMITS) as (keyof AssetInput & string)[]) {
+    if (!(key in body)) continue;
+    if (body[key] !== null && typeof body[key] !== 'string') throw new HttpError(400, `Invalid ${key}.`);
+    const text = body[key] === null ? '' : str(body[key], ADMIN_TEXT_LIMITS[key]);
+    if (text) (input as any)[key] = text;
+  }
+  let siteId: string | null = null;
+  if ('siteId' in body) {
+    if (body.siteId !== null && typeof body.siteId !== 'string') throw new HttpError(400, 'Choose a valid site.');
+    siteId = body.siteId === null ? null : str(body.siteId, 80) || null;
+    if (siteId && !getSite(siteId)) throw new HttpError(400, 'Choose a valid site.');
+  }
+  for (const field of ADMIN_NUMBER_FIELDS) {
+    if (!(field.key in body)) continue;
+    const value = body[field.key];
+    if (value === null || value === '') continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (field.integer && !Number.isInteger(value))) {
+      throw new HttpError(400, `Invalid ${field.label}.`);
+    }
+    (input as any)[field.key] = value;
+  }
+  if ('notes' in body) {
+    if (typeof body.notes !== 'string') throw new HttpError(400, 'Notes must be text.');
+    input.notes = body.notes.slice(0, 4000);
+  }
+  if ('tags' in body) {
+    if (!Array.isArray(body.tags) || body.tags.some((t: unknown) => typeof t !== 'string')) throw new HttpError(400, 'Tags must be a list of text values.');
+    input.tags = Array.from(new Set((body.tags as string[]).map((t) => t.trim().toLowerCase().slice(0, 32)).filter(Boolean))).slice(0, 16);
+  }
+  const asset = createManualAsset({ ...input, siteId });
+  addActivity('asset', `${asset.hostname} added manually`, withActivityActor('Manually entered asset', req, 'Added by'), asset.id);
+  res.status(201).json({ asset });
+});
 
 app.patch('/api/assets/bulk', requirePermission('inventory.manage'), (req, res) => {
   const body = req.body ?? {};

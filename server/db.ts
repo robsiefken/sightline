@@ -834,11 +834,11 @@ export function upsertDiscoveredAsset(
   input: AssetInput,
   source: DiscoverySource,
   scanId: string | null,
-  opts: { isDemo?: boolean } = {},
+  opts: { isDemo?: boolean; forceCreate?: boolean } = {},
 ): { asset: Asset; created: boolean } {
   const now = nowIso();
   const incomingConfigs = normalizeIpConfigurations(input.ipConfigurations);
-  const existing = getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null, incomingConfigs.map((config) => config.ip));
+  const existing = opts.forceCreate ? null : getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null, incomingConfigs.map((config) => config.ip));
 
   if (!existing) {
     const type = (input.type && ASSET_TYPES.includes(input.type) ? input.type : 'unknown') as AssetType;
@@ -1055,6 +1055,18 @@ export function upsertDiscoveredAsset(
   );
 
   return { asset: merged, created: false };
+}
+
+/** Create an asset by hand with no network scan. Always creates a new record. */
+export function createManualAsset(input: AssetInput & { siteId?: string | null }): Asset {
+  const { asset } = upsertDiscoveredAsset(
+    { ...input, sources: ['manual'], status: input.status ?? 'unknown' },
+    'manual',
+    null,
+    { forceCreate: true },
+  );
+  if (input.siteId) updateAssetDetails(asset.id, { siteId: input.siteId }, { markManual: false });
+  return getAsset(asset.id)!;
 }
 
 /** Mark a cloud asset that is no longer returned as offline, unless status was edited by hand. */

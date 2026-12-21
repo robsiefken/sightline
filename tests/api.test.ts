@@ -6470,6 +6470,65 @@ test('asset device image caches failed lookups for a short time', async () => {
   }
 });
 
+test('manual asset creation works without a network address', async () => {
+  const createdIds: string[] = [];
+  try {
+    const created = await api('POST', '/api/assets', {
+      hostname: 'OFFLINE-LAB-PRINTER',
+      type: 'printer',
+      status: 'offline',
+      criticality: 'low',
+      manufacturer: 'HP',
+      model: 'LaserJet Pro M404dn',
+      serial: 'CNB1234567',
+      location: 'Lab 2',
+      owner: 'Lab Team',
+      department: 'Research',
+      cpuCores: 4,
+      memoryGb: 8,
+      diskGb: 256,
+      tags: [' Offline ', 'lab', 'lab'],
+      notes: 'No network card installed.',
+    });
+    assert.equal(created.status, 201);
+    const asset = created.json.asset;
+    createdIds.push(asset.id);
+    assert.equal(asset.hostname, 'OFFLINE-LAB-PRINTER');
+    assert.equal(asset.ip, null);
+    assert.equal(asset.type, 'printer');
+    assert.equal(asset.status, 'offline');
+    assert.equal(asset.criticality, 'low');
+    assert.equal(asset.manufacturer, 'HP');
+    assert.equal(asset.model, 'LaserJet Pro M404dn');
+    assert.deepEqual(asset.sources, ['manual']);
+    assert.deepEqual(asset.tags, ['offline', 'lab']);
+    assert.equal(asset.cpuCores, 4);
+    assert.equal(asset.memoryGb, 8);
+    assert.equal(asset.diskGb, 256);
+    assert.equal(asset.notes, 'No network card installed.');
+
+    const fetched = await api('GET', `/api/assets/${asset.id}`);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.json.asset.hostname, 'OFFLINE-LAB-PRINTER');
+    assert.deepEqual(fetched.json.asset.sources, ['manual']);
+
+    const duplicateIp = await api('POST', '/api/assets', { hostname: 'MANUAL-ONE', ip: '192.168.77.20', type: 'workstation' });
+    assert.equal(duplicateIp.status, 201);
+    createdIds.push(duplicateIp.json.asset.id);
+    const secondSameIp = await api('POST', '/api/assets', { hostname: 'MANUAL-TWO', ip: '192.168.77.20', type: 'workstation' });
+    assert.equal(secondSameIp.status, 201);
+    createdIds.push(secondSameIp.json.asset.id);
+    assert.notEqual(secondSameIp.json.asset.id, duplicateIp.json.asset.id);
+
+    const missingHostname = await api('POST', '/api/assets', { type: 'printer' });
+    assert.equal(missingHostname.status, 400);
+    const badType = await api('POST', '/api/assets', { hostname: 'BAD-TYPE', type: 'toaster' });
+    assert.equal(badType.status, 400);
+  } finally {
+    for (const id of createdIds) await api('DELETE', `/api/assets/${id}`);
+  }
+});
+
 test('new scan defaults select WMI and the last used WMI profile', () => {
   assert.equal(DEFAULT_SCAN_PROFILE, 'windows-wmi');
   assert.deepEqual(DEFAULT_SCAN_PROTOCOLS, ['wmi']);

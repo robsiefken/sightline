@@ -21,6 +21,7 @@ import type {
   IpConfiguration,
   OverviewData,
   Paged,
+  Person,
   PortInfo,
   Protocol,
   Scan,
@@ -326,6 +327,13 @@ export function initSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
     CREATE TABLE IF NOT EXISTS sites (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS people (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL COLLATE NOCASE UNIQUE,
       created_at TEXT NOT NULL,
@@ -1235,6 +1243,65 @@ export function updateSite(id: string, name: string): Site | null {
 
 export function deleteSite(id: string): boolean {
   const res = db.prepare('DELETE FROM sites WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── People ─────────────────────────────
+
+function rowToPerson(row: Row): Person {
+  return {
+    id: row.id,
+    name: row.name,
+    assetCount: Number(row.asset_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listPeople(): Person[] {
+  const rows = db.prepare(`
+    SELECT p.*, (SELECT COUNT(*) FROM assets a WHERE a.owner = p.name COLLATE NOCASE) AS asset_count
+    FROM people p
+    ORDER BY p.name COLLATE NOCASE ASC
+  `).all() as Row[];
+  return rows.map(rowToPerson);
+}
+
+export function getPerson(id: string): Person | null {
+  const row = db.prepare(`
+    SELECT p.*, (SELECT COUNT(*) FROM assets a WHERE a.owner = p.name COLLATE NOCASE) AS asset_count
+    FROM people p WHERE p.id = ?
+  `).get(id) as Row | undefined;
+  return row ? rowToPerson(row) : null;
+}
+
+export function findPersonByName(name: string, excludeId?: string): Person | null {
+  const row = (excludeId
+    ? db.prepare('SELECT id FROM people WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1').get(name, excludeId)
+    : db.prepare('SELECT id FROM people WHERE name = ? COLLATE NOCASE LIMIT 1').get(name)) as Row | undefined;
+  return row ? getPerson(row.id) : null;
+}
+
+export function createPerson(name: string): Person {
+  const id = newId('person');
+  const now = nowIso();
+  db.prepare('INSERT INTO people (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, name, now, now);
+  return getPerson(id)!;
+}
+
+export function updatePerson(id: string, name: string): Person | null {
+  const existing = getPerson(id);
+  if (!existing) return null;
+  const now = nowIso();
+  db.prepare('UPDATE people SET name = ?, updated_at = ? WHERE id = ?').run(name, now, id);
+  if (existing.name !== name) {
+    db.prepare('UPDATE assets SET owner = ?, updated_at = ? WHERE owner = ? COLLATE NOCASE').run(name, now, existing.name);
+  }
+  return getPerson(id);
+}
+
+export function deletePerson(id: string): boolean {
+  const res = db.prepare('DELETE FROM people WHERE id = ?').run(id);
   return Number(res.changes) > 0;
 }
 

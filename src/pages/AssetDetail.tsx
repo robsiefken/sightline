@@ -301,6 +301,7 @@ export function AssetDetail() {
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<EditForm | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
+  const [people, setPeople] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
@@ -351,11 +352,18 @@ export function AssetDetail() {
 
   const canEdit = can('inventory.manage');
   useEffect(() => {
-    if (!canEdit) { setSites([]); return; }
+    if (!canEdit) { setSites([]); setPeople([]); return; }
     let active = true;
-    apiGet<{ items: Site[] }>('/api/sites')
-      .then((res) => { if (active) setSites(res.items); })
-      .catch(() => { if (active) setSites([]); });
+    Promise.all([
+      apiGet<{ items: Site[] }>('/api/sites'),
+      apiGet<{ items: { name: string }[] }>('/api/people'),
+    ])
+      .then(([siteRes, peopleRes]) => {
+        if (!active) return;
+        setSites(siteRes.items);
+        setPeople(peopleRes.items.map((person) => person.name));
+      })
+      .catch(() => { if (active) { setSites([]); setPeople([]); } });
     return () => { active = false; };
   }, [canEdit]);
 
@@ -1146,7 +1154,8 @@ export function AssetDetail() {
                 <div className="form-grid form-grid--2">
                   <label className="field">
                     <span className="field__label">Assigned to</span>
-                    <input className="input" value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="Team or person" />
+                    <input className="input" list="asset-people-options" value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} placeholder="Team or person" />
+                    <datalist id="asset-people-options">{people.map((name) => <option key={name} value={name} />)}</datalist>
                   </label>
                   <label className="field">
                     <span className="field__label">Department</span>
@@ -1689,7 +1698,7 @@ function DeviceEditModal({ asset, sites, onClose, onSaved }: {
             <p className="form-section__sub">Human facts that no protocol can tell us.</p>
           </div>
           <div className="form-grid form-grid--2">
-            <Field label="Assigned to"><input className="input" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
+            <Field label="Assigned to"><input className="input" list="asset-people-options" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
             <Field label="Department"><input className="input" value={form.department} onChange={(e) => setField('department', e.target.value)} maxLength={120} /></Field>
           </div>
           <div className="form-grid form-grid--2">

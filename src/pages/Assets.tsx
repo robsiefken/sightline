@@ -78,7 +78,7 @@ export function Assets() {
 
   const [searchInput, setSearchInput] = useState(search);
   const [result, setResult] = useState<Paged<Asset> | null>(null);
-  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [] });
+  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -700,7 +700,8 @@ export function Assets() {
           <div className="form-grid form-grid--2">
             <label className="field">
               <span className="field__label">Assigned to</span>
-              <input className="input" value={manualForm.owner} onChange={(e) => setManualField('owner', e.target.value)} placeholder="Team or person" />
+              <input className="input" list="manual-asset-people" value={manualForm.owner} onChange={(e) => setManualField('owner', e.target.value)} placeholder="Team or person" />
+              <datalist id="manual-asset-people">{meta.people.map((name) => <option key={name} value={name} />)}</datalist>
             </label>
             <label className="field">
               <span className="field__label">Department</span>

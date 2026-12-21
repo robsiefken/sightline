@@ -38,6 +38,7 @@ import {
   createCloudAccount,
   createCredential,
   createManualAsset,
+  createPerson,
   createScan,
   createSchedule,
   createSite,
@@ -46,10 +47,12 @@ import {
   deleteAsset,
   deleteCloudAccount,
   deleteCredential,
+  deletePerson,
   deleteSchedule,
   deleteSite,
   deleteWebsiteMonitor,
   failStaleScans,
+  findPersonByName,
   findSiteByName,
   getAsset,
   getAssetDeviceImage,
@@ -59,6 +62,7 @@ import {
   getDataCounts,
   getFinding,
   getOverviewData,
+  getPerson,
   getScan,
   getSite,
   getWebsiteMonitor,
@@ -68,6 +72,7 @@ import {
   listCloudAccounts,
   listCredentials,
   listFindings,
+  listPeople,
   listScans,
   listDownWebsiteMonitors,
   listWebsiteCertificateWarnings,
@@ -81,6 +86,7 @@ import {
   setFindingStatus,
   TYPE_LABELS,
   updateAssetDetails,
+  updatePerson,
   updateSchedule,
   updateSite,
   updateWebsiteMonitor,
@@ -354,6 +360,43 @@ app.delete('/api/sites/:id', requirePermission('users.manage'), (req, res) => {
   res.json({ ok: true });
 });
 
+// ── People ───────────────────────────────────────────────────
+
+app.get('/api/people', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
+  res.json({ items: listPeople() });
+});
+
+function validatePersonName(value: unknown, excludeId?: string): string {
+  const name = str(value, 120).replace(/\s+/g, ' ').trim();
+  if (!name) throw new HttpError(400, 'Person name is required.');
+  if (findPersonByName(name, excludeId)) throw new HttpError(400, 'A person with this name already exists.');
+  return name;
+}
+
+app.post('/api/people', requirePermission('users.manage'), (req, res) => {
+  const name = validatePersonName(req.body?.name);
+  const person = createPerson(name);
+  addActivity('system', 'Person added', name);
+  res.status(201).json({ person });
+});
+
+app.patch('/api/people/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getPerson(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Person not found.');
+  const name = validatePersonName(req.body?.name, existing.id);
+  const person = updatePerson(existing.id, name)!;
+  addActivity('system', 'Person updated', existing.name === name ? name : `${existing.name} → ${name}`);
+  res.json({ person });
+});
+
+app.delete('/api/people/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getPerson(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Person not found.');
+  deletePerson(existing.id);
+  addActivity('system', 'Person deleted', existing.name);
+  res.json({ ok: true });
+});
+
 // ── Overview ─────────────────────────────────────────────────
 
 app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
@@ -366,7 +409,8 @@ app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => 
   const locations = (db.prepare("SELECT DISTINCT location FROM assets WHERE location IS NOT NULL AND location != '' ORDER BY location").all() as { location: string }[]).map((r) => r.location);
   const types = (db.prepare('SELECT type, COUNT(*) AS count FROM assets GROUP BY type').all() as { type: string; count: number }[]);
   const sites = listSites().map((site) => ({ id: site.id, name: site.name }));
-  res.json({ locations, types, sites });
+  const people = listPeople().map((person) => person.name);
+  res.json({ locations, types, sites, people });
 });
 
 function exportQuery(req: Request): AssetQuery {

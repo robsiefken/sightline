@@ -6529,6 +6529,47 @@ test('manual asset creation works without a network address', async () => {
   }
 });
 
+test('people suggestions can be managed and used for Assigned to', async () => {
+  const created = await api('POST', '/api/people', { name: 'Dana Smith' });
+  assert.equal(created.status, 201);
+  const person = created.json.person as { id: string; name: string };
+  let assetId: string | null = null;
+  try {
+    assert.equal((await api('POST', '/api/people', { name: 'dana smith' })).status, 400);
+    assert.equal((await api('POST', '/api/people', { name: '   ' })).status, 400);
+
+    const list = await api('GET', '/api/people');
+    assert.equal(list.status, 200);
+    assert.ok(list.json.items.some((item: any) => item.id === person.id && item.name === 'Dana Smith'));
+
+    const meta = await api('GET', '/api/assets/meta');
+    assert.equal(meta.status, 200);
+    assert.ok(meta.json.people.includes('Dana Smith'));
+
+    const assetRes = await api('POST', '/api/assets', { hostname: 'PERSON-OWNED-DEVICE', type: 'printer', owner: 'Dana Smith' });
+    assert.equal(assetRes.status, 201);
+    assetId = assetRes.json.asset.id;
+    assert.equal(assetRes.json.asset.owner, 'Dana Smith');
+
+    const renamed = await api('PATCH', `/api/people/${person.id}`, { name: 'Dana Jones' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.person.name, 'Dana Jones');
+    assert.equal(renamed.json.person.assetCount, 1);
+    const assetAfterRename = await api('GET', `/api/assets/${assetId}`);
+    assert.equal(assetAfterRename.json.asset.owner, 'Dana Jones');
+
+    const removed = await api('DELETE', `/api/people/${person.id}`);
+    assert.equal(removed.status, 200);
+    const listAfterDelete = await api('GET', '/api/people');
+    assert.equal(listAfterDelete.json.items.some((item: any) => item.id === person.id), false);
+    const assetAfterDelete = await api('GET', `/api/assets/${assetId}`);
+    assert.equal(assetAfterDelete.json.asset.owner, 'Dana Jones');
+  } finally {
+    if (assetId) await api('DELETE', `/api/assets/${assetId}`);
+    await api('DELETE', `/api/people/${person.id}`);
+  }
+});
+
 test('new scan defaults select WMI and the last used WMI profile', () => {
   assert.equal(DEFAULT_SCAN_PROFILE, 'windows-wmi');
   assert.deepEqual(DEFAULT_SCAN_PROTOCOLS, ['wmi']);

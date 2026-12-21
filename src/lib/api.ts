@@ -70,6 +70,7 @@ export interface AssetsMeta {
   locations: string[];
   types: { type: AssetType; count: number }[];
   sites: { id: string; name: string }[];
+  people: string[];
 }
 
 export interface RuntimeInfo {

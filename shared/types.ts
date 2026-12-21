@@ -238,6 +238,14 @@ export interface Site {
   updatedAt: string;
 }
 
+export interface Person {
+  id: string;
+  name: string;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Finding {
   id: string;
   assetId: string;

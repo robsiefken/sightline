@@ -351,7 +351,7 @@ export async function fingerprintHost(ip: string, openPorts: PortInfo[]): Promis
   const reverse = await reverseDns(ip);
   const lastOctet = ip.split('.').pop() ?? '0';
   const fallbackPrefix: Record<AssetType, string> = {
-    printer: 'printer', iot: 'iot-device', workstation: 'windows-host', server: 'linux-host', unknown: 'unclassified', switch: 'switch', router: 'router', access_point: 'access-point', storage: 'storage',
+    printer: 'printer', iot: 'iot-device', laptop: 'laptop', workstation: 'windows-host', server: 'linux-host', unknown: 'unclassified', switch: 'switch', router: 'router', access_point: 'access-point', storage: 'storage',
   };
   const hostname = reverse ?? `${fallbackPrefix[type]}-${lastOctet}`;
   const os = /windows/i.test(webText) || type === 'workstation' ? 'Windows' : /linux|ubuntu|debian/i.test(sshBanner) ? 'Linux' : null;

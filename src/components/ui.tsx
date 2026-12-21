@@ -1,6 +1,6 @@
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import {
-  Check, CircleAlert, CircleHelp, Cloud, Cpu, HardDrive, Info, Loader2, Monitor, Network, Pencil, Printer,
+  Check, CircleAlert, CircleHelp, Cloud, Cpu, HardDrive, Info, Laptop, Loader2, Monitor, Network, Pencil, Printer,
   Radar, Router, Server, Terminal, TriangleAlert, Wifi, X, type LucideIcon,
 } from 'lucide-react';
 import type { AssetStatus, AssetType, Criticality, DiscoverySource, Severity } from '../../shared/types';
@@ -12,6 +12,7 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 
 export const TYPE_COLORS: Record<AssetType, string> = {
   server: '#38d6ff',
+  laptop: '#60a5fa',
   workstation: '#b8ff5c',
   switch: '#ffb454',
   router: '#ff7b6b',
@@ -24,6 +25,7 @@ export const TYPE_COLORS: Record<AssetType, string> = {
 
 const TYPE_ICONS: Record<AssetType, LucideIcon> = {
   server: Server,
+  laptop: Laptop,
   workstation: Monitor,
   switch: Network,
   router: Router,

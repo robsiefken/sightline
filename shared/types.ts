@@ -1,5 +1,6 @@
 export type AssetType =
   | 'server'
+  | 'laptop'
   | 'workstation'
   | 'switch'
   | 'router'

@@ -430,6 +430,7 @@ ${pendingRestartPowerShell()}
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
 $bios = Get-CimInstance Win32_BIOS
+$enclosure = Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $disk = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"
 $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
@@ -438,6 +439,7 @@ $nic = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true
   manufacturer = $cs.Manufacturer
   model = $cs.Model
   serial = $bios.SerialNumber
+  chassisTypes = @($enclosure.ChassisTypes)
   os = $os.Caption
   osVersion = $os.Version
   loggedOnUser = $cs.UserName
@@ -504,6 +506,7 @@ try {
   $os = Get-CimInstance -CimSession $s -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -CimSession $s -ClassName Win32_ComputerSystem
   $bios = Get-CimInstance -CimSession $s -ClassName Win32_BIOS
+  $enclosure = Get-CimInstance -CimSession $s -ClassName Win32_SystemEnclosure | Select-Object -First 1
   $cpu = Get-CimInstance -CimSession $s -ClassName Win32_Processor | Select-Object -First 1
   $disk = Get-CimInstance -CimSession $s -ClassName Win32_LogicalDisk -Filter "DriveType=3"
   $nic = Get-CimInstance -CimSession $s -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
@@ -518,6 +521,7 @@ try {
   $pendingRestart = Get-PendingRestart -Session $s
   [pscustomobject]@{
     hostname = $cs.Name; manufacturer = $cs.Manufacturer; model = $cs.Model; serial = $bios.SerialNumber
+    chassisTypes = @($enclosure.ChassisTypes)
     os = $os.Caption; osVersion = $os.Version; loggedOnUser = $cs.UserName; lastBoot = $os.LastBootUpTime; cpu = $cpu.Name
     cores = $cs.NumberOfLogicalProcessors; memoryBytes = $cs.TotalPhysicalMemory
     diskBytes = (($disk | Measure-Object -Property Size -Sum).Sum); mac = $nic.MACAddress
@@ -887,9 +891,32 @@ export function normalizePendingRestart(value: unknown): PendingRestart | null {
   return { pending: true, level, reasons, requiredReasons, optionalReasons, collectedAt };
 }
 
+const LAPTOP_CHASSIS_TYPES = new Set([8, 9, 10, 11, 14, 30, 31, 32]);
+const SERVER_CHASSIS_TYPES = new Set([23, 28, 29]);
+
+/** Read SMBIOS chassis type codes from Win32_SystemEnclosure.ChassisTypes. */
+export function normalizeChassisTypes(value: unknown): number[] {
+  const raw = Array.isArray(value) ? value : value === null || value === undefined || value === '' ? [] : [value];
+  const result: number[] = [];
+  for (const item of raw) {
+    const code = typeof item === 'number' ? item : Number(String(item ?? '').trim());
+    if (Number.isInteger(code) && code >= 1 && code <= 36 && !result.includes(code)) result.push(code);
+  }
+  return result;
+}
+
+/** Decide server, laptop or workstation from the chassis type, with OS and model name as fallbacks. */
+export function classifyWindowsAssetType(chassisTypes: unknown, osCaption: string | null, model: string | null): AssetType {
+  if (/server/i.test(osCaption ?? '') || /server/i.test(String(model ?? ''))) return 'server';
+  const codes = normalizeChassisTypes(chassisTypes);
+  if (codes.some((code) => SERVER_CHASSIS_TYPES.has(code))) return 'server';
+  if (codes.some((code) => LAPTOP_CHASSIS_TYPES.has(code))) return 'laptop';
+  return 'workstation';
+}
+
 export function wmiFactFromData(data: Record<string, unknown>, host: string, options: { tags?: string[] } = {}): WmiFact {
   const osCaption = String(data.os ?? '').replace(/^Microsoft\s+/i, '').trim() || null;
-  const isServer = /server/i.test(osCaption ?? '') || /server/i.test(String(data.model ?? ''));
+  const type = classifyWindowsAssetType(data.chassisTypes, osCaption, data.model ? String(data.model) : null);
   const boot = parseBootTime(data.lastBoot);
   const uptimeHours = boot ? Math.max(0, Math.round((Date.now() - boot) / 3600000)) : null;
   const memoryBytes = Number(data.memoryBytes);
@@ -907,7 +934,7 @@ export function wmiFactFromData(data: Record<string, unknown>, host: string, opt
     hostname,
     ip: host,
     ipConfigurations,
-    type: isServer ? 'server' : 'workstation',
+    type,
     manufacturer: data.manufacturer ? String(data.manufacturer).replace(/ Inc\.?$| Corporation$| Corp\.?$/i, '').trim() : null,
     model: data.model ? String(data.model) : null,
     serial: data.serial && !/to be filled|default string|none/i.test(String(data.serial)) ? String(data.serial) : null,

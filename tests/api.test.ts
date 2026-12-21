@@ -22,7 +22,7 @@ import { resolveTargets } from '../server/collectors/network';
 import { formatMissingCloudResourceNote } from '../server/collectors/cloud';
 import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScannerResult, renderWindowsScannerBootstrap, renderWindowsScannerScript, windowsScannerCollect, windowsScannerFactFromData } from '../server/collectors/windows-scanner';
 import { getWindowsCommandPayload, handleWindowsCommandResult, renderWindowsCommandAgentScript, renderWindowsCommandBootstrap, runWindowsCommand } from '../server/collectors/windows-command';
-import { isLocalHost, localWindowsScript, wmiErrorHint } from '../server/collectors/wmi';
+import { classifyWindowsAssetType, isLocalHost, localWindowsScript, normalizeChassisTypes, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 import { buildPrinterFindings, buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog, normalizePrinterHealth } from '../server/collectors/printer-info';
@@ -2984,6 +2984,8 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(script, /Win32_Printer/);
   assert.match(script, /Get-InstalledPrinters/);
   assert.match(script, /Get-PendingRestart/);
+  assert.match(script, /Win32_SystemEnclosure/);
+  assert.match(script, /chassisTypes = @\(\$enclosure\.ChassisTypes\)/);
   assert.match(script, /WindowsUpdate\\Auto Update\\RebootRequired/);
   assert.match(script, /Component Based Servicing\\RebootPending/);
   assert.match(script, /PendingFileRenameOperations/);
@@ -3090,6 +3092,16 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.equal(fact.diskGb, 512);
   assert.deepEqual(fact.tags, ['wmi-verified', 'local-scanner']);
   assert.deepEqual(fact.sources, ['wmi']);
+  assert.equal(fact.type, 'workstation');
+  assert.deepEqual(normalizeChassisTypes([10, 10, '3', 99, 'x']), [10, 3]);
+  assert.equal(classifyWindowsAssetType([10], 'Windows 11 Pro', 'Dell Latitude 3540'), 'laptop');
+  assert.equal(classifyWindowsAssetType([31], 'Windows 11 Pro', 'Lenovo ThinkPad'), 'laptop');
+  assert.equal(classifyWindowsAssetType([3], 'Windows 11 Pro', 'Dell OptiPlex 7010'), 'workstation');
+  assert.equal(classifyWindowsAssetType([23], 'Windows 11 Pro', 'Dell PowerEdge'), 'server');
+  assert.equal(classifyWindowsAssetType([3], 'Windows Server 2022', 'Custom'), 'server');
+  assert.equal(classifyWindowsAssetType(undefined, 'Windows 11 Pro', 'Dell OptiPlex 7010'), 'workstation');
+  const laptopFact = windowsScannerFactFromData({ hostname: 'WIN-LAPTOP-01', os: 'Microsoft Windows 11 Pro', model: 'Latitude 5440', chassisTypes: [10] }, '10.0.0.44');
+  assert.equal(laptopFact.type, 'laptop');
   assert.deepEqual(fact.ipConfigurations, [
     { ip: '10.20.0.12', subnet: '255.255.0.0', gateway: null, mac: null, interface: 'Wi-Fi' },
     { ip: '192.168.50.12', subnet: '255.255.255.0', gateway: '192.168.50.1', mac: 'AA:BB:CC:DD:EE:FF', interface: 'Ethernet' },
@@ -3105,6 +3117,8 @@ test('Windows scanner payloads render deployment settings and map local scanner 
   assert.match(directScript, /Get-WindowsShares -Session \$s/);
   assert.match(directScript, /Win32_Printer/);
   assert.match(directScript, /Get-InstalledPrinters -Session \$s/);
+  assert.match(directScript, /Win32_SystemEnclosure/);
+  assert.match(directScript, /chassisTypes = @\(\$enclosure\.ChassisTypes\)/);
   assert.match(directScript, /Get-PendingRestart -Session \$s/);
   assert.match(directScript, /Namespace 'root\/default' -ClassName StdRegProv/);
   assert.match(directScript, /MethodName EnumKey/);

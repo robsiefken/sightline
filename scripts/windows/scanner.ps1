@@ -236,6 +236,7 @@ function Invoke-LocalScan {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem
   $cs = Get-CimInstance -ClassName Win32_ComputerSystem
   $bios = Get-CimInstance -ClassName Win32_BIOS
+  $enclosure = Get-CimInstance -ClassName Win32_SystemEnclosure | Select-Object -First 1
   $cpu = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
   $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3"
   $nic = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Select-Object -First 1
@@ -248,6 +249,7 @@ function Invoke-LocalScan {
     manufacturer = $cs.Manufacturer
     model = $cs.Model
     serial = $bios.SerialNumber
+    chassisTypes = @($enclosure.ChassisTypes)
     os = $os.Caption
     osVersion = $os.Version
     loggedOnUser = $cs.UserName

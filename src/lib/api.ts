@@ -90,6 +90,7 @@ export interface SchedulesResponse { items: Schedule[]; }
 
 export const ASSET_TYPE_LABELS: Record<AssetType, string> = {
   server: 'Server',
+  laptop: 'Laptop',
   workstation: 'Workstation',
   switch: 'Switch',
   router: 'Router / firewall',

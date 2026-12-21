@@ -46,6 +46,7 @@ export const db = new DatabaseSync(DB_FILE);
 
 export const ASSET_TYPES: AssetType[] = [
   'server',
+  'laptop',
   'workstation',
   'switch',
   'router',
@@ -61,6 +62,7 @@ export const STATUSES: AssetStatus[] = ['online', 'offline', 'warning', 'unknown
 
 export const TYPE_LABELS: Record<AssetType, string> = {
   server: 'Servers',
+  laptop: 'Laptops',
   workstation: 'Workstations',
   switch: 'Switches',
   router: 'Routers & firewalls',
@@ -619,7 +621,7 @@ function rowToAsset(row: Row): Asset {
 const ASSET_SELECT = 'SELECT *, (SELECT name FROM sites WHERE sites.id = assets.site_id) AS site_name FROM assets';
 
 const ASSET_CATEGORY_TYPES: Record<string, AssetType[]> = {
-  computers: ['server', 'workstation'],
+  computers: ['server', 'laptop', 'workstation'],
   network: ['switch', 'router', 'access_point'],
   printers: ['printer'],
   iot: ['iot'],
@@ -814,6 +816,7 @@ function defaultCriticality(type: AssetType): Criticality {
       return 'high';
     case 'server':
       return 'high';
+    case 'laptop':
     case 'workstation':
     case 'access_point':
     case 'iot':

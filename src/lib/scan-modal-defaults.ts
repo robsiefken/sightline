@@ -27,6 +27,22 @@ export function initialScanProfile(prefillProfile: string | undefined, available
   return prefillProfile && availableProfiles.includes(prefillProfile) ? prefillProfile : DEFAULT_SCAN_PROFILE;
 }
 
+/** Add or remove one collector protocol and keep the SNMP, WMI, SSH order for credential fields. */
+export function toggleCollectorProtocol(protocols: readonly string[], key: ScanProtocol): ScanProtocol[] {
+  const next = protocols.includes(key) ? protocols.filter((protocol) => protocol !== key) : [...protocols, key];
+  return normalizeCollectorProtocols(next);
+}
+
+/** Apply rescan credential defaults without replacing a choice the user already made. */
+export function mergeCredentialSelection(
+  credentials: Pick<Credential, 'id' | 'protocol'>[],
+  protocols: ScanProtocol[],
+  credentialIds: string[] | undefined,
+  current: Partial<Record<ScanProtocol, string>>,
+): Partial<Record<ScanProtocol, string>> {
+  return { ...prefillCredentialSelection(credentials, protocols, credentialIds), ...current };
+}
+
 /** Keep the selected profile while protocols match its defaults; otherwise mark the scan as custom. */
 export function profileAfterProtocolToggle(currentProfile: string, profileProtocols: readonly string[], nextProtocols: readonly string[]): string {
   if (currentProfile === 'custom') return 'custom';

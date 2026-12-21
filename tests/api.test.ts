@@ -15,7 +15,7 @@ import snmp from 'net-snmp';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
-import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, prefillCredentialSelection, profileAfterProtocolToggle, rescanScanDefaults } from '../src/lib/scan-modal-defaults';
+import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, mergeCredentialSelection, prefillCredentialSelection, profileAfterProtocolToggle, rescanScanDefaults, toggleCollectorProtocol } from '../src/lib/scan-modal-defaults';
 import { rescanTargetForAsset } from '../src/lib/rescan-target';
 import { buildManualAssetPayload, EMPTY_MANUAL_ASSET } from '../src/lib/manual-asset-form';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
@@ -7152,6 +7152,15 @@ test('device rescans reuse last scan protocols and credential profiles by defaul
   assert.deepEqual(prefillCredentialSelection(credentials, ['snmp', 'wmi'], ['snmp-2', 'wmi-1']), { snmp: 'snmp-2', wmi: 'wmi-1' });
   assert.deepEqual(prefillCredentialSelection(credentials, ['wmi'], ['snmp-1']), {});
   assert.deepEqual(prefillCredentialSelection(credentials, ['snmp'], undefined), {});
+
+  // Toggling a protocol updates the credential field list and keeps it in SNMP, WMI, SSH order.
+  assert.deepEqual(toggleCollectorProtocol(['snmp', 'wmi', 'ssh'], 'wmi'), ['snmp', 'ssh']);
+  assert.deepEqual(toggleCollectorProtocol(['snmp', 'ssh'], 'wmi'), ['snmp', 'wmi', 'ssh']);
+  assert.deepEqual(toggleCollectorProtocol(['snmp', 'ssh'], 'ssh'), ['snmp']);
+  // A pick the user makes while the dialog loads is not replaced by the rescan prefill.
+  assert.deepEqual(mergeCredentialSelection(credentials, ['snmp', 'wmi'], ['snmp-1', 'wmi-1'], { snmp: 'snmp-2' }), { snmp: 'snmp-2', wmi: 'wmi-1' });
+  assert.deepEqual(mergeCredentialSelection(credentials, ['snmp', 'wmi'], ['snmp-1', 'wmi-1'], { wmi: '' }), { snmp: 'snmp-1', wmi: '' });
+  assert.deepEqual(mergeCredentialSelection(credentials, ['snmp'], ['snmp-1'], {}), { snmp: 'snmp-1' });
 });
 
 // This test runs last because it disables the first administrator.

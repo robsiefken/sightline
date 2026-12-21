@@ -4,7 +4,7 @@ import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal,
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
-import { DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, normalizeCollectorProtocols, prefillCredentialSelection, profileAfterProtocolToggle } from '../lib/scan-modal-defaults';
+import { DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, mergeCredentialSelection, normalizeCollectorProtocols, profileAfterProtocolToggle, toggleCollectorProtocol } from '../lib/scan-modal-defaults';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
 type CollectorProtocol = 'snmp' | 'wmi' | 'ssh';
@@ -60,7 +60,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
       setCredentials(live);
       const hasCredentialPrefill = prefill?.credentialIds !== undefined || prefill?.protocols !== undefined;
       if (hasCredentialPrefill) {
-        setSelected(prefillCredentialSelection(live, initialProtocols, prefill?.credentialIds));
+        setSelected((prev) => mergeCredentialSelection(live, initialProtocols, prefill?.credentialIds, prev));
         return;
       }
       const lastUsedId = lastUsedWmiCredentialId(live, scanRes.items);
@@ -79,7 +79,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   }
 
   function toggleProtocol(key: CollectorProtocol) {
-    const nextProtocols = protocols.includes(key) ? protocols.filter((p) => p !== key) : [...protocols, key];
+    const nextProtocols = toggleCollectorProtocol(protocols, key);
     const active = SCAN_PROFILES.find((p) => p.key === profile);
     if (active) setProfile(profileAfterProtocolToggle(profile, active.protocols, nextProtocols));
     setProtocols(nextProtocols);

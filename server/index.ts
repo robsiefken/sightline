@@ -594,6 +594,7 @@ app.post('/api/assets', requirePermission('inventory.manage'), (req, res) => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw new HttpError(400, 'Request body must be a JSON object.');
   }
+  if (body.hostname === undefined || body.hostname === null) throw new HttpError(400, 'Hostname is required.');
   if (typeof body.hostname !== 'string') throw new HttpError(400, 'Hostname must be text.');
   const hostname = str(body.hostname, 255);
   if (!hostname) throw new HttpError(400, 'Hostname is required.');

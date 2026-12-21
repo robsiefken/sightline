@@ -17,6 +17,7 @@ import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId } from '../src/lib/scan-modal-defaults';
 import { rescanTargetForAsset } from '../src/lib/rescan-target';
+import { buildManualAssetPayload, EMPTY_MANUAL_ASSET } from '../src/lib/manual-asset-form';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification } from '../src/lib/website-alert-notifications';
 import { isPrivateIp, isValidHostname } from '../shared/network';
@@ -6527,6 +6528,137 @@ test('manual asset creation works without a network address', async () => {
     assert.equal(badType.status, 400);
   } finally {
     for (const id of createdIds) await api('DELETE', `/api/assets/${id}`);
+  }
+});
+
+test('manual asset form builds payloads for site assignment and rejects invalid input', () => {
+  const minimal = buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: '  FORM-PC-01  ' });
+  assert.equal(minimal.hostname, 'FORM-PC-01');
+  assert.equal(minimal.type, 'unknown');
+  assert.equal(minimal.status, 'unknown');
+  assert.equal(minimal.criticality, 'medium');
+  assert.equal(minimal.siteId, null);
+  assert.equal('ip' in minimal, false);
+
+  const full = buildManualAssetPayload({
+    ...EMPTY_MANUAL_ASSET,
+    hostname: 'FORM-PC-02', type: 'laptop', status: 'offline', criticality: 'high',
+    manufacturer: '  Dell ', model: 'Latitude 5440', serial: 'SER-1', os: 'Windows 11 Pro', osVersion: '24H2',
+    siteId: 'site_form', location: ' Lab 2 ', owner: 'Dana Smith', department: 'Finance',
+    ip: '', mac: ' 00:1A:2B:3C:4D:5E ', cpuModel: 'Intel Core i7', cpuCores: ' 8 ', memoryGb: '16.5', diskGb: '512',
+    tags: ' Offline, lab, OFFLINE ,, ', notes: 'No network card installed.',
+  });
+  assert.equal(full.hostname, 'FORM-PC-02');
+  assert.equal(full.siteId, 'site_form');
+  assert.equal(full.manufacturer, 'Dell');
+  assert.equal(full.location, 'Lab 2');
+  assert.equal(full.mac, '00:1A:2B:3C:4D:5E');
+  assert.equal(full.cpuCores, 8);
+  assert.equal(full.memoryGb, 16.5);
+  assert.equal(full.diskGb, 512);
+  assert.deepEqual(full.tags, ['offline', 'lab']);
+  assert.equal(full.notes, 'No network card installed.');
+  assert.equal('ip' in full, false);
+
+  assert.throws(() => buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: '   ' }), /Hostname is required/);
+  assert.throws(() => buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: 'PC', cpuCores: '4.5' }), /CPU threads must be a whole number/);
+  assert.throws(() => buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: 'PC', cpuCores: '-1' }), /CPU threads must be a whole number/);
+  assert.throws(() => buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: 'PC', memoryGb: '-1' }), /Memory \(GB\) must be a number of 0 or more/);
+  assert.throws(() => buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: 'PC', memoryGb: 'abc' }), /Memory \(GB\) must be a number of 0 or more/);
+  assert.throws(() => buildManualAssetPayload({ ...EMPTY_MANUAL_ASSET, hostname: 'PC', diskGb: '512GB' }), /Storage \(GB\) must be a number of 0 or more/);
+});
+
+test('manual asset endpoint assigns a site and rejects invalid input', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let siteId: string | null = null;
+  let assetId: string | null = null;
+  try {
+    const siteRes = await request('POST', '/api/sites', { name: 'Manual Entry Site' }, adminCookie);
+    assert.equal(siteRes.status, 201);
+    siteId = siteRes.json.site.id;
+
+    const created = await request('POST', '/api/assets', {
+      hostname: 'MANUAL-SITE-ASSET', type: 'printer', status: 'offline', criticality: 'low', siteId,
+      manufacturer: 'HP', model: 'LaserJet Pro M404dn', location: 'Lab 2', tags: ['lab'],
+    }, adminCookie);
+    assert.equal(created.status, 201);
+    assetId = created.json.asset.id;
+    assert.equal(created.json.asset.siteId, siteId);
+    assert.equal(created.json.asset.siteName, 'Manual Entry Site');
+
+    const fetched = await request('GET', `/api/assets/${assetId}`, undefined, adminCookie);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.json.asset.siteId, siteId);
+    assert.equal(fetched.json.asset.siteName, 'Manual Entry Site');
+
+    const unassigned = await request('POST', '/api/assets', { hostname: 'MANUAL-NO-SITE', type: 'workstation', siteId: null }, adminCookie);
+    assert.equal(unassigned.status, 201);
+    assert.equal(unassigned.json.asset.siteId, null);
+    const unassignedId = unassigned.json.asset.id;
+    assert.equal((await request('DELETE', `/api/assets/${unassignedId}`, undefined, adminCookie)).status, 200);
+
+    const invalidCases: { body: any; pattern: RegExp; label: string }[] = [
+      { body: [], pattern: /JSON object/, label: 'array body' },
+      { body: { type: 'printer' }, pattern: /Hostname is required/, label: 'missing hostname' },
+      { body: { hostname: '   ' }, pattern: /Hostname is required/, label: 'blank hostname' },
+      { body: { hostname: 42 }, pattern: /Hostname must be text/, label: 'non-string hostname' },
+      { body: { hostname: 'MANUAL-INVALID', type: 'toaster' }, pattern: /Invalid asset type/, label: 'invalid type' },
+      { body: { hostname: 'MANUAL-INVALID', status: 'sleeping' }, pattern: /Invalid status/, label: 'invalid status' },
+      { body: { hostname: 'MANUAL-INVALID', criticality: 'urgent' }, pattern: /Invalid criticality/, label: 'invalid criticality' },
+      { body: { hostname: 'MANUAL-INVALID', siteId: 'site_missing' }, pattern: /Choose a valid site/, label: 'unknown site' },
+      { body: { hostname: 'MANUAL-INVALID', siteId: 42 }, pattern: /Choose a valid site/, label: 'non-string site' },
+      { body: { hostname: 'MANUAL-INVALID', cpuCores: -1 }, pattern: /Invalid CPU threads/, label: 'negative CPU threads' },
+      { body: { hostname: 'MANUAL-INVALID', cpuCores: 2.5 }, pattern: /Invalid CPU threads/, label: 'fractional CPU threads' },
+      { body: { hostname: 'MANUAL-INVALID', memoryGb: '8' }, pattern: /Invalid memory/, label: 'text memory' },
+      { body: { hostname: 'MANUAL-INVALID', diskGb: -10 }, pattern: /Invalid storage/, label: 'negative storage' },
+      { body: { hostname: 'MANUAL-INVALID', notes: 42 }, pattern: /Notes must be text/, label: 'non-string notes' },
+      { body: { hostname: 'MANUAL-INVALID', tags: 'lab' }, pattern: /Tags must be a list/, label: 'non-array tags' },
+      { body: { hostname: 'MANUAL-INVALID', tags: ['lab', 42] }, pattern: /Tags must be a list/, label: 'non-string tag' },
+    ];
+    for (const testCase of invalidCases) {
+      const res = await request('POST', '/api/assets', testCase.body, adminCookie);
+      assert.equal(res.status, 400, `Expected 400 for ${testCase.label}`);
+      assert.match(res.json.error, testCase.pattern, `Unexpected error for ${testCase.label}`);
+    }
+    const invalidSearch = await request('GET', '/api/assets?search=MANUAL-INVALID&pageSize=10', undefined, adminCookie);
+    assert.equal(invalidSearch.status, 200);
+    assert.equal(invalidSearch.json.items.length, 0, 'Invalid manual asset requests must not create assets.');
+  } finally {
+    if (assetId) await request('DELETE', `/api/assets/${assetId}`, undefined, adminCookie);
+    if (siteId) await request('DELETE', `/api/sites/${siteId}`, undefined, adminCookie);
+  }
+});
+
+test('manual asset endpoint requires inventory.manage permission', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let viewerId: string | null = null;
+  let createdId: string | null = null;
+  try {
+    const viewerRes = await request('POST', '/api/users', {
+      username: 'manual-viewer@example.com',
+      displayName: 'Manual Viewer',
+      roleId: 'role_viewer',
+      password: 'Manual-Viewer-Password-1!',
+    }, adminCookie);
+    assert.equal(viewerRes.status, 201);
+    viewerId = viewerRes.json.user.id;
+    const viewerCookie = await loginCookie('manual-viewer@example.com', 'Manual-Viewer-Password-1!');
+
+    const forbidden = await request('POST', '/api/assets', { hostname: 'DENIED-MANUAL-ASSET', type: 'printer' }, viewerCookie);
+    assert.equal(forbidden.status, 403);
+    assert.match(forbidden.json.error, /permission/i);
+    const deniedSearch = await request('GET', '/api/assets?search=DENIED-MANUAL-ASSET&pageSize=10', undefined, adminCookie);
+    assert.equal(deniedSearch.json.items.length, 0);
+
+    const anonymous = await request('POST', '/api/assets', { hostname: 'ANON-MANUAL-ASSET', type: 'printer' }, '');
+    assert.equal(anonymous.status, 401);
+
+    // A user with inventory.manage can add a manual asset.
+    createdId = (await request('POST', '/api/assets', { hostname: 'ADMIN-MANUAL-ASSET', type: 'printer' }, adminCookie)).json.asset?.id ?? null;
+    assert.ok(createdId);
+  } finally {
+    if (createdId) await request('DELETE', `/api/assets/${createdId}`, undefined, adminCookie);
+    if (viewerId) await request('DELETE', `/api/users/${viewerId}`, undefined, adminCookie);
   }
 });
 

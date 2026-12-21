@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { Asset, AssetStatus, AssetType, Criticality, Paged } from '../../shared/types';
 import { apiGet, apiPatch, apiPost, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
+import { buildManualAssetPayload, EMPTY_MANUAL_ASSET, type ManualAssetForm } from '../lib/manual-asset-form';
 import { useAppActions } from '../lib/app-context';
 import {
   CriticalityPill, EmptyState, InlineNotice, Modal, SourcePill, Spinner, StatusPill, TYPE_COLORS, TypeGlyph, cx,
@@ -42,22 +43,6 @@ const ASSET_CATEGORY_OPTIONS = [
 const ASSET_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(ASSET_CATEGORY_OPTIONS.map((option) => [option.value, option.label]));
 
 type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; site: string; restart: string };
-
-type ManualAssetForm = {
-  hostname: string; type: AssetType; status: AssetStatus; criticality: Criticality;
-  manufacturer: string; model: string; serial: string; os: string; osVersion: string;
-  siteId: string; location: string; owner: string; department: string;
-  ip: string; mac: string; cpuModel: string; cpuCores: string; memoryGb: string; diskGb: string;
-  tags: string; notes: string;
-};
-
-const EMPTY_MANUAL_ASSET: ManualAssetForm = {
-  hostname: '', type: 'unknown', status: 'unknown', criticality: 'medium',
-  manufacturer: '', model: '', serial: '', os: '', osVersion: '',
-  siteId: '', location: '', owner: '', department: '',
-  ip: '', mac: '', cpuModel: '', cpuCores: '', memoryGb: '', diskGb: '',
-  tags: '', notes: '',
-};
 
 export function Assets() {
   const navigate = useNavigate();
@@ -198,41 +183,9 @@ export function Assets() {
   async function submitManualAsset(e: FormEvent) {
     e.preventDefault();
     if (manualSaving) return;
-    const hostname = manualForm.hostname.trim();
-    if (!hostname) {
-      setManualError('Hostname is required.');
-      return;
-    }
     setManualError(null);
     try {
-      const payload: Record<string, unknown> = {
-        hostname,
-        type: manualForm.type,
-        status: manualForm.status,
-        criticality: manualForm.criticality,
-        siteId: manualForm.siteId || null,
-      };
-      for (const key of ['manufacturer', 'model', 'serial', 'os', 'osVersion', 'location', 'owner', 'department', 'ip', 'mac', 'cpuModel'] as const) {
-        const value = manualForm[key].trim();
-        if (value) payload[key] = value;
-      }
-      const numbers: { key: 'cpuCores' | 'memoryGb' | 'diskGb'; label: string; integer?: boolean }[] = [
-        { key: 'cpuCores', label: 'CPU threads', integer: true },
-        { key: 'memoryGb', label: 'Memory (GB)' },
-        { key: 'diskGb', label: 'Storage (GB)' },
-      ];
-      for (const field of numbers) {
-        const raw = manualForm[field.key].trim();
-        if (!raw) continue;
-        const value = Number(raw);
-        if (!Number.isFinite(value) || value < 0 || (field.integer && !Number.isInteger(value))) {
-          throw new Error(`${field.label} must be ${field.integer ? 'a whole number' : 'a number'} of 0 or more.`);
-        }
-        payload[field.key] = value;
-      }
-      const tags = Array.from(new Set(manualForm.tags.split(',').map((tag) => tag.trim().toLowerCase()).filter(Boolean)));
-      if (tags.length) payload.tags = tags;
-      if (manualForm.notes.trim()) payload.notes = manualForm.notes;
+      const payload = buildManualAssetPayload(manualForm);
       setManualSaving(true);
       const res = await apiPost<{ asset: Asset }>('/api/assets', payload);
       setAddOpen(false);

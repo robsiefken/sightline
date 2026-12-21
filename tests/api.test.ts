@@ -31,7 +31,7 @@ import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../s
 import { clearGeoCache, lookupIpGeo, parseGeoResponse, parsePingOutput, parseRdapRecord, parseTracerouteOutput } from '../server/network-tools';
 import sharedContactsWorker from '../server/shared-contacts/index';
 import { migrateDatabase, openLocalDatabase } from '../server/shared-contacts/sqlite';
-import { deviceImageKey, findDeviceImage, selectDeviceImage } from '../server/device-image';
+import { clearDeviceImageFailureCache, deviceImageKey, findDeviceImage, forgetDeviceImageFailure, hasRecentDeviceImageFailure, rememberDeviceImageFailure, selectDeviceImage } from '../server/device-image';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -578,7 +578,7 @@ before(async () => {
 
   deviceImageMockServer = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const query = url.searchParams.get('q') ?? '';
+    const query = url.searchParams.get('q') ?? url.searchParams.get('gsrsearch') ?? '';
     deviceImageRequests.push(query);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (query === 'dell optiplex 7010') {
@@ -607,6 +607,8 @@ before(async () => {
       SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS: '1500',
       SIGHTLINE_RDAP_BASE_URL: `http://127.0.0.1:${rdapPort}`,
       SIGHTLINE_DEVICE_IMAGE_SEARCH_URL: `http://127.0.0.1:${deviceImagePort}/v1/images/`,
+      SIGHTLINE_COMMONS_IMAGE_SEARCH_URL: `http://127.0.0.1:${deviceImagePort}/w/api.php`,
+      SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS: '1500',
       GOOGLE_DOMAIN: 'example.com',
       GOOGLE_CLIENT_ID: 'mock-client-id',
       GOOGLE_CLIENT_SECRET: 'mock-client-secret',
@@ -6396,6 +6398,72 @@ test('asset device image uses manufacturer and model and caches the result', asy
     const cleanupDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
     try {
       cleanupDb.prepare("DELETE FROM assets WHERE id IN ('ast_device_image_test', 'ast_device_image_missing_test')").run();
+    } finally {
+      cleanupDb.close();
+    }
+  }
+});
+
+test('device image failure cache expires after the short timeout', () => {
+  clearDeviceImageFailureCache();
+  const previous = process.env.SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS;
+  process.env.SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS = '1500';
+  try {
+    const base = 1_000_000;
+    rememberDeviceImageFailure('ast_cache_test', 'dell optiplex 7010', base);
+    assert.equal(hasRecentDeviceImageFailure('ast_cache_test', 'dell optiplex 7010', base + 1000), true);
+    assert.equal(hasRecentDeviceImageFailure('ast_cache_test', 'dell optiplex 7010', base + 2000), false);
+    rememberDeviceImageFailure('ast_cache_test', 'dell optiplex 7010', base);
+    assert.equal(hasRecentDeviceImageFailure('ast_cache_test', 'dell optiplex 7011', base + 100), false);
+    rememberDeviceImageFailure('ast_cache_test', 'dell optiplex 7010', base);
+    forgetDeviceImageFailure('ast_cache_test');
+    assert.equal(hasRecentDeviceImageFailure('ast_cache_test', 'dell optiplex 7010', base + 100), false);
+  } finally {
+    if (previous === undefined) delete process.env.SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS;
+    else process.env.SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS = previous;
+    clearDeviceImageFailureCache();
+  }
+});
+
+test('asset device image caches failed lookups for a short time', async () => {
+  const now = new Date().toISOString();
+  const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+  try {
+    db.prepare(`
+      INSERT INTO assets (id, hostname, ip, type, manufacturer, model, first_seen, last_seen, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('ast_device_image_fail_test', 'image-fail-host', '192.168.50.12', 'printer', 'HP', 'LaserJet Enterprise M611dn', now, now, now, now);
+  } finally {
+    db.close();
+  }
+  try {
+    const requestsBefore = deviceImageRequests.length;
+    const first = await api('GET', '/api/assets/ast_device_image_fail_test/device-image');
+    assert.equal(first.status, 200);
+    assert.equal(first.json.image, null);
+    assert.equal(deviceImageRequests.length, requestsBefore + 2);
+    assert.equal(deviceImageRequests[deviceImageRequests.length - 1], 'hp laserjet enterprise m611dn');
+
+    const second = await api('GET', '/api/assets/ast_device_image_fail_test/device-image');
+    assert.equal(second.status, 200);
+    assert.equal(second.json.image, null);
+    assert.equal(deviceImageRequests.length, requestsBefore + 2, 'A failed device image lookup was not cached.');
+
+    const updateDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      updateDb.prepare("UPDATE assets SET model = 'LaserJet Enterprise M612dn' WHERE id = 'ast_device_image_fail_test'").run();
+    } finally {
+      updateDb.close();
+    }
+    const third = await api('GET', '/api/assets/ast_device_image_fail_test/device-image');
+    assert.equal(third.status, 200);
+    assert.equal(third.json.image, null);
+    assert.equal(deviceImageRequests.length, requestsBefore + 4, 'A changed model did not start a new lookup.');
+    assert.equal(deviceImageRequests[deviceImageRequests.length - 1], 'hp laserjet enterprise m612dn');
+  } finally {
+    const cleanupDb = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+    try {
+      cleanupDb.prepare("DELETE FROM assets WHERE id = 'ast_device_image_fail_test'").run();
     } finally {
       cleanupDb.close();
     }

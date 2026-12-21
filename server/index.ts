@@ -96,7 +96,7 @@ import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsComma
 import { normalizeMemoryModules } from './collectors/wmi';
 import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable, resolveIdleTimeoutMs } from './ssh-terminal';
 import { isWindowsCommandAvailable, runAssetWindowsCommand, WindowsCommandError } from './windows-command';
-import { deviceImageKey, findDeviceImage } from './device-image';
+import { deviceImageKey, findDeviceImage, forgetDeviceImageFailure, hasRecentDeviceImageFailure, rememberDeviceImageFailure } from './device-image';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -476,9 +476,18 @@ app.get('/api/assets/:id/device-image', requirePermission('inventory.view'), asy
     res.json({ image: cached });
     return;
   }
+  if (hasRecentDeviceImageFailure(asset.id, key)) {
+    res.json({ image: null });
+    return;
+  }
   const found = await findDeviceImage(asset.manufacturer, asset.model);
   const image = found ? { key, ...found } : null;
-  if (image) setAssetDeviceImage(asset.id, image);
+  if (image) {
+    setAssetDeviceImage(asset.id, image);
+    forgetDeviceImageFailure(asset.id);
+  } else {
+    rememberDeviceImageFailure(asset.id, key);
+  }
   res.json({ image });
 }));
 

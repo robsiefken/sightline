@@ -283,6 +283,7 @@ The tests use a mock registry state or mock WMI replies, so they do not change W
 | `SIGHTLINE_DATA_DIR` | `./data` | Folder for the SQLite database and the key file. |
 | `SIGHTLINE_ENCRYPTION_KEY` | (none) | Key that encrypts saved credentials and cloud secrets with AES-256-GCM. Use 64 hex characters for a 256-bit key. Other text is hashed with SHA-256 to make a key. If you do not set it, Sightline creates `data/.secret.key` on first start. |
 | `SIGHTLINE_BRAVE_SEARCH_API_KEY` | (none) | Optional Brave Search API key. When set, Sightline looks up device profile images with Brave Image Search first. Without the key, it uses Openverse and then Wikimedia Commons. |
+| `SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS` | `600000` | How long Sightline remembers a failed device image lookup for an asset. Page views in that time do not search again. |
 
 Keep the same key for the life of the database. If the key changes, saved secrets cannot be read.
 

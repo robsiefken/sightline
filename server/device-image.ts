@@ -4,6 +4,7 @@ const DEFAULT_OPENVERSE_URL = 'https://api.openverse.org/v1/images/';
 const DEFAULT_BRAVE_URL = 'https://api.search.brave.com/res/v1/images/search';
 const DEFAULT_COMMONS_URL = 'https://commons.wikimedia.org/w/api.php';
 const SEARCH_TIMEOUT_MS = 8000;
+const DEFAULT_FAILURE_TTL_MS = 10 * 60_000;
 
 const MANUFACTURER_ALIAS_GROUPS: string[][] = [
   ['hp', 'hpe', 'hewlett', 'packard'],
@@ -11,6 +12,47 @@ const MANUFACTURER_ALIAS_GROUPS: string[][] = [
 
 function envValue(name: string): string {
   return (process.env[name] ?? '').trim();
+}
+
+interface DeviceImageFailure {
+  key: string;
+  expiresAt: number;
+}
+
+const deviceImageFailures = new Map<string, DeviceImageFailure>();
+
+function failureTtlMs(): number {
+  const parsed = Number(envValue('SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS'));
+  if (Number.isFinite(parsed) && parsed > 0) return Math.min(60 * 60_000, Math.max(1_000, Math.round(parsed)));
+  return DEFAULT_FAILURE_TTL_MS;
+}
+
+/** True when a recent lookup for this asset and search key failed. */
+export function hasRecentDeviceImageFailure(assetId: string, key: string, now = Date.now()): boolean {
+  const entry = deviceImageFailures.get(assetId);
+  if (!entry) return false;
+  if (entry.key !== key || entry.expiresAt <= now) {
+    deviceImageFailures.delete(assetId);
+    return false;
+  }
+  return true;
+}
+
+export function rememberDeviceImageFailure(assetId: string, key: string, now = Date.now()): void {
+  if (deviceImageFailures.size > 2000) {
+    for (const [id, entry] of deviceImageFailures) {
+      if (entry.expiresAt <= now) deviceImageFailures.delete(id);
+    }
+  }
+  deviceImageFailures.set(assetId, { key, expiresAt: now + failureTtlMs() });
+}
+
+export function forgetDeviceImageFailure(assetId: string): void {
+  deviceImageFailures.delete(assetId);
+}
+
+export function clearDeviceImageFailureCache(): void {
+  deviceImageFailures.clear();
 }
 
 /** Build the search query for an asset. Returns null unless both manufacturer and model are present. */

@@ -6662,44 +6662,185 @@ test('manual asset endpoint requires inventory.manage permission', async () => {
   }
 });
 
-test('people suggestions can be managed and used for Assigned to', async () => {
-  const created = await api('POST', '/api/people', { name: 'Dana Smith' });
-  assert.equal(created.status, 201);
-  const person = created.json.person as { id: string; name: string };
+test('people endpoints support add, rename, delete and keep site assignments', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const anon = await request('GET', '/api/people', undefined, '');
+  assert.equal(anon.status, 401);
+
+  let firstId: string | null = null;
+  let secondId: string | null = null;
+  let readdedId: string | null = null;
+  let siteId: string | null = null;
   let assetId: string | null = null;
   try {
-    assert.equal((await api('POST', '/api/people', { name: 'dana smith' })).status, 400);
-    assert.equal((await api('POST', '/api/people', { name: '   ' })).status, 400);
+    const first = await request('POST', '/api/people', { name: '  People Test   Alpha  ' }, adminCookie);
+    assert.equal(first.status, 201);
+    const person = first.json.person as { id: string; name: string; assetCount: number };
+    firstId = person.id;
+    assert.equal(person.name, 'People Test Alpha');
+    assert.equal(person.assetCount, 0);
 
-    const list = await api('GET', '/api/people');
-    assert.equal(list.status, 200);
-    assert.ok(list.json.items.some((item: any) => item.id === person.id && item.name === 'Dana Smith'));
+    const second = await request('POST', '/api/people', { name: 'People Test Beta' }, adminCookie);
+    assert.equal(second.status, 201);
+    secondId = second.json.person.id;
 
-    const meta = await api('GET', '/api/assets/meta');
+    const duplicate = await request('POST', '/api/people', { name: 'people test alpha' }, adminCookie);
+    assert.equal(duplicate.status, 400);
+    assert.match(duplicate.json.error, /already exists/);
+    const blank = await request('POST', '/api/people', { name: '   ' }, adminCookie);
+    assert.equal(blank.status, 400);
+    assert.match(blank.json.error, /Person name is required/);
+
+    const listed = await request('GET', '/api/people', undefined, adminCookie);
+    assert.equal(listed.status, 200);
+    assert.ok(listed.json.items.some((item: any) => item.id === firstId && item.name === 'People Test Alpha'));
+    assert.ok(listed.json.items.some((item: any) => item.id === secondId && item.name === 'People Test Beta'));
+    const meta = await request('GET', '/api/assets/meta', undefined, adminCookie);
     assert.equal(meta.status, 200);
-    assert.ok(meta.json.people.includes('Dana Smith'));
+    assert.ok(meta.json.people.includes('People Test Alpha'));
+    assert.ok(meta.json.people.includes('People Test Beta'));
 
-    const assetRes = await api('POST', '/api/assets', { hostname: 'PERSON-OWNED-DEVICE', type: 'printer', owner: 'Dana Smith' });
+    const renameDuplicate = await request('PATCH', `/api/people/${firstId}`, { name: 'people test beta' }, adminCookie);
+    assert.equal(renameDuplicate.status, 400);
+    assert.match(renameDuplicate.json.error, /already exists/);
+    const renameBlank = await request('PATCH', `/api/people/${firstId}`, { name: '   ' }, adminCookie);
+    assert.equal(renameBlank.status, 400);
+    assert.match(renameBlank.json.error, /Person name is required/);
+    assert.equal((await request('PATCH', '/api/people/person_missing', { name: 'No One' }, adminCookie)).status, 404);
+
+    const siteRes = await request('POST', '/api/sites', { name: 'People Site Assignment' }, adminCookie);
+    assert.equal(siteRes.status, 201);
+    siteId = siteRes.json.site.id;
+    const assetRes = await request('POST', '/api/assets', {
+      hostname: 'PEOPLE-SITE-DEVICE', type: 'printer', siteId, owner: 'People Test Alpha',
+    }, adminCookie);
     assert.equal(assetRes.status, 201);
     assetId = assetRes.json.asset.id;
-    assert.equal(assetRes.json.asset.owner, 'Dana Smith');
+    assert.equal(assetRes.json.asset.siteId, siteId);
+    assert.equal(assetRes.json.asset.owner, 'People Test Alpha');
 
-    const renamed = await api('PATCH', `/api/people/${person.id}`, { name: 'Dana Jones' });
+    const countsAfterAdd = await request('GET', '/api/people', undefined, adminCookie);
+    assert.equal(countsAfterAdd.json.items.find((item: any) => item.id === firstId)?.assetCount, 1);
+    assert.equal(countsAfterAdd.json.items.find((item: any) => item.id === secondId)?.assetCount, 0);
+    const sitesAfterAdd = await request('GET', '/api/sites', undefined, adminCookie);
+    assert.equal(sitesAfterAdd.json.items.find((item: any) => item.id === siteId)?.assetCount, 1);
+
+    const renamed = await request('PATCH', `/api/people/${firstId}`, { name: '  People Test   Gamma  ' }, adminCookie);
     assert.equal(renamed.status, 200);
-    assert.equal(renamed.json.person.name, 'Dana Jones');
+    assert.equal(renamed.json.person.name, 'People Test Gamma');
     assert.equal(renamed.json.person.assetCount, 1);
-    const assetAfterRename = await api('GET', `/api/assets/${assetId}`);
-    assert.equal(assetAfterRename.json.asset.owner, 'Dana Jones');
+    const metaAfterRename = await request('GET', '/api/assets/meta', undefined, adminCookie);
+    assert.ok(metaAfterRename.json.people.includes('People Test Gamma'));
+    assert.equal(metaAfterRename.json.people.includes('People Test Alpha'), false);
 
-    const removed = await api('DELETE', `/api/people/${person.id}`);
+    const assetAfterRename = await request('GET', `/api/assets/${assetId}`, undefined, adminCookie);
+    assert.equal(assetAfterRename.json.asset.owner, 'People Test Gamma');
+    assert.equal(assetAfterRename.json.asset.siteId, siteId);
+    assert.equal(assetAfterRename.json.asset.siteName, 'People Site Assignment');
+    const sitesAfterRename = await request('GET', '/api/sites', undefined, adminCookie);
+    assert.equal(sitesAfterRename.json.items.find((item: any) => item.id === siteId)?.assetCount, 1);
+
+    // Changing the asset site does not change the person or their asset count.
+    const unassigned = await request('PATCH', `/api/assets/${assetId}`, { siteId: null }, adminCookie);
+    assert.equal(unassigned.status, 200);
+    assert.equal(unassigned.json.asset.siteId, null);
+    assert.equal(unassigned.json.asset.owner, 'People Test Gamma');
+    const sitesAfterUnassign = await request('GET', '/api/sites', undefined, adminCookie);
+    assert.equal(sitesAfterUnassign.json.items.find((item: any) => item.id === siteId)?.assetCount, 0);
+    const peopleAfterUnassign = await request('GET', '/api/people', undefined, adminCookie);
+    assert.equal(peopleAfterUnassign.json.items.find((item: any) => item.id === firstId)?.assetCount, 1);
+
+    const reassigned = await request('PATCH', `/api/assets/${assetId}`, { siteId }, adminCookie);
+    assert.equal(reassigned.status, 200);
+    assert.equal(reassigned.json.asset.siteId, siteId);
+    assert.equal(reassigned.json.asset.siteName, 'People Site Assignment');
+    assert.equal(reassigned.json.asset.owner, 'People Test Gamma');
+
+    const removed = await request('DELETE', `/api/people/${firstId}`, undefined, adminCookie);
     assert.equal(removed.status, 200);
-    const listAfterDelete = await api('GET', '/api/people');
-    assert.equal(listAfterDelete.json.items.some((item: any) => item.id === person.id), false);
-    const assetAfterDelete = await api('GET', `/api/assets/${assetId}`);
-    assert.equal(assetAfterDelete.json.asset.owner, 'Dana Jones');
+    firstId = null;
+    const listAfterDelete = await request('GET', '/api/people', undefined, adminCookie);
+    assert.equal(listAfterDelete.json.items.some((item: any) => item.name === 'People Test Gamma'), false);
+    const assetAfterDelete = await request('GET', `/api/assets/${assetId}`, undefined, adminCookie);
+    assert.equal(assetAfterDelete.json.asset.owner, 'People Test Gamma');
+    assert.equal(assetAfterDelete.json.asset.siteId, siteId);
+    assert.equal(assetAfterDelete.json.asset.siteName, 'People Site Assignment');
+    const sitesAfterDelete = await request('GET', '/api/sites', undefined, adminCookie);
+    assert.equal(sitesAfterDelete.json.items.find((item: any) => item.id === siteId)?.assetCount, 1);
+    const overviewAfterDelete = await request('GET', '/api/overview', undefined, adminCookie);
+    assert.equal(overviewAfterDelete.status, 200);
+    assert.equal(overviewAfterDelete.json.siteDistribution.find((item: any) => item.id === siteId)?.count, 1);
+    const blockedSiteDelete = await request('DELETE', `/api/sites/${siteId}`, undefined, adminCookie);
+    assert.equal(blockedSiteDelete.status, 409);
+    assert.match(blockedSiteDelete.json.error, /assigned to 1 asset/);
+    assert.equal((await request('DELETE', '/api/people/person_missing', undefined, adminCookie)).status, 404);
+
+    const readded = await request('POST', '/api/people', { name: 'People Test Gamma' }, adminCookie);
+    assert.equal(readded.status, 201);
+    readdedId = readded.json.person.id;
+    assert.equal(readded.json.person.assetCount, 1);
+    assert.equal((await request('DELETE', `/api/people/${readdedId}`, undefined, adminCookie)).status, 200);
+    readdedId = null;
+
+    assert.equal((await request('DELETE', `/api/people/${secondId}`, undefined, adminCookie)).status, 200);
+    secondId = null;
+    const finalList = await request('GET', '/api/people', undefined, adminCookie);
+    assert.equal(finalList.json.items.some((item: any) => item.name === 'People Test Beta'), false);
   } finally {
-    if (assetId) await api('DELETE', `/api/assets/${assetId}`);
-    await api('DELETE', `/api/people/${person.id}`);
+    if (assetId) await request('DELETE', `/api/assets/${assetId}`, undefined, adminCookie);
+    if (readdedId) await request('DELETE', `/api/people/${readdedId}`, undefined, adminCookie);
+    if (firstId) await request('DELETE', `/api/people/${firstId}`, undefined, adminCookie);
+    if (secondId) await request('DELETE', `/api/people/${secondId}`, undefined, adminCookie);
+    if (siteId) await request('DELETE', `/api/sites/${siteId}`, undefined, adminCookie);
+  }
+});
+
+test('users without users.manage cannot add, rename or delete people', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let personId: string | null = null;
+  let userId: string | null = null;
+  try {
+    const created = await request('POST', '/api/people', { name: 'Guard Test Person' }, adminCookie);
+    assert.equal(created.status, 201);
+    personId = created.json.person.id;
+
+    const userCreated = await request('POST', '/api/users', {
+      username: 'people-guard@example.com',
+      displayName: 'People Guard',
+      roleId: 'role_viewer',
+      password: 'People-Guard-Password-1!',
+    }, adminCookie);
+    assert.equal(userCreated.status, 201);
+    userId = userCreated.json.user.id;
+    const userCookie = await loginCookie('people-guard@example.com', 'People-Guard-Password-1!');
+    const status = await request('GET', '/api/auth/status', undefined, userCookie);
+    assert.equal(status.status, 200);
+    assert.equal(status.json.user.permissions.includes('users.manage'), false);
+
+    const anon = await request('GET', '/api/people', undefined, '');
+    assert.equal(anon.status, 401);
+    const listedForViewer = await request('GET', '/api/people', undefined, userCookie);
+    assert.equal(listedForViewer.status, 200);
+    assert.ok(listedForViewer.json.items.some((item: any) => item.id === personId && item.name === 'Guard Test Person'));
+
+    const add = await request('POST', '/api/people', { name: 'Forbidden Person' }, userCookie);
+    assert.equal(add.status, 403);
+    assert.match(add.json.error, /permission/);
+    const rename = await request('PATCH', `/api/people/${personId}`, { name: 'Forbidden Rename' }, userCookie);
+    assert.equal(rename.status, 403);
+    assert.match(rename.json.error, /permission/);
+    const remove = await request('DELETE', `/api/people/${personId}`, undefined, userCookie);
+    assert.equal(remove.status, 403);
+    assert.match(remove.json.error, /permission/);
+
+    const listedAfter = await request('GET', '/api/people', undefined, adminCookie);
+    assert.equal(listedAfter.status, 200);
+    assert.equal(listedAfter.json.items.some((item: any) => item.name === 'Forbidden Person'), false);
+    assert.equal(listedAfter.json.items.some((item: any) => item.name === 'Forbidden Rename'), false);
+    assert.equal(listedAfter.json.items.find((item: any) => item.id === personId)?.name, 'Guard Test Person');
+  } finally {
+    if (personId) await request('DELETE', `/api/people/${personId}`, undefined, adminCookie);
+    if (userId) await request('DELETE', `/api/users/${userId}`, undefined, adminCookie);
   }
 });
 

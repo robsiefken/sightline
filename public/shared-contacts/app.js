@@ -585,12 +585,7 @@ function renderSortHeaders() {
     if (indicator) indicator.textContent = active ? (descending ? '↓' : '↑') : '↕';
   });
 
-  const direction = $('sort-direction');
-  if (direction) {
-    const select = $('sort-filter');
-    const label = select.options[select.selectedIndex]?.textContent || '';
-    direction.textContent = `${label} ${descending ? '↓' : '↑'}`;
-  }
+  $('sort-direction').textContent = descending ? '↓' : '↑';
 }
 
 function contactRowHtml(contact) {

@@ -1010,15 +1010,15 @@ button {
 .sort-direction {
   display: none;
   align-items: center;
+  justify-content: center;
+  min-width: 30px;
   height: 30px;
-  padding: 0 10px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
   background: #fffefb;
   color: var(--green-dark);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
-  white-space: nowrap;
 }
 
 .search {
@@ -2226,8 +2226,14 @@ dialog.modal[open] {
     width: 100%;
   }
 
+  /* Keep the sort direction badge on the same line as the sort dropdown. */
+  #sort-filter {
+    flex: 1 1 200px;
+    width: auto;
+  }
+
   .search {
-    flex: 1 1 220px;
+    flex: 1 1 100%;
   }
 
   .search input {
@@ -2249,6 +2255,7 @@ dialog.modal[open] {
 
   .sort-direction {
     display: inline-flex;
+    flex: 0 0 auto;
   }
 
   .contacts-table tbody {

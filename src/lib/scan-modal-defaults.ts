@@ -1,9 +1,41 @@
 import type { Credential, Scan } from '../../shared/types';
 
 export type ScanProtocol = 'snmp' | 'wmi' | 'ssh';
-
+const SCAN_PROTOCOL_ORDER: ScanProtocol[] = ['snmp', 'wmi', 'ssh'];
 export const DEFAULT_SCAN_PROFILE = 'windows-wmi';
 export const DEFAULT_SCAN_PROTOCOLS: ScanProtocol[] = ['wmi'];
+
+/** Keep only collector protocols that the scan modal can select. */
+export function normalizeCollectorProtocols(protocols: readonly string[] | null | undefined): ScanProtocol[] {
+  if (!protocols?.length) return [];
+  return SCAN_PROTOCOL_ORDER.filter((protocol) => protocols.includes(protocol));
+}
+
+/** Scan modal defaults for a rescan: reuse the profile, protocols and credential profiles from the last scan. */
+export function rescanScanDefaults(lastScan: Pick<Scan, 'profile' | 'protocols' | 'credentialIds'> | null | undefined): { profile?: string; protocols?: ScanProtocol[]; credentialIds?: string[] } {
+  if (!lastScan) return {};
+  const protocols = normalizeCollectorProtocols(lastScan.protocols);
+  return {
+    profile: lastScan.profile,
+    ...(protocols.length ? { protocols } : {}),
+    credentialIds: lastScan.credentialIds ?? [],
+  };
+}
+
+/** Select the saved credential for each protocol, ignoring deleted or mismatched profiles. */
+export function prefillCredentialSelection(
+  credentials: Pick<Credential, 'id' | 'protocol'>[],
+  protocols: ScanProtocol[],
+  credentialIds: string[] | undefined,
+): Partial<Record<ScanProtocol, string>> {
+  const selection: Partial<Record<ScanProtocol, string>> = {};
+  if (!credentialIds?.length) return selection;
+  for (const protocol of protocols) {
+    const match = credentials.find((credential) => credential.protocol === protocol && credentialIds.includes(credential.id));
+    if (match) selection[protocol] = match.id;
+  }
+  return selection;
+}
 
 function timeValue(value: string | null | undefined): number {
   if (!value) return 0;

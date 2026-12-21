@@ -6,6 +6,8 @@ export type ToastKind = 'success' | 'error' | 'info';
 export interface ScanPrefill {
   target?: string;
   profile?: string;
+  protocols?: ('snmp' | 'wmi' | 'ssh')[];
+  credentialIds?: string[];
   mode?: 'live' | 'demo';
   name?: string;
 }

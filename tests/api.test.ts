@@ -15,7 +15,7 @@ import snmp from 'net-snmp';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
-import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId } from '../src/lib/scan-modal-defaults';
+import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId, prefillCredentialSelection, rescanScanDefaults } from '../src/lib/scan-modal-defaults';
 import { rescanTargetForAsset } from '../src/lib/rescan-target';
 import { buildManualAssetPayload, EMPTY_MANUAL_ASSET } from '../src/lib/manual-asset-form';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
@@ -6775,6 +6775,27 @@ test('new scan defaults select WMI and the last used WMI profile', () => {
   assert.equal(lastUsedWmiCredentialId(credentials, latestScans), 'wmi-new');
   assert.equal(lastUsedWmiCredentialId(credentials, []), 'wmi-new');
   assert.equal(lastUsedWmiCredentialId([{ id: 'snmp-only', protocol: 'snmp' } as any], scans), null);
+});
+
+test('device rescans reuse last scan protocols and credential profiles by default', () => {
+  assert.deepEqual(rescanScanDefaults(null), {});
+  const defaults = rescanScanDefaults({ profile: 'custom', protocols: ['snmp', 'wmi', 'cloud'], credentialIds: ['snmp-1', 'wmi-1'] });
+  assert.equal(defaults.profile, 'custom');
+  assert.deepEqual(defaults.protocols, ['snmp', 'wmi']);
+  assert.deepEqual(defaults.credentialIds, ['snmp-1', 'wmi-1']);
+  const noProtocols = rescanScanDefaults({ profile: 'quick', protocols: [], credentialIds: [] });
+  assert.equal(noProtocols.profile, 'quick');
+  assert.equal('protocols' in noProtocols, false);
+
+  const credentials = [
+    { id: 'snmp-1', protocol: 'snmp' },
+    { id: 'wmi-1', protocol: 'wmi' },
+    { id: 'snmp-2', protocol: 'snmp' },
+  ] as any[];
+  assert.deepEqual(prefillCredentialSelection(credentials, ['snmp', 'wmi', 'ssh'], ['snmp-1', 'wmi-missing', 'ssh-1']), { snmp: 'snmp-1' });
+  assert.deepEqual(prefillCredentialSelection(credentials, ['snmp', 'wmi'], ['snmp-2', 'wmi-1']), { snmp: 'snmp-2', wmi: 'wmi-1' });
+  assert.deepEqual(prefillCredentialSelection(credentials, ['wmi'], ['snmp-1']), {});
+  assert.deepEqual(prefillCredentialSelection(credentials, ['snmp'], undefined), {});
 });
 
 // This test runs last because it disables the first administrator.

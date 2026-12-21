@@ -4,7 +4,7 @@ import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal,
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
-import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId } from '../lib/scan-modal-defaults';
+import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId, normalizeCollectorProtocols, prefillCredentialSelection } from '../lib/scan-modal-defaults';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
 type CollectorProtocol = 'snmp' | 'wmi' | 'ssh';
@@ -31,11 +31,17 @@ const PROTOCOL_HELP: Record<CollectorProtocol, { label: string; none: string }> 
 };
 
 export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean; prefill?: ScanPrefill; onClose: () => void; onCreated: (scan: Scan) => void }) {
+  const prefillProtocols = normalizeCollectorProtocols(prefill?.protocols);
+  const requestedProfile = prefill?.profile && SCAN_PROFILES.some((p) => p.key === prefill.profile) ? prefill.profile : DEFAULT_SCAN_PROFILE;
+  const requestedProfileProtocols = SCAN_PROFILES.find((p) => p.key === requestedProfile)?.protocols ?? DEFAULT_SCAN_PROTOCOLS;
+  const hasPrefillProtocols = prefillProtocols.length > 0;
+  const initialProfile = hasPrefillProtocols && prefillProtocols.join(',') !== requestedProfileProtocols.join(',') ? 'custom' : requestedProfile;
+  const initialProtocols = hasPrefillProtocols ? prefillProtocols : requestedProfileProtocols;
   const [name, setName] = useState(prefill?.name ?? '');
   const [mode, setMode] = useState<'live' | 'demo'>(prefill?.mode ?? 'live');
   const [target, setTarget] = useState(prefill?.target ?? '');
-  const [profile, setProfile] = useState(prefill?.profile ?? DEFAULT_SCAN_PROFILE);
-  const [protocols, setProtocols] = useState<CollectorProtocol[]>(SCAN_PROFILES.find((p) => p.key === (prefill?.profile ?? DEFAULT_SCAN_PROFILE))?.protocols ?? DEFAULT_SCAN_PROTOCOLS);
+  const [profile, setProfile] = useState(initialProfile);
+  const [protocols, setProtocols] = useState<CollectorProtocol[]>(initialProtocols);
   const [credentials, setCredentials] = useState<CredentialsResponse['items']>([]);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +59,11 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
       if (!active) return;
       const live = credRes.items.filter((item) => !item.isDemo);
       setCredentials(live);
+      const hasCredentialPrefill = prefill?.credentialIds !== undefined || prefill?.protocols !== undefined;
+      if (hasCredentialPrefill) {
+        setSelected(prefillCredentialSelection(live, initialProtocols, prefill?.credentialIds));
+        return;
+      }
       const lastUsedId = lastUsedWmiCredentialId(live, scanRes.items);
       if (lastUsedId) setSelected((prev) => ({ ...prev, wmi: prev.wmi || lastUsedId }));
     });

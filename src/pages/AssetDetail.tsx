@@ -10,6 +10,7 @@ import {
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
 import { rescanTargetForAsset } from '../lib/rescan-target';
+import { rescanScanDefaults } from '../lib/scan-modal-defaults';
 import { SshTerminalModal } from '../components/SshTerminalModal';
 import { WindowsCommandModal } from '../components/WindowsCommandModal';
 import {
@@ -339,6 +340,7 @@ export function AssetDetail() {
   }, [id, refreshTick]);
 
   const rescanTarget = data ? rescanTargetForAsset(data.asset) : undefined;
+  const rescanDefaults = rescanScanDefaults(data?.lastScan);
   const assetManufacturer = data?.asset.manufacturer ?? null;
   const assetModel = data?.asset.model ?? null;
   useEffect(() => {
@@ -601,7 +603,7 @@ export function AssetDetail() {
             </>
           )}
           {can('discovery.run') && !asset.cloudProvider && rescanTarget && (
-            <button type="button" className="btn btn--lime" onClick={() => openScan({ target: rescanTarget, profile: 'deep', mode: 'live', name: `${asset.hostname} — targeted scan` })}>
+            <button type="button" className="btn btn--lime" onClick={() => openScan({ target: rescanTarget, profile: 'deep', ...rescanDefaults, mode: 'live', name: `${asset.hostname} — targeted scan` })}>
               <Radar size={16} /> Scan this asset
             </button>
           )}

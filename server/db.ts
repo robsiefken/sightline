@@ -797,6 +797,13 @@ export function getAssetWmiCredentialId(assetId: string): string | null {
   return row?.wmi_credential_id ?? null;
 }
 
+export function getAssetByHostname(hostname?: string | null): Asset | null {
+  const name = hostname?.trim();
+  if (!name) return null;
+  const row = db.prepare(`${ASSET_SELECT} WHERE hostname = ? COLLATE NOCASE ORDER BY created_at ASC LIMIT 1`).get(name) as Row | undefined;
+  return row ? rowToAsset(row) : null;
+}
+
 export function getAssetByIpOrExternal(ip?: string | null, externalId?: string | null, additionalIps: string[] = []): Asset | null {
   if (externalId) {
     const row = db.prepare(`${ASSET_SELECT} WHERE external_id = ?`).get(externalId) as Row | undefined;
@@ -842,11 +849,21 @@ export function upsertDiscoveredAsset(
   input: AssetInput,
   source: DiscoverySource,
   scanId: string | null,
-  opts: { isDemo?: boolean; forceCreate?: boolean } = {},
+  opts: { isDemo?: boolean; forceCreate?: boolean; matchHostname?: boolean; targetHostname?: string | null } = {},
 ): { asset: Asset; created: boolean } {
   const now = nowIso();
   const incomingConfigs = normalizeIpConfigurations(input.ipConfigurations);
-  const existing = opts.forceCreate ? null : getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null, incomingConfigs.map((config) => config.ip));
+  let existing = opts.forceCreate ? null : getAssetByIpOrExternal(input.ip ?? null, input.externalId ?? null, incomingConfigs.map((config) => config.ip));
+  if (!existing && opts.matchHostname) {
+    const names = [input.hostname, opts.targetHostname]
+      .map((name) => name?.trim())
+      .filter((name): name is string => !!name && name !== input.ip);
+    for (const name of names) {
+      const shortName = name.split('.')[0];
+      existing = getAssetByHostname(name) ?? (shortName !== name ? getAssetByHostname(shortName) : null);
+      if (existing) break;
+    }
+  }
 
   if (!existing) {
     const type = (input.type && ASSET_TYPES.includes(input.type) ? input.type : 'unknown') as AssetType;

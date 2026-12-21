@@ -395,7 +395,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
   const seenIds = new Set<string>();
   for (const fact of candidates.values()) {
     if (!fact.ip) continue;
-    const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId);
+    const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId, { matchHostname: kind === 'hostname', targetHostname: kind === 'hostname' ? scan.target : null });
     const sshCredentialId = sshCredentialByIp.get(fact.ip);
     if (sshCredentialId) setAssetSshCredentialId(asset.id, sshCredentialId);
     const wmiCredentialId = wmiCredentialByIp.get(fact.ip);

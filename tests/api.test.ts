@@ -16,6 +16,7 @@ import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, lastUsedWmiCredentialId } from '../src/lib/scan-modal-defaults';
+import { rescanTargetForAsset } from '../src/lib/rescan-target';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification } from '../src/lib/website-alert-notifications';
 import { isPrivateIp, isValidHostname } from '../shared/network';
@@ -6567,6 +6568,58 @@ test('people suggestions can be managed and used for Assigned to', async () => {
   } finally {
     if (assetId) await api('DELETE', `/api/assets/${assetId}`);
     await api('DELETE', `/api/people/${person.id}`);
+  }
+});
+
+test('asset rescans target computers by hostname instead of DHCP IP', () => {
+  assert.equal(rescanTargetForAsset({ type: 'workstation', hostname: 'WS-OPS-1', ip: '192.168.1.50' }), 'WS-OPS-1');
+  assert.equal(rescanTargetForAsset({ type: 'laptop', hostname: 'LT-1', ip: '192.168.1.51' }), 'LT-1');
+  assert.equal(rescanTargetForAsset({ type: 'server', hostname: 'srv-1', ip: '10.0.0.5' }), 'srv-1');
+  assert.equal(rescanTargetForAsset({ type: 'workstation', hostname: 'OFFLINE-PC', ip: null }), 'OFFLINE-PC');
+  assert.equal(rescanTargetForAsset({ type: 'printer', hostname: 'PRN-1', ip: '192.168.1.60' }), '192.168.1.60');
+  assert.equal(rescanTargetForAsset({ type: 'printer', hostname: 'OFFLINE-PRINTER', ip: null }), undefined);
+});
+
+test('hostname-targeted scans update an existing computer after its DHCP address changes', async () => {
+  const dbUrl = pathToFileURL(path.join(ROOT, 'server', 'db.ts')).href;
+  const script = `
+import { initSchema, upsertDiscoveredAsset, getAsset } from ${JSON.stringify(dbUrl)};
+initSchema();
+const first = upsertDiscoveredAsset({ hostname: 'DHCP-PC-01', ip: '192.168.1.20', type: 'workstation', manufacturer: 'Dell' }, 'wmi', null);
+const moved = upsertDiscoveredAsset(
+  { hostname: 'DHCP-PC-01', ip: '192.168.1.77', type: 'workstation', manufacturer: 'Dell' },
+  'network',
+  'scan-hostname-1',
+  { matchHostname: true, targetHostname: 'dhcp-pc-01.corp.example' },
+);
+if (moved.created) throw new Error('Hostname rescan created a duplicate asset.');
+if (moved.asset.id !== first.asset.id) throw new Error('Hostname rescan did not match the existing asset.');
+const saved = getAsset(first.asset.id);
+if (!saved || saved.ip !== '192.168.1.77') throw new Error('Hostname rescan did not update the DHCP address: ' + JSON.stringify(saved && saved.ip));
+console.log('HOSTNAME_RESCAN_MATCHED');
+`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-db-rescan-'));
+  const scriptFile = path.join(tempDir, 'check.mjs');
+  fs.writeFileSync(scriptFile, script);
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ['--import', 'tsx', scriptFile],
+        {
+          cwd: ROOT,
+          env: { ...process.env, SIGHTLINE_DATA_DIR: tempDir, SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64) },
+          timeout: 20000,
+        },
+        (error, stdout, stderr) => {
+          if (error) reject(new Error(`${error.message}\n${stderr}\n${stdout}`));
+          else resolve(String(stdout));
+        },
+      );
+    });
+    assert.match(output, /HOSTNAME_RESCAN_MATCHED/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 

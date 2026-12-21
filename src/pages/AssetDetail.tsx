@@ -9,6 +9,7 @@ import {
   type AssetDetailResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { rescanTargetForAsset } from '../lib/rescan-target';
 import { SshTerminalModal } from '../components/SshTerminalModal';
 import { WindowsCommandModal } from '../components/WindowsCommandModal';
 import {
@@ -337,6 +338,7 @@ export function AssetDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, refreshTick]);
 
+  const rescanTarget = data ? rescanTargetForAsset(data.asset) : undefined;
   const assetManufacturer = data?.asset.manufacturer ?? null;
   const assetModel = data?.asset.model ?? null;
   useEffect(() => {
@@ -598,8 +600,8 @@ export function AssetDetail() {
               </button>
             </>
           )}
-          {can('discovery.run') && !asset.cloudProvider && asset.ip && (
-            <button type="button" className="btn btn--lime" onClick={() => openScan({ target: asset.ip ?? undefined, profile: 'deep', mode: 'live', name: `${asset.hostname} — targeted scan` })}>
+          {can('discovery.run') && !asset.cloudProvider && rescanTarget && (
+            <button type="button" className="btn btn--lime" onClick={() => openScan({ target: rescanTarget, profile: 'deep', mode: 'live', name: `${asset.hostname} — targeted scan` })}>
               <Radar size={16} /> Scan this asset
             </button>
           )}

@@ -1846,10 +1846,18 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .monitor-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; min-width: 0; }
 .monitor-card--down { border-color: #e8b9b3; }
 .monitor-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.monitor-card__toggle { width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.monitor-card__toggle:hover .monitor-card__name { color: var(--accent); }
+.monitor-card__toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 4px; }
 .monitor-card__title { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .monitor-card__icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex-shrink: 0; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); color: var(--ink); }
-.monitor-card__title h2 { font-family: var(--font-display); font-size: 17px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; overflow-wrap: anywhere; }
+.monitor-card__title h2, .monitor-card__name { font-family: var(--font-display); font-size: 17px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; overflow-wrap: anywhere; }
+.monitor-card__head-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.monitor-card__chevron { color: var(--muted); transition: transform 0.18s ease; }
+.monitor-card__toggle[aria-expanded="true"] .monitor-card__chevron { transform: rotate(180deg); }
+.monitor-card__body { display: flex; flex-direction: column; gap: 12px; }
 .monitor-card__url { display: inline-flex; align-items: center; gap: 4px; margin-top: 3px; font-size: 10.5px; color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
+.monitor-card__body .monitor-card__url { margin-top: 0; }
 .monitor-card__url:hover { color: var(--ink); text-decoration: underline; }
 .monitor-card__stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--card-2); }
 .monitor-card__stats > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }

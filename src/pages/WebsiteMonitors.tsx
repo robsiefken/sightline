@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
-  CheckCircle2, Clock, ExternalLink, Globe, History, Pause, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert, XCircle,
+  CheckCircle2, ChevronDown, Clock, ExternalLink, Globe, History, Pause, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
 import type { WebsiteAlert, WebsiteMonitor } from '../../shared/types';
 import { apiDelete, apiGet, apiPatch, apiPost, certificateStatus, formatDateTime, pluralize, timeAgo } from '../lib/api';
@@ -123,7 +123,17 @@ export function WebsiteMonitors() {
   const [deleteTarget, setDeleteTarget] = useState<WebsiteMonitor | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const deleting = !!deleteTarget && busy === `delete:${deleteTarget.id}`;
+
+  function toggleExpanded(id: string) {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   const load = useCallback(async (quiet = false) => {
     try {
@@ -275,24 +285,36 @@ export function WebsiteMonitors() {
                     : 'pill--amber';
               const checks = monitor.recentChecks;
               const cert = /^https:/i.test(monitor.url) ? certificateStatus(monitor.lastCertExpiresAt) : null;
+              const expanded = expandedIds.has(monitor.id);
+              const bodyId = `monitor-body-${monitor.id}`;
               return (
-                <article className={cx('card monitor-card', !paused && monitor.status === 'down' && 'monitor-card--down')} key={monitor.id}>
-                  <div className="monitor-card__head">
-                    <div className="monitor-card__title">
+                <article className={cx('card monitor-card', expanded && 'monitor-card--expanded', !paused && monitor.status === 'down' && 'monitor-card--down')} key={monitor.id}>
+                  <button
+                    type="button"
+                    className="monitor-card__head monitor-card__toggle"
+                    onClick={() => toggleExpanded(monitor.id)}
+                    aria-expanded={expanded}
+                    aria-controls={bodyId}
+                  >
+                    <span className="monitor-card__title">
                       <span className="monitor-card__icon"><Globe size={18} /></span>
-                      <div>
-                        <h2>{monitor.name}</h2>
-                        <a className="monitor-card__url mono" href={monitor.url} target="_blank" rel="noreferrer">
-                          {monitor.url} <ExternalLink size={11} />
-                        </a>
-                      </div>
-                    </div>
-                    <span className={cx('pill', stateClass)}>
-                      {!paused && monitor.status === 'up' && <CheckCircle2 size={12} />}
-                      {!paused && monitor.status === 'down' && <XCircle size={12} />}
-                      {stateLabel}
+                      <span className="monitor-card__name">{monitor.name}</span>
                     </span>
-                  </div>
+                    <span className="monitor-card__head-end">
+                      <span className={cx('pill', stateClass)}>
+                        {!paused && monitor.status === 'up' && <CheckCircle2 size={12} />}
+                        {!paused && monitor.status === 'down' && <XCircle size={12} />}
+                        {stateLabel}
+                      </span>
+                      <ChevronDown size={16} className="monitor-card__chevron" aria-hidden="true" />
+                    </span>
+                  </button>
+
+                  {expanded && (
+                  <div className="monitor-card__body" id={bodyId}>
+                  <a className="monitor-card__url mono" href={monitor.url} target="_blank" rel="noreferrer">
+                    {monitor.url} <ExternalLink size={11} />
+                  </a>
 
                   <div className="monitor-card__stats">
                     <div><span>HTTP status</span><strong className="mono">{monitor.lastHttpStatus ?? '—'}</strong></div>
@@ -364,6 +386,8 @@ export function WebsiteMonitors() {
                         {busy === `delete:${monitor.id}` ? <Spinner size={14} /> : <Trash2 size={14} />}
                       </button>
                     </div>
+                  )}
+                  </div>
                   )}
                 </article>
               );

@@ -17,6 +17,7 @@ import WebSocket from 'ws';
 import { assetWebUrl, certificateStatus, hostCountHint, scanTargetHint, scheduleTargetHint } from '../src/lib/api';
 import { DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, mergeCredentialSelection, prefillCredentialSelection, profileAfterProtocolToggle, rescanScanDefaults, toggleCollectorProtocol } from '../src/lib/scan-modal-defaults';
 import { rescanTargetForAsset } from '../src/lib/rescan-target';
+import { assetConnectionTarget, assetConnectionTargets } from '../shared/asset-target';
 import { buildManualAssetPayload, EMPTY_MANUAL_ASSET } from '../src/lib/manual-asset-form';
 import { beginManualWebsiteCheck, endManualWebsiteCheck, resetWebsiteAlertNotices, shouldSuppressWebsiteAlertToast } from '../src/lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification } from '../src/lib/website-alert-notifications';
@@ -607,6 +608,7 @@ before(async () => {
       SIGHTLINE_DATA_DIR: dataDir,
       SIGHTLINE_ENCRYPTION_KEY: 'a'.repeat(64),
       SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS: '1500',
+      SIGHTLINE_SSH_HOSTNAME_LOOKUP_TIMEOUT_MS: '200',
       SIGHTLINE_RDAP_BASE_URL: `http://127.0.0.1:${rdapPort}`,
       SIGHTLINE_DEVICE_IMAGE_SEARCH_URL: `http://127.0.0.1:${deviceImagePort}/v1/images/`,
       SIGHTLINE_COMMONS_IMAGE_SEARCH_URL: `http://127.0.0.1:${deviceImagePort}/w/api.php`,
@@ -915,7 +917,7 @@ test('SSH terminal requires manage permission and connects with saved discovery 
   let keyCredentialId: string | null = null;
   let wrongKeyCredentialId: string | null = null;
   let viewerId: string | null = null;
-  const assetIds = ['ast_ssh_terminal_test', 'ast_network_terminal_test', 'ast_ssh_key_terminal_test', 'ast_ssh_key_bad_terminal_test'];
+  const assetIds = ['ast_ssh_terminal_test', 'ast_ssh_terminal_fallback_test', 'ast_ssh_terminal_timeout_test', 'ast_network_terminal_test', 'ast_ssh_key_terminal_test', 'ast_ssh_key_bad_terminal_test'];
   const cleanupDb = () => {
     const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
     try {
@@ -955,7 +957,9 @@ test('SSH terminal requires manage permission and connects with saved discovery 
         INSERT INTO assets (id, hostname, ip, type, status, criticality, sources, tags, notes, open_ports, first_seen, last_seen, is_demo, created_at, updated_at, ssh_credential_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
-      insert.run('ast_ssh_terminal_test', 'ssh-mock-host', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), now, now, 0, now, now, credentialId);
+      insert.run('ast_ssh_terminal_test', 'localhost', '10.0.0.98', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), now, now, 0, now, now, credentialId);
+      insert.run('ast_ssh_terminal_fallback_test', 'offline-pc.invalid', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), now, now, 0, now, now, credentialId);
+      insert.run('ast_ssh_terminal_timeout_test', 'hanging-host.test', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), now, now, 0, now, now, credentialId);
       insert.run('ast_network_terminal_test', 'network-mock-host', '127.0.0.2', 'unknown', 'online', 'medium', JSON.stringify(['network']), '[]', '', '[]', now, now, 0, now, now, null);
     } finally {
       db.close();
@@ -984,12 +988,39 @@ test('SSH terminal requires manage permission and connects with saved discovery 
 
     const ticketRes = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
     assert.equal(ticketRes.status, 201);
-    assert.equal(ticketRes.json.host, '127.0.0.1');
+    assert.equal(ticketRes.json.host, 'localhost');
     assert.equal(ticketRes.json.port, sshPort);
     assert.equal(ticketRes.json.username, 'discover-user');
     assert.equal(ticketRes.json.credentialName, 'SSH terminal test profile');
     assert.equal(ticketRes.text.includes(password), false);
     assert.ok(ticketRes.json.ticket);
+
+    const fallbackTicketRes = await request('POST', '/api/assets/ast_ssh_terminal_fallback_test/ssh-terminal', {}, adminCookie);
+    assert.equal(fallbackTicketRes.status, 201);
+    assert.equal(fallbackTicketRes.json.host, '127.0.0.1');
+    assert.equal(fallbackTicketRes.json.port, sshPort);
+
+    const timeoutStartedAt = Date.now();
+    const timeoutTicketRes = await request('POST', '/api/assets/ast_ssh_terminal_timeout_test/ssh-terminal', {}, adminCookie);
+    const timeoutElapsedMs = Date.now() - timeoutStartedAt;
+    assert.equal(timeoutTicketRes.status, 201);
+    assert.equal(timeoutTicketRes.json.host, '127.0.0.1');
+    assert.equal(timeoutTicketRes.json.port, sshPort);
+    assert.ok(timeoutElapsedMs < 1500, `SSH hostname lookup did not time out fast enough (${timeoutElapsedMs} ms)`);
+
+    const fallbackReady = await new Promise<any>((resolve, reject) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(fallbackTicketRes.json.ticket)}`);
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('SSH fallback WebSocket timed out')); }, 8000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        if (message.type === 'ready') { clearTimeout(timer); ws.close(); resolve(message); }
+        if (message.type === 'error') { clearTimeout(timer); ws.close(); reject(new Error(message.message)); }
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    assert.equal(fallbackReady.host, '127.0.0.1');
+    assert.equal(fallbackReady.username, 'discover-user');
 
     const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(ticketRes.json.ticket)}`;
     const session = await new Promise<{ messages: any[]; data: string }>((resolve, reject) => {
@@ -1028,14 +1059,14 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     assert.match(session.data, /echo:whoami/);
 
     const connectActivity = await waitForTerminalActivity(
-      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal connected to ssh-mock-host',
+      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal connected to localhost',
       'connect event',
     );
-    assert.match(connectActivity.detail, /discover-user@127\.0\.0\.1:/);
+    assert.match(connectActivity.detail, /discover-user@localhost:/);
     assert.match(connectActivity.detail, /discovery SSH profile: SSH terminal test profile/);
     assert.match(connectActivity.detail, /Opened by API Admin/);
     const disconnectActivity = await waitForTerminalActivity(
-      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal disconnected from ssh-mock-host',
+      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal disconnected from localhost',
       'disconnect event',
     );
     assert.match(disconnectActivity.detail, /Terminal closed/);
@@ -1084,7 +1115,7 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     const idleStatuses = idleSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
     assert.ok(idleStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing idle timeout status: ${JSON.stringify(idleStatuses)}`);
     const idleDisconnect = await waitForTerminalActivity(
-      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal disconnected from ssh-mock-host' && /inactivity/i.test(entry.detail),
+      (entry: any) => entry.type === 'asset' && entry.title === 'SSH terminal disconnected from localhost' && /inactivity/i.test(entry.detail),
       'idle timeout disconnect event',
     );
     assert.match(idleDisconnect.detail, /Closed after 1\.5 seconds of inactivity/);
@@ -1241,8 +1272,8 @@ test('SSH terminal requires manage permission and connects with saved discovery 
         INSERT INTO assets (id, hostname, ip, type, status, criticality, sources, tags, notes, open_ports, first_seen, last_seen, is_demo, created_at, updated_at, ssh_credential_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
-      insertKey.run('ast_ssh_key_terminal_test', 'ssh-key-mock-host', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), keyNow, keyNow, 0, keyNow, keyNow, keyCredentialId);
-      insertKey.run('ast_ssh_key_bad_terminal_test', 'ssh-key-bad-mock-host', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), keyNow, keyNow, 0, keyNow, keyNow, wrongKeyCredentialId);
+      insertKey.run('ast_ssh_key_terminal_test', 'localhost', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), keyNow, keyNow, 0, keyNow, keyNow, keyCredentialId);
+      insertKey.run('ast_ssh_key_bad_terminal_test', 'localhost', '127.0.0.1', 'server', 'online', 'high', JSON.stringify(['ssh']), '[]', '', JSON.stringify([{ port: sshPort, protocol: 'tcp', service: 'ssh' }]), keyNow, keyNow, 0, keyNow, keyNow, wrongKeyCredentialId);
     } finally {
       keyDb.close();
     }
@@ -3931,7 +3962,7 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.equal(inventory.status, 200);
     const asset = inventory.json.items.find((item: any) => item.ip === '127.0.0.1');
     assert.ok(asset);
-    assert.equal(asset.hostname, 'WIN-SCANNER-API');
+    assert.equal(asset.hostname, 'localhost');
     assert.equal(asset.type, 'workstation');
     assert.equal(asset.manufacturer, 'Dell');
     assert.equal(asset.model, 'OptiPlex 7010');
@@ -4032,6 +4063,14 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     const replay = await call('POST', `/api/windows-scanner/${bootstrap.token}/result`, { ok: true, data: {} });
     assert.equal(replay.status, 404);
 
+    // Give the asset a stale DHCP address. Power and Run command must still use the hostname.
+    const staleDb = new DatabaseSync(path.join(tempDir, 'sightline.db'));
+    try {
+      staleDb.prepare('UPDATE assets SET ip = ? WHERE id = ?').run('10.0.0.99', asset.id);
+    } finally {
+      staleDb.close();
+    }
+
     const badAction = await call('POST', `/api/assets/${asset.id}/power`, { action: 'explode' });
     assert.equal(badAction.status, 400);
     assert.match(badAction.json.error, /Action must be logoff, shutdown or restart/);
@@ -4040,9 +4079,9 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.match(badCredential.json.error, /valid WMI credential profile/);
 
     const powerChecks = [
-      { action: 'logoff', flags: 0, message: 'Log out request sent to WIN-SCANNER-API.', title: 'Log out request sent to WIN-SCANNER-API' },
-      { action: 'shutdown', flags: 1, message: 'Shut down request sent to WIN-SCANNER-API.', title: 'Shut down request sent to WIN-SCANNER-API' },
-      { action: 'restart', flags: 2, message: 'Restart request sent to WIN-SCANNER-API.', title: 'Restart request sent to WIN-SCANNER-API' },
+      { action: 'logoff', flags: 0, message: 'Log out request sent to localhost.', title: 'Log out request sent to localhost' },
+      { action: 'shutdown', flags: 1, message: 'Shut down request sent to localhost.', title: 'Shut down request sent to localhost' },
+      { action: 'restart', flags: 2, message: 'Restart request sent to localhost.', title: 'Restart request sent to localhost' },
     ];
     for (const [index, check] of powerChecks.entries()) {
       const result = await call('POST', `/api/assets/${asset.id}/power`, {
@@ -4062,7 +4101,7 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     for (const check of powerChecks) {
       const entry = poweredDetail.json.activity.find((item: any) => item.title === check.title);
       assert.ok(entry);
-      assert.match(entry.detail, /WMI profile: Scanner API flow profile · 127\.0\.0\.1 · Requested by Scanner Admin$/);
+      assert.match(entry.detail, /WMI profile: Scanner API flow profile · 10\.0\.0\.99 · Requested by Scanner Admin$/);
     }
 
     const commandDetail = await call('GET', `/api/assets/${asset.id}`);
@@ -4118,9 +4157,9 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.equal((await call('POST', `/api/windows-command/${firstCommandBootstrap.token}/result`, { ok: true, exitCode: 0, timedOut: false })).status, 404);
 
     const commandActivityDetail = await call('GET', `/api/assets/${asset.id}`);
-    const psActivity = commandActivityDetail.json.activity.find((item: any) => item.title === 'WIN-SCANNER-API command completed');
+    const psActivity = commandActivityDetail.json.activity.find((item: any) => item.title === 'localhost command completed');
     assert.ok(psActivity);
-    assert.match(psActivity.detail, /PowerShell · exit code 0 · 12 ms · discovery WMI profile: Scanner API flow profile · 127\.0\.0\.1 · Requested by Scanner Admin/);
+    assert.match(psActivity.detail, /PowerShell · exit code 0 · 12 ms · discovery WMI profile: Scanner API flow profile · 10\.0\.0\.99 · Requested by Scanner Admin/);
     assert.equal(commandActivityDetail.text.includes('super-secret-token-123'), false);
     assert.equal(commandActivityDetail.text.includes('Get-Date'), false);
 
@@ -4144,12 +4183,38 @@ test('Windows scanner API flow serves one-time payloads, maps callback facts and
     assert.equal(deniedCommand.status, 403);
     assert.equal((await call('DELETE', `/api/users/${commandViewer.json.user.id}`)).status, 200);
 
+    // An unresolvable hostname falls back to the saved IP for power and Run command.
+    const fallbackDb = new DatabaseSync(path.join(tempDir, 'sightline.db'));
+    try {
+      fallbackDb.prepare('UPDATE assets SET hostname = ?, ip = ? WHERE id = ?').run('offline-pc.invalid', '127.0.0.1', asset.id);
+    } finally {
+      fallbackDb.close();
+    }
+    const fallbackPower = await call('POST', `/api/assets/${asset.id}/power`, { action: 'logoff' });
+    assert.equal(fallbackPower.status, 200);
+    assert.equal(fallbackPower.json.message, 'Log out request sent to offline-pc.invalid.');
+    const fallbackPowerEvent = readEvents().filter((event) => event.type === 'power').at(-1);
+    assert.equal(fallbackPowerEvent?.target, '127.0.0.1');
+    const fallbackCommand = await call('POST', `/api/assets/${asset.id}/windows-command`, { shell: 'powershell', command: 'Get-Date' });
+    assert.equal(fallbackCommand.status, 200);
+    assert.equal(fallbackCommand.json.host, '127.0.0.1');
+    const fallbackCommandBootstrap = readEvents().filter((event) => event.type === 'command-bootstrap').at(-1);
+    assert.equal(fallbackCommandBootstrap?.target, '127.0.0.1');
+
+    // Restore the scanned hostname and IP so the failed power and timeout checks match this asset.
+    const restoreDb = new DatabaseSync(path.join(tempDir, 'sightline.db'));
+    try {
+      restoreDb.prepare('UPDATE assets SET hostname = ?, ip = ? WHERE id = ?').run('localhost', '127.0.0.1', asset.id);
+    } finally {
+      restoreDb.close();
+    }
+
     fs.writeFileSync(stateFile, 'power-fail');
     const failedPower = await call('POST', `/api/assets/${asset.id}/power`, { action: 'restart' });
     assert.equal(failedPower.status, 502);
     assert.match(failedPower.json.error, /Windows could not restart \(Win32Shutdown returned 3\)/);
     const failedDetail = await call('GET', `/api/assets/${asset.id}`);
-    const failedEntry = failedDetail.json.activity.find((item: any) => item.title === 'Restart request failed for WIN-SCANNER-API');
+    const failedEntry = failedDetail.json.activity.find((item: any) => item.title === 'Restart request failed for localhost');
     assert.ok(failedEntry);
     assert.match(failedEntry.detail, /Win32Shutdown returned 3.* · Requested by Scanner Admin$/);
 
@@ -7049,6 +7114,20 @@ test('device types can be managed in settings and used on assets', async () => {
     if (typeId) await api('DELETE', `/api/device-types/${typeId}`);
     if (viewerId) await request('DELETE', `/api/users/${viewerId}`, undefined, adminCookie);
   }
+});
+
+test('asset connection actions target computers by hostname instead of DHCP IP', () => {
+  assert.equal(assetConnectionTarget({ type: 'workstation', hostname: 'WS-OPS-1', ip: '192.168.1.50' }), 'WS-OPS-1');
+  assert.equal(assetConnectionTarget({ type: 'laptop', hostname: 'LT-1', ip: '192.168.1.51' }), 'LT-1');
+  assert.equal(assetConnectionTarget({ type: 'server', hostname: 'srv-1', ip: '10.0.0.5' }), 'srv-1');
+  assert.equal(assetConnectionTarget({ type: 'workstation', hostname: 'OFFLINE-PC', ip: null }), 'OFFLINE-PC');
+  assert.equal(assetConnectionTarget({ type: 'server', hostname: '  ', ip: '10.0.0.6' }), '10.0.0.6');
+  assert.equal(assetConnectionTarget({ type: 'printer', hostname: 'PRN-1', ip: '192.168.1.60' }), '192.168.1.60');
+  assert.equal(assetConnectionTarget({ type: 'printer', hostname: 'OFFLINE-PRINTER', ip: null }), undefined);
+  assert.equal(assetConnectionTarget({ type: 'printer', hostname: 'PRN-2', ip: '  ' }), undefined);
+  assert.deepEqual(assetConnectionTargets({ type: 'workstation', hostname: 'WS-OPS-1', ip: '192.168.1.50' }), ['WS-OPS-1', '192.168.1.50']);
+  assert.deepEqual(assetConnectionTargets({ type: 'server', hostname: 'srv-1', ip: 'srv-1' }), ['srv-1']);
+  assert.deepEqual(assetConnectionTargets({ type: 'printer', hostname: 'PRN-1', ip: '192.168.1.60' }), ['192.168.1.60']);
 });
 
 test('asset rescans target computers by hostname instead of DHCP IP', () => {

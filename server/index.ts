@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AssetDetailsPatch, AssetInput, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity, WindowsPowerAction } from '../shared/types';
+import type { Asset, AssetDetailsPatch, AssetInput, AssetStatus, AssetType, CloudProvider, Criticality, PortInfo, Protocol, ScanMode, Schedule, Severity, WindowsPowerAction } from '../shared/types';
 import { maskSecret } from './crypto';
 import {
   AuthError,
@@ -110,7 +110,8 @@ import {
   updateWebsiteMonitor,
   type AssetQuery,
 } from './db';
-import { resolveTargets } from './collectors/network';
+import { assetConnectionTargets } from '../shared/asset-target';
+import { HostnameLookupError, resolveTargets } from './collectors/network';
 import { runAssetPowerAction, runCredentialTest, startScan, startScheduleRunner, syncCloudAccount, listConnectorRuntime, WindowsPowerActionError } from './scanner';
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
@@ -692,12 +693,12 @@ app.get('/api/assets/:id/device-image', requirePermission('inventory.view'), asy
   res.json({ image });
 }));
 
-app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
-  const result = createSshTerminalTicket(String(req.params.id), activityActor(req));
+app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), asyncRoute(async (req, res) => {
+  const result = await createSshTerminalTicket(String(req.params.id), activityActor(req));
   if (!result.ok) throw new HttpError(result.status, result.message);
   const { ok: _ok, ...session } = result;
   res.status(201).json(session);
-});
+}));
 
 const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'criticality', 'status', 'owner', 'location', 'siteId', 'department', 'notes', 'tags']);
 
@@ -957,6 +958,23 @@ app.post('/api/assets/:id/pending-changes/:field/:action', requirePermission('in
   res.json({ asset, ...state });
 });
 
+async function resolveAssetPrivateTarget(asset: Asset, privateMessage: string, rangeMessage: string): Promise<string> {
+  const targets = assetConnectionTargets(asset);
+  if (!targets.length) throw new HttpError(400, 'This asset has no IP address or hostname to connect to.');
+  let lastError: Error | null = null;
+  for (const target of targets) {
+    try {
+      const resolved = await resolveTargets(target, { privateOnly: true, privateMessage });
+      if (resolved.kind === 'cidr' || resolved.kind === 'range') throw new Error(rangeMessage);
+      return resolved.targets[0];
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (!(lastError instanceof HostnameLookupError)) break;
+    }
+  }
+  throw new HttpError(400, lastError?.message ?? 'Could not resolve the asset address.');
+}
+
 const POWER_ACTION_NAMES: Record<WindowsPowerAction, string> = { logoff: 'Log out', shutdown: 'Shut down', restart: 'Restart' };
 const POWER_ACTIONS: WindowsPowerAction[] = ['logoff', 'shutdown', 'restart'];
 
@@ -969,21 +987,11 @@ app.post('/api/assets/:id/power', requirePermission('inventory.manage'), asyncRo
     throw new HttpError(400, 'Power actions are only available for Windows computers.');
   }
   if (existing.isDemo) throw new HttpError(400, 'Sample assets cannot run power actions. Scan a real Windows computer first.');
-  const targetInput = (existing.ip || existing.hostname || '').trim();
-  if (!targetInput) throw new HttpError(400, 'This asset has no IP address or hostname to connect to.');
-  let target: string;
-  try {
-    const resolved = await resolveTargets(targetInput, {
-      privateOnly: true,
-      privateMessage: 'Power actions are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
-    });
-    if (resolved.kind === 'cidr' || resolved.kind === 'range') {
-      throw new Error('Enter a single target IPv4 address or hostname for this power action.');
-    }
-    target = resolved.targets[0];
-  } catch (err) {
-    throw new HttpError(400, err instanceof Error ? err.message : 'Could not resolve the asset address.');
-  }
+  const target = await resolveAssetPrivateTarget(
+    existing,
+    'Power actions are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
+    'Enter a single target IPv4 address or hostname for this power action.',
+  );
   const credentialId = str(req.body?.credentialId, 80) || undefined;
   const label = POWER_ACTION_NAMES[action];
   try {
@@ -1021,21 +1029,11 @@ app.post('/api/assets/:id/windows-command', requirePermission('inventory.manage'
   if (!command.trim()) throw new HttpError(400, 'Enter a command to run.');
   if (command.length > 4000) throw new HttpError(400, 'Command is too long. Use 4000 characters or fewer.');
   if (command.includes('\u0000')) throw new HttpError(400, 'Command contains an unsupported character.');
-  const targetInput = (existing.ip || existing.hostname || '').trim();
-  if (!targetInput) throw new HttpError(400, 'This asset has no IP address or hostname to connect to.');
-  let target: string;
-  try {
-    const resolved = await resolveTargets(targetInput, {
-      privateOnly: true,
-      privateMessage: 'Commands are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
-    });
-    if (resolved.kind === 'cidr' || resolved.kind === 'range') {
-      throw new Error('Enter a single target IPv4 address or hostname for this command.');
-    }
-    target = resolved.targets[0];
-  } catch (err) {
-    throw new HttpError(400, err instanceof Error ? err.message : 'Could not resolve the asset address.');
-  }
+  const target = await resolveAssetPrivateTarget(
+    existing,
+    'Commands are limited to private networks (10/8, 172.16/12, 192.168/16), loopback and link-local ranges. Hostnames must resolve to private IPv4 addresses.',
+    'Enter a single target IPv4 address or hostname for this command.',
+  );
   try {
     const result = await runAssetWindowsCommand(existing, target, shell, command);
     const shellLabel = COMMAND_SHELL_LABELS[shell];

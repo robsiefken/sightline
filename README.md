@@ -108,7 +108,7 @@ Choose **PowerShell** or **Command Prompt**, enter one command and select **Run 
 
 ### SSH terminal
 
-For an asset discovered over SSH, the asset page header has an **SSH terminal** button. Users need the edit assets permission to use it. The terminal connects with the saved SSH discovery credential. A session closes automatically after 5 minutes without keyboard input. Set `SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS` to change the idle timeout (up to 3600000 ms). Sightline records connect and disconnect events in the asset activity, with the user, discovery profile and disconnect reason.
+For an asset discovered over SSH, the asset page header has an **SSH terminal** button. Users need the edit assets permission to use it. The terminal connects with the saved SSH discovery credential. A session closes automatically after 5 minutes without keyboard input. Set `SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS` to change the idle timeout (up to 3600000 ms). The hostname lookup for a computer times out after 3 seconds and falls back to the saved IP. Set `SIGHTLINE_SSH_HOSTNAME_LOOKUP_TIMEOUT_MS` to change this timeout (100 to 15000 ms). Sightline records connect and disconnect events in the asset activity, with the user, discovery profile and disconnect reason.
 
 ### Pending restart
 

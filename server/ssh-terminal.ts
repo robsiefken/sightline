@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import type http from 'node:http';
 import { Client } from 'ssh2';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { Asset } from '../shared/types';
+import { assetConnectionTarget, assetConnectionTargets } from '../shared/asset-target';
 import { addActivity, getAsset, getAssetSshCredentialId, getCredential, getCredentialSecret, getScan, setAssetSshCredentialId } from './db';
 import { normalizePrivateKey, type SshConfig } from './collectors/ssh';
 
@@ -24,7 +27,16 @@ const TICKET_TTL_MS = 30_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 const MIN_IDLE_TIMEOUT_MS = 1_000;
 const MAX_IDLE_TIMEOUT_MS = 60 * 60_000;
+const DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS = 3_000;
+const MIN_HOSTNAME_LOOKUP_TIMEOUT_MS = 100;
+const MAX_HOSTNAME_LOOKUP_TIMEOUT_MS = 15_000;
 const ticketStore = new Map<string, TerminalTicket>();
+
+function resolveHostnameLookupTimeoutMs(): number {
+  const envValue = Number(process.env.SIGHTLINE_SSH_HOSTNAME_LOOKUP_TIMEOUT_MS);
+  if (!Number.isFinite(envValue) || envValue <= 0) return DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS;
+  return Math.min(MAX_HOSTNAME_LOOKUP_TIMEOUT_MS, Math.max(MIN_HOSTNAME_LOOKUP_TIMEOUT_MS, Math.round(envValue)));
+}
 
 export function resolveIdleTimeoutMs(): number {
   const envValue = Number(process.env.SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS);
@@ -61,9 +73,8 @@ const ticketCleanup = setInterval(() => {
 }, TICKET_TTL_MS);
 ticketCleanup.unref();
 
-function findDiscoveryCredentialId(assetId: string): string | null {
-  const asset = getAsset(assetId);
-  if (!asset || asset.isDemo || !asset.ip || !asset.sources.includes('ssh')) return null;
+function findDiscoveryCredentialId(asset: Asset): string | null {
+  if (asset.isDemo || !assetConnectionTarget(asset) || !asset.sources.includes('ssh')) return null;
   const stored = getAssetSshCredentialId(asset.id);
   if (stored) {
     const credential = getCredential(stored);
@@ -84,23 +95,43 @@ function findDiscoveryCredentialId(assetId: string): string | null {
 }
 
 export function isSshTerminalAvailable(assetId: string): boolean {
-  return findDiscoveryCredentialId(assetId) !== null;
+  const asset = getAsset(assetId);
+  return asset ? findDiscoveryCredentialId(asset) !== null : false;
 }
 
-export function createSshTerminalTicket(assetId: string, actor = 'Unknown user'): { ok: true; ticket: string; host: string; port: number; username: string; credentialName: string } | { ok: false; status: number; message: string } {
+async function resolveSshHost([host, fallback]: string[]): Promise<string> {
+  if (!fallback) return host;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      dns.lookup(host),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`DNS lookup for ${host} timed out.`)), resolveHostnameLookupTimeoutMs());
+      }),
+    ]);
+    return host;
+  } catch {
+    return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function createSshTerminalTicket(assetId: string, actor = 'Unknown user'): Promise<{ ok: true; ticket: string; host: string; port: number; username: string; credentialName: string } | { ok: false; status: number; message: string }> {
   const asset = getAsset(assetId);
   if (!asset) return { ok: false, status: 404, message: 'Asset not found.' };
-  if (!asset.ip) return { ok: false, status: 400, message: 'This asset has no IP address to connect to.' };
+  const targets = assetConnectionTargets(asset);
+  if (!targets.length) return { ok: false, status: 400, message: 'This asset has no IP address or hostname to connect to.' };
   if (asset.isDemo) return { ok: false, status: 400, message: 'SSH terminal is not available for sample assets.' };
   if (!asset.sources.includes('ssh')) return { ok: false, status: 400, message: 'This asset was not discovered via SSH.' };
-  const credentialId = findDiscoveryCredentialId(asset.id);
+  const credentialId = findDiscoveryCredentialId(asset);
   if (!credentialId) return { ok: false, status: 400, message: 'No saved SSH discovery credential is linked to this asset. Run a live SSH scan with the credential.' };
   const entry = getCredentialSecret(credentialId);
   if (!entry || entry.credential.protocol !== 'ssh') {
     return { ok: false, status: 400, message: 'The SSH credential used during discovery is no longer available.' };
   }
+  const host = await resolveSshHost(targets);
   const meta = entry.credential.fields ?? {};
-  const host = asset.ip;
   const port = Number(meta.port) || 22;
   const username = entry.credential.username ?? 'root';
   const ticket = crypto.randomBytes(32).toString('base64url');

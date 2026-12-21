@@ -29,7 +29,7 @@ function powerFlags(script) {
 
 function scannerData() {
   return {
-    hostname: 'WIN-SCANNER-API',
+    hostname: 'localhost',
     manufacturer: 'Dell Inc.',
     model: 'OptiPlex 7010',
     serial: 'API-SCAN-1234',

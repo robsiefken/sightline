@@ -1,4 +1,5 @@
 import type { Asset } from '../shared/types';
+import { assetConnectionTarget } from '../shared/asset-target';
 import {
   getAsset,
   getAssetWmiCredentialId,
@@ -18,9 +19,8 @@ export class WindowsCommandError extends Error {
   }
 }
 
-function findDiscoveryCredentialId(assetId: string): string | null {
-  const asset = getAsset(assetId);
-  if (!asset || asset.isDemo || !asset.ip || !asset.sources.includes('wmi')) return null;
+function findDiscoveryCredentialId(asset: Asset): string | null {
+  if (asset.isDemo || !assetConnectionTarget(asset) || !asset.sources.includes('wmi')) return null;
   const stored = getAssetWmiCredentialId(asset.id);
   if (stored) {
     const credential = getCredential(stored);
@@ -41,7 +41,8 @@ function findDiscoveryCredentialId(assetId: string): string | null {
 }
 
 export function isWindowsCommandAvailable(assetId: string): boolean {
-  return findDiscoveryCredentialId(assetId) !== null;
+  const asset = getAsset(assetId);
+  return asset ? findDiscoveryCredentialId(asset) !== null : false;
 }
 
 /** Run one command locally on the asset through the temporary agent and its WMI discovery account. */
@@ -51,7 +52,7 @@ export async function runAssetWindowsCommand(
   shell: WindowsCommandShell,
   command: string,
 ): Promise<WindowsCommandResult & { credentialName: string; host: string }> {
-  const credentialId = findDiscoveryCredentialId(asset.id);
+  const credentialId = findDiscoveryCredentialId(asset);
   if (!credentialId) {
     throw new WindowsCommandError('This asset has no saved WMI discovery credential. Run a live WMI scan for this computer with the credential.', 400);
   }

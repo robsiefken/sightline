@@ -14,5 +14,8 @@ dns.lookup = async (hostname, options) => {
   if (key === 'missing-host.test') {
     throw new Error(`getaddrinfo ENOTFOUND ${key}`);
   }
+  if (key === 'hanging-host.test') {
+    return new Promise(() => {});
+  }
   return originalLookup.call(dns, hostname, options);
 };

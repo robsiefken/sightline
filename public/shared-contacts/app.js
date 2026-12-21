@@ -584,6 +584,13 @@ function renderSortHeaders() {
     const indicator = button.querySelector('.sort-indicator');
     if (indicator) indicator.textContent = active ? (descending ? '↓' : '↑') : '↕';
   });
+
+  const direction = $('sort-direction');
+  if (direction) {
+    const select = $('sort-filter');
+    const label = select.options[select.selectedIndex]?.textContent || '';
+    direction.textContent = `${label} ${descending ? '↓' : '↑'}`;
+  }
 }
 
 function contactRowHtml(contact) {
@@ -760,7 +767,12 @@ document.querySelector('.contacts-table thead').addEventListener('click', (event
   const column = button.dataset.sortColumn;
   const current = sortColumnOf(state.sort);
   const descending = state.sort.endsWith('_desc');
-  state.sort = current === column ? `${column}_${descending ? 'asc' : 'desc'}` : `${column}_asc`;
+  if (column === 'name' && !state.sort.startsWith('name_')) {
+    // Name shares its column with last/first name sorts, so start with A-Z.
+    state.sort = 'name_asc';
+  } else {
+    state.sort = current === column ? `${column}_${descending ? 'asc' : 'desc'}` : `${column}_asc`;
+  }
   $('sort-filter').value = state.sort;
   renderAll();
 });

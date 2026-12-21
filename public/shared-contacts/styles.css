@@ -1006,6 +1006,21 @@ button {
   box-shadow: 0 0 0 3px rgba(18, 107, 82, 0.14);
 }
 
+/* Shown only when the table header is hidden on narrow screens. */
+.sort-direction {
+  display: none;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #fffefb;
+  color: var(--green-dark);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .search {
   position: relative;
   display: block;
@@ -2230,6 +2245,10 @@ dialog.modal[open] {
 
   .contacts-table thead {
     display: none;
+  }
+
+  .sort-direction {
+    display: inline-flex;
   }
 
   .contacts-table tbody {

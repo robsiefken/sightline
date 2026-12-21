@@ -10,7 +10,7 @@ import { useAppActions } from '../lib/app-context';
 import {
   CriticalityPill, EmptyState, InlineNotice, Modal, SourcePill, Spinner, StatusPill, TYPE_COLORS, TypeGlyph, cx,
 } from '../components/ui';
-import { ASSET_TYPE_LABELS } from '../lib/api';
+import { deviceTypeLabel, mergeDeviceTypeLabels } from '../lib/device-types';
 
 const PAGE_SIZE = 12;
 
@@ -63,7 +63,7 @@ export function Assets() {
 
   const [searchInput, setSearchInput] = useState(search);
   const [result, setResult] = useState<Paged<Asset> | null>(null);
-  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [] });
+  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [], departments: [], deviceTypes: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -144,6 +144,7 @@ export function Assets() {
   }, [queryString, page]);
 
   const items = result?.items ?? [];
+  const typeLabels = useMemo(() => mergeDeviceTypeLabels(meta.deviceTypes), [meta.deviceTypes]);
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -229,7 +230,7 @@ export function Assets() {
   const activeChips = [
     filters.search && { key: 'search', label: `“${filters.search}”`, clear: clearSearch },
     filters.category !== 'all' && { key: 'category', label: `Category: ${ASSET_CATEGORY_LABELS[filters.category] ?? filters.category}`, clear: () => setFilter('category', 'all') },
-    filters.type !== 'all' && { key: 'type', label: `Type: ${ASSET_TYPE_LABELS[filters.type as AssetType] ?? filters.type}`, clear: () => setFilter('type', 'all') },
+    filters.type !== 'all' && { key: 'type', label: `Type: ${typeLabels[filters.type] ?? filters.type}`, clear: () => setFilter('type', 'all') },
     filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => setFilter('status', 'all') },
     filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => setFilter('source', 'all') },
     filters.location !== 'all' && { key: 'location', label: `Location: ${filters.location}`, clear: () => setFilter('location', 'all') },
@@ -301,7 +302,7 @@ export function Assets() {
             <span>Type</span>
             <select value={type} onChange={(e) => setFilter('type', e.target.value)}>
               <option value="all">All types</option>
-              {Object.entries(ASSET_TYPE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              {Object.entries(typeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
           <label className="filter-select">
@@ -449,6 +450,8 @@ export function Assets() {
                 <tbody>
                   {items.map((asset) => {
                     const webUrl = assetWebUrl(asset);
+                    const typeLabel = deviceTypeLabel(asset.type, typeLabels);
+                    const typeColor = TYPE_COLORS[asset.type] ?? TYPE_COLORS.unknown;
                     return (
                     <tr
                       key={asset.id}
@@ -485,8 +488,8 @@ export function Assets() {
                         )}
                       </td>
                       <td>
-                        <span className="type-chip" style={{ '--chip-color': TYPE_COLORS[asset.type] } as CSSProperties}>
-                          <i style={{ background: TYPE_COLORS[asset.type] }} /> {ASSET_TYPE_LABELS[asset.type]}
+                        <span className="type-chip" style={{ '--chip-color': typeColor } as CSSProperties}>
+                          <i style={{ background: typeColor }} /> {typeLabel}
                         </span>
                       </td>
                       <td>
@@ -593,7 +596,7 @@ export function Assets() {
             <label className="field">
               <span className="field__label">Device type</span>
               <select className="select" value={manualForm.type} onChange={(e) => setManualField('type', e.target.value as AssetType)}>
-                {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((type) => <option key={type} value={type}>{ASSET_TYPE_LABELS[type]}</option>)}
+                {Object.entries(typeLabels).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
               </select>
             </label>
           </div>
@@ -658,7 +661,8 @@ export function Assets() {
             </label>
             <label className="field">
               <span className="field__label">Department</span>
-              <input className="input" value={manualForm.department} onChange={(e) => setManualField('department', e.target.value)} placeholder="e.g. Finance" />
+              <input className="input" list="manual-asset-departments" value={manualForm.department} onChange={(e) => setManualField('department', e.target.value)} placeholder="e.g. Finance" />
+              <datalist id="manual-asset-departments">{meta.departments.map((name) => <option key={name} value={name} />)}</datalist>
             </label>
             <label className="field">
               <span className="field__label">IP address (optional)</span>

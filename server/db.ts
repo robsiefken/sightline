@@ -15,7 +15,9 @@ import type {
   CloudProvider,
   Credential,
   Criticality,
+  Department,
   DeviceImage,
+  DeviceType,
   DiscoverySource,
   Finding,
   IpConfiguration,
@@ -71,6 +73,19 @@ export const TYPE_LABELS: Record<AssetType, string> = {
   iot: 'IoT & sensors',
   storage: 'Storage',
   access_point: 'Access points',
+  unknown: 'Unclassified',
+};
+
+const BUILT_IN_DEVICE_TYPE_LABELS: Record<AssetType, string> = {
+  server: 'Server',
+  laptop: 'Laptop',
+  workstation: 'Workstation',
+  switch: 'Switch',
+  router: 'Router / firewall',
+  printer: 'Printer',
+  iot: 'IoT device',
+  storage: 'Storage',
+  access_point: 'Access point',
   unknown: 'Unclassified',
 };
 
@@ -339,7 +354,31 @@ export function initSchema(): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS departments (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS device_types (
+      id TEXT PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      built_in INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
+
+  const deviceTypeRow = db.prepare('SELECT COUNT(*) AS count FROM device_types').get() as Row | undefined;
+  if (Number(deviceTypeRow?.count ?? 0) === 0) {
+    const now = nowIso();
+    const insert = db.prepare('INSERT OR IGNORE INTO device_types (id, key, label, built_in, sort_order, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?)');
+    ASSET_TYPES.forEach((key, index) => insert.run(`dtype_${key}`, key, BUILT_IN_DEVICE_TYPE_LABELS[key], index + 1, now, now));
+  }
 
   const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as Row[];
   if (!assetColumns.some((column) => column.name === 'logged_on_user')) {
@@ -676,14 +715,14 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
   }
   const category = (query.category ?? '').trim().toLowerCase();
   if (category && category !== 'all') {
-    const categoryTypes = ASSET_CATEGORY_TYPES[category] ?? (ASSET_TYPES.includes(category as AssetType) ? [category as AssetType] : []);
+    const categoryTypes = ASSET_CATEGORY_TYPES[category] ?? (isKnownAssetType(category) ? [category] : []);
     if (categoryTypes.length) {
       where.push(`type IN (${categoryTypes.map(() => '?').join(',')})`);
       params.push(...categoryTypes);
     }
   }
   if (query.type && query.type !== 'all') {
-    const types = query.type.split(',').filter((t) => ASSET_TYPES.includes(t as AssetType));
+    const types = query.type.split(',').map((t) => t.trim()).filter(Boolean);
     if (types.length) {
       where.push(`type IN (${types.map(() => '?').join(',')})`);
       params.push(...types);
@@ -839,6 +878,8 @@ function defaultCriticality(type: AssetType): Criticality {
       return 'medium';
     case 'printer':
       return 'low';
+    default:
+      return 'medium';
   }
 }
 
@@ -866,7 +907,7 @@ export function upsertDiscoveredAsset(
   }
 
   if (!existing) {
-    const type = (input.type && ASSET_TYPES.includes(input.type) ? input.type : 'unknown') as AssetType;
+    const type = (input.type && isKnownAssetType(input.type) ? input.type : 'unknown') as AssetType;
     const id = newId('ast');
     const asset: Asset = {
       id,
@@ -1030,7 +1071,7 @@ export function upsertDiscoveredAsset(
       protectOrApply('loggedOnUser', incoming);
     }
   }
-  if (input.type && ASSET_TYPES.includes(input.type) && !(existing.type !== 'unknown' && input.type === 'unknown')) {
+  if (input.type && isKnownAssetType(input.type) && !(existing.type !== 'unknown' && input.type === 'unknown')) {
     protectOrApply('type', input.type);
   }
   if (input.status) protectOrApply('status', input.status);
@@ -1319,6 +1360,144 @@ export function updatePerson(id: string, name: string): Person | null {
 
 export function deletePerson(id: string): boolean {
   const res = db.prepare('DELETE FROM people WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── Departments ─────────────────────────────
+
+function rowToDepartment(row: Row): Department {
+  return {
+    id: row.id,
+    name: row.name,
+    assetCount: Number(row.asset_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listDepartments(): Department[] {
+  const rows = db.prepare(`
+    SELECT d.*, (SELECT COUNT(*) FROM assets a WHERE a.department = d.name COLLATE NOCASE) AS asset_count
+    FROM departments d
+    ORDER BY d.name COLLATE NOCASE ASC
+  `).all() as Row[];
+  return rows.map(rowToDepartment);
+}
+
+export function getDepartment(id: string): Department | null {
+  const row = db.prepare(`
+    SELECT d.*, (SELECT COUNT(*) FROM assets a WHERE a.department = d.name COLLATE NOCASE) AS asset_count
+    FROM departments d WHERE d.id = ?
+  `).get(id) as Row | undefined;
+  return row ? rowToDepartment(row) : null;
+}
+
+export function findDepartmentByName(name: string, excludeId?: string): Department | null {
+  const row = (excludeId
+    ? db.prepare('SELECT id FROM departments WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1').get(name, excludeId)
+    : db.prepare('SELECT id FROM departments WHERE name = ? COLLATE NOCASE LIMIT 1').get(name)) as Row | undefined;
+  return row ? getDepartment(row.id) : null;
+}
+
+export function createDepartment(name: string): Department {
+  const id = newId('dept');
+  const now = nowIso();
+  db.prepare('INSERT INTO departments (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, name, now, now);
+  return getDepartment(id)!;
+}
+
+export function updateDepartment(id: string, name: string): Department | null {
+  const existing = getDepartment(id);
+  if (!existing) return null;
+  const now = nowIso();
+  db.prepare('UPDATE departments SET name = ?, updated_at = ? WHERE id = ?').run(name, now, id);
+  if (existing.name !== name) {
+    db.prepare('UPDATE assets SET department = ?, updated_at = ? WHERE department = ? COLLATE NOCASE').run(name, now, existing.name);
+  }
+  return getDepartment(id);
+}
+
+export function deleteDepartment(id: string): boolean {
+  const res = db.prepare('DELETE FROM departments WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── Device types ─────────────────────────────
+
+function rowToDeviceType(row: Row): DeviceType {
+  return {
+    id: row.id,
+    key: row.key,
+    label: row.label,
+    builtIn: !!row.built_in,
+    assetCount: Number(row.asset_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const DEVICE_TYPE_SELECT = `
+  SELECT t.*, (SELECT COUNT(*) FROM assets a WHERE a.type = t.key) AS asset_count
+  FROM device_types t
+`;
+
+export function listDeviceTypes(): DeviceType[] {
+  const rows = db.prepare(`${DEVICE_TYPE_SELECT} ORDER BY t.sort_order ASC, t.label COLLATE NOCASE ASC`).all() as Row[];
+  return rows.map(rowToDeviceType);
+}
+
+export function getDeviceType(id: string): DeviceType | null {
+  const row = db.prepare(`${DEVICE_TYPE_SELECT} WHERE t.id = ?`).get(id) as Row | undefined;
+  return row ? rowToDeviceType(row) : null;
+}
+
+export function findDeviceTypeByKey(key: string): DeviceType | null {
+  const row = db.prepare(`${DEVICE_TYPE_SELECT} WHERE t.key = ?`).get(key) as Row | undefined;
+  return row ? rowToDeviceType(row) : null;
+}
+
+export function findDeviceTypeByLabel(label: string, excludeId?: string): DeviceType | null {
+  const row = (excludeId
+    ? db.prepare('SELECT id FROM device_types WHERE label = ? COLLATE NOCASE AND id != ? LIMIT 1').get(label, excludeId)
+    : db.prepare('SELECT id FROM device_types WHERE label = ? COLLATE NOCASE LIMIT 1').get(label)) as Row | undefined;
+  return row ? getDeviceType(row.id) : null;
+}
+
+export function isKnownAssetType(type: string | null | undefined): type is AssetType {
+  if (!type) return false;
+  return !!db.prepare('SELECT 1 AS found FROM device_types WHERE key = ? LIMIT 1').get(type);
+}
+
+function newDeviceTypeKey(label: string): string {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  const base = /^[a-z]/.test(slug) ? slug : `type_${slug || 'custom'}`;
+  let key = base;
+  let suffix = 2;
+  while (findDeviceTypeByKey(key)) {
+    key = `${base}_${suffix}`;
+    suffix += 1;
+  }
+  return key;
+}
+
+export function createDeviceType(label: string): DeviceType {
+  const id = newId('dtype');
+  const now = nowIso();
+  const orderRow = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM device_types').get() as Row | undefined;
+  db.prepare('INSERT INTO device_types (id, key, label, built_in, sort_order, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
+    .run(id, newDeviceTypeKey(label), label, Number(orderRow?.max_order ?? 0) + 1, now, now);
+  return getDeviceType(id)!;
+}
+
+export function updateDeviceTypeLabel(id: string, label: string): DeviceType | null {
+  const existing = getDeviceType(id);
+  if (!existing) return null;
+  db.prepare('UPDATE device_types SET label = ?, updated_at = ? WHERE id = ?').run(label, nowIso(), id);
+  return getDeviceType(id);
+}
+
+export function deleteDeviceType(id: string): boolean {
+  const res = db.prepare('DELETE FROM device_types WHERE id = ?').run(id);
   return Number(res.changes) > 0;
 }
 
@@ -2075,7 +2254,16 @@ export function getOverviewData(): OverviewData {
       lastScanName: lastScan?.name ?? null,
       lastScanStatus: lastScan?.status ?? null,
     },
-    typeDistribution: ASSET_TYPES.filter((t) => typeCounts[t]).map((key) => ({ key, label: TYPE_LABELS[key], count: typeCounts[key] })),
+    typeDistribution: (() => {
+      const deviceTypes = listDeviceTypes();
+      const knownKeys = new Set(deviceTypes.map((type) => type.key));
+      return [
+        ...deviceTypes.filter((type) => typeCounts[type.key]).map((type) => ({ key: type.key as AssetType, label: type.label, count: typeCounts[type.key] })),
+        ...Object.entries(typeCounts)
+          .filter(([key]) => !knownKeys.has(key))
+          .map(([key, count]) => ({ key: key as AssetType, label: TYPE_LABELS[key as AssetType] ?? key, count })),
+      ];
+    })(),
     sourceDistribution: (Object.keys(SOURCE_LABELS) as DiscoverySource[])
       .filter((key) => sourceCounts[key])
       .map((key) => ({ key, label: SOURCE_LABELS[key], count: sourceCounts[key] })),

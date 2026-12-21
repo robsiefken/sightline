@@ -71,6 +71,8 @@ export interface AssetsMeta {
   types: { type: AssetType; count: number }[];
   sites: { id: string; name: string }[];
   people: string[];
+  departments: string[];
+  deviceTypes: { key: string; label: string }[];
 }
 
 export interface RuntimeInfo {

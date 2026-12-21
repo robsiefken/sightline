@@ -6703,6 +6703,131 @@ test('people suggestions can be managed and used for Assigned to', async () => {
   }
 });
 
+test('departments can be managed in settings and selected for assets', async () => {
+  const created = await api('POST', '/api/departments', { name: 'Finance' });
+  assert.equal(created.status, 201);
+  const department = created.json.department as { id: string; name: string };
+  let assetId: string | null = null;
+  try {
+    assert.equal((await api('POST', '/api/departments', { name: 'finance' })).status, 400);
+    assert.equal((await api('POST', '/api/departments', { name: '   ' })).status, 400);
+
+    const list = await api('GET', '/api/departments');
+    assert.equal(list.status, 200);
+    assert.ok(list.json.items.some((item: any) => item.id === department.id && item.name === 'Finance'));
+
+    const meta = await api('GET', '/api/assets/meta');
+    assert.equal(meta.status, 200);
+    assert.ok(meta.json.departments.includes('Finance'));
+
+    const assetRes = await api('POST', '/api/assets', { hostname: 'DEPT-OWNED-DEVICE', type: 'workstation', department: 'Finance' });
+    assert.equal(assetRes.status, 201);
+    assetId = assetRes.json.asset.id;
+    assert.equal(assetRes.json.asset.department, 'Finance');
+
+    const renamed = await api('PATCH', `/api/departments/${department.id}`, { name: 'Accounting' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.department.name, 'Accounting');
+    assert.equal(renamed.json.department.assetCount, 1);
+    const assetAfterRename = await api('GET', `/api/assets/${assetId}`);
+    assert.equal(assetAfterRename.json.asset.department, 'Accounting');
+
+    const removed = await api('DELETE', `/api/departments/${department.id}`);
+    assert.equal(removed.status, 200);
+    const listAfterDelete = await api('GET', '/api/departments');
+    assert.equal(listAfterDelete.json.items.some((item: any) => item.id === department.id), false);
+    const assetAfterDelete = await api('GET', `/api/assets/${assetId}`);
+    assert.equal(assetAfterDelete.json.asset.department, 'Accounting');
+  } finally {
+    if (assetId) await api('DELETE', `/api/assets/${assetId}`);
+    await api('DELETE', `/api/departments/${department.id}`);
+  }
+});
+
+test('device types can be managed in settings and used on assets', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let viewerId: string | null = null;
+  let typeId: string | null = null;
+  let assetId: string | null = null;
+  try {
+    const initial = await api('GET', '/api/device-types');
+    assert.equal(initial.status, 200);
+    assert.ok(initial.json.items.some((item: any) => item.key === 'workstation' && item.builtIn === true && item.label === 'Workstation'));
+    assert.ok(initial.json.items.some((item: any) => item.key === 'laptop' && item.builtIn === true));
+
+    const blank = await api('POST', '/api/device-types', { label: '   ' });
+    assert.equal(blank.status, 400);
+    assert.match(blank.json.error, /Device type name is required/);
+    const duplicateBuiltIn = await api('POST', '/api/device-types', { label: 'workstation' });
+    assert.equal(duplicateBuiltIn.status, 400);
+    assert.match(duplicateBuiltIn.json.error, /already exists/);
+    const builtInType = initial.json.items.find((item: any) => item.key === 'unknown');
+    const builtInDelete = await api('DELETE', `/api/device-types/${builtInType.id}`);
+    assert.equal(builtInDelete.status, 409);
+    assert.match(builtInDelete.json.error, /Built-in device types cannot be deleted/);
+
+    const created = await api('POST', '/api/device-types', { label: 'Virtual Machine' });
+    assert.equal(created.status, 201);
+    const deviceType = created.json.deviceType as { id: string; key: string; label: string; builtIn: boolean };
+    typeId = deviceType.id;
+    assert.equal(deviceType.key, 'virtual_machine');
+    assert.equal(deviceType.label, 'Virtual Machine');
+    assert.equal(deviceType.builtIn, false);
+
+    assert.equal((await api('POST', '/api/device-types', { label: 'virtual machine' })).status, 400);
+    const second = await api('POST', '/api/device-types', { label: 'Virtual Machine' });
+    assert.equal(second.status, 400);
+
+    const meta = await api('GET', '/api/assets/meta');
+    assert.equal(meta.status, 200);
+    assert.ok(meta.json.deviceTypes.some((item: any) => item.key === 'virtual_machine' && item.label === 'Virtual Machine'));
+
+    const assetRes = await api('POST', '/api/assets', { hostname: 'CUSTOM-TYPE-DEVICE', type: 'virtual_machine' });
+    assert.equal(assetRes.status, 201);
+    assetId = assetRes.json.asset.id;
+    assert.equal(assetRes.json.asset.type, 'virtual_machine');
+    assert.equal(assetRes.json.asset.criticality, 'medium');
+
+    const renamed = await api('PATCH', `/api/device-types/${typeId}`, { label: 'VM' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.deviceType.label, 'VM');
+    assert.equal(renamed.json.deviceType.key, 'virtual_machine');
+    const metaAfterRename = await api('GET', '/api/assets/meta');
+    assert.ok(metaAfterRename.json.deviceTypes.some((item: any) => item.key === 'virtual_machine' && item.label === 'VM'));
+    const overview = await api('GET', '/api/overview');
+    assert.equal(overview.status, 200);
+    assert.ok(overview.json.typeDistribution.some((item: any) => item.key === 'virtual_machine' && item.label === 'VM'));
+
+    const blockedDelete = await api('DELETE', `/api/device-types/${typeId}`);
+    assert.equal(blockedDelete.status, 409);
+    assert.match(blockedDelete.json.error, /Reassign those assets before deleting/);
+    assert.equal((await api('DELETE', `/api/assets/${assetId}`)).status, 200);
+    assetId = null;
+    const deleted = await api('DELETE', `/api/device-types/${typeId}`);
+    assert.equal(deleted.status, 200);
+    typeId = null;
+    const afterDelete = await api('GET', '/api/device-types');
+    assert.equal(afterDelete.json.items.some((item: any) => item.key === 'virtual_machine'), false);
+
+    const viewerRes = await request('POST', '/api/users', {
+      username: 'settings-viewer@example.com', displayName: 'Settings Viewer', roleId: 'role_viewer', password: 'Settings-Viewer-Password-1!',
+    }, adminCookie);
+    assert.equal(viewerRes.status, 201);
+    viewerId = viewerRes.json.user.id;
+    const viewerCookie = await loginCookie('settings-viewer@example.com', 'Settings-Viewer-Password-1!');
+    assert.equal((await request('POST', '/api/departments', { name: 'Denied Dept' }, viewerCookie)).status, 403);
+    assert.equal((await request('POST', '/api/device-types', { label: 'Denied Type' }, viewerCookie)).status, 403);
+    assert.equal((await request('PATCH', `/api/device-types/${initial.json.items[0].id}`, { label: 'Denied Rename' }, viewerCookie)).status, 403);
+    assert.equal((await request('DELETE', `/api/device-types/${initial.json.items[0].id}`, undefined, viewerCookie)).status, 403);
+    assert.equal((await request('GET', '/api/departments', undefined, viewerCookie)).status, 200);
+    assert.equal((await request('GET', '/api/device-types', undefined, viewerCookie)).status, 200);
+  } finally {
+    if (assetId) await api('DELETE', `/api/assets/${assetId}`);
+    if (typeId) await api('DELETE', `/api/device-types/${typeId}`);
+    if (viewerId) await request('DELETE', `/api/users/${viewerId}`, undefined, adminCookie);
+  }
+});
+
 test('asset rescans target computers by hostname instead of DHCP IP', () => {
   assert.equal(rescanTargetForAsset({ type: 'workstation', hostname: 'WS-OPS-1', ip: '192.168.1.50' }), 'WS-OPS-1');
   assert.equal(rescanTargetForAsset({ type: 'laptop', hostname: 'LT-1', ip: '192.168.1.51' }), 'LT-1');

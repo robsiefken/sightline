@@ -10,7 +10,7 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }
 
-export const TYPE_COLORS: Record<AssetType, string> = {
+export const TYPE_COLORS: Record<string, string> = {
   server: '#38d6ff',
   laptop: '#60a5fa',
   workstation: '#b8ff5c',
@@ -23,7 +23,7 @@ export const TYPE_COLORS: Record<AssetType, string> = {
   unknown: '#758a9c',
 };
 
-const TYPE_ICONS: Record<AssetType, LucideIcon> = {
+const TYPE_ICONS: Record<string, LucideIcon> = {
   server: Server,
   laptop: Laptop,
   workstation: Monitor,
@@ -45,7 +45,7 @@ export function TypeGlyph({ type, size = 'md' }: { type: AssetType; size?: 'sm' 
   const color = TYPE_COLORS[type] ?? TYPE_COLORS.unknown;
   const style = { '--glyph-color': color } as CSSProperties;
   return (
-    <span className={cx('type-glyph', `type-glyph--${size}`)} style={style} title={ASSET_TYPE_LABELS[type]}>
+    <span className={cx('type-glyph', `type-glyph--${size}`)} style={style} title={ASSET_TYPE_LABELS[type] ?? type}>
       <AssetTypeIcon type={type} size={size === 'xl' ? 30 : size === 'lg' ? 22 : size === 'sm' ? 14 : 18} />
     </span>
   );

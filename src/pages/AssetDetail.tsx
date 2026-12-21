@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, Terminal, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DeviceImage, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DeviceImage, DeviceType, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, assetWebUrl, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -11,6 +11,7 @@ import {
 import { useAppActions } from '../lib/app-context';
 import { rescanTargetForAsset } from '../lib/rescan-target';
 import { rescanScanDefaults } from '../lib/scan-modal-defaults';
+import { deviceTypeLabel, mergeDeviceTypeLabels } from '../lib/device-types';
 import { SshTerminalModal } from '../components/SshTerminalModal';
 import { WindowsCommandModal } from '../components/WindowsCommandModal';
 import {
@@ -194,7 +195,7 @@ const PENDING_FIELD_LABELS: Record<string, string> = {
   cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
 };
 
-function formatPendingValue(field: string, value: AssetPendingChange['currentValue']): string {
+function formatPendingValue(field: string, value: AssetPendingChange['currentValue'], typeLabels: Record<string, string> = ASSET_TYPE_LABELS): string {
   if (value === null || value === undefined || value === '') return 'None';
   if (Array.isArray(value)) {
     if (field === 'openPorts') {
@@ -209,7 +210,7 @@ function formatPendingValue(field: string, value: AssetPendingChange['currentVal
     }
     return value.length ? (value as string[]).join(', ') : 'None';
   }
-  if (field === 'type') return ASSET_TYPE_LABELS[value as AssetType] ?? String(value);
+  if (field === 'type') return deviceTypeLabel(String(value), typeLabels);
   if (field === 'criticality' || field === 'status') return String(value).charAt(0).toUpperCase() + String(value).slice(1);
   return String(value);
 }
@@ -304,6 +305,8 @@ export function AssetDetail() {
   const [form, setForm] = useState<EditForm | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [people, setPeople] = useState<string[]>([]);
+  const [departments, setDepartments] = useState<string[]>([]);
+  const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
@@ -356,20 +359,27 @@ export function AssetDetail() {
 
   const canEdit = can('inventory.manage');
   useEffect(() => {
-    if (!canEdit) { setSites([]); setPeople([]); return; }
     let active = true;
+    apiGet<{ items: DeviceType[] }>('/api/device-types')
+      .then((res) => { if (active) setDeviceTypes(res.items); })
+      .catch(() => { if (active) setDeviceTypes([]); });
+    if (!canEdit) { setSites([]); setPeople([]); setDepartments([]); return () => { active = false; }; }
     Promise.all([
       apiGet<{ items: Site[] }>('/api/sites'),
       apiGet<{ items: { name: string }[] }>('/api/people'),
+      apiGet<{ items: { name: string }[] }>('/api/departments'),
     ])
-      .then(([siteRes, peopleRes]) => {
+      .then(([siteRes, peopleRes, departmentRes]) => {
         if (!active) return;
         setSites(siteRes.items);
         setPeople(peopleRes.items.map((person) => person.name));
+        setDepartments(departmentRes.items.map((department) => department.name));
       })
-      .catch(() => { if (active) { setSites([]); setPeople([]); } });
+      .catch(() => { if (active) { setSites([]); setPeople([]); setDepartments([]); } });
     return () => { active = false; };
   }, [canEdit]);
+
+  const typeLabels = useMemo(() => mergeDeviceTypeLabels(deviceTypes), [deviceTypes]);
 
   const original = useMemo(() => (data ? toForm(data.asset) : null), [data]);
   const dirty = !!form && !!original && JSON.stringify(form) !== JSON.stringify(original);
@@ -392,7 +402,7 @@ export function AssetDetail() {
   }
 
   const { asset, findings, activity, lastScan, pendingChanges } = data;
-  const iconColor = TYPE_COLORS[asset.type];
+  const iconColor = TYPE_COLORS[asset.type] ?? TYPE_COLORS.unknown;
   const webUrl = assetWebUrl(asset);
   const isWindowsAsset = /windows/i.test(`${asset.os ?? ''} ${asset.osVersion ?? ''}`);
   const installedApps = asset.installedApps ?? [];
@@ -554,7 +564,7 @@ export function AssetDetail() {
           <span className="asset-hero__glyph" style={{ background: `${iconColor}1a`, color: iconColor }}><AssetTypeIcon type={asset.type} size={32} strokeWidth={1.7} /></span>
           <div className="asset-hero__text">
             <div className="asset-hero__chips">
-              <span className="type-chip type-chip--light" style={{ '--chip-color': iconColor } as CSSProperties}><i style={{ background: iconColor }} /> {ASSET_TYPE_LABELS[asset.type]}</span>
+              <span className="type-chip type-chip--light" style={{ '--chip-color': iconColor } as CSSProperties}><i style={{ background: iconColor }} /> {deviceTypeLabel(asset.type, typeLabels)}</span>
               <StatusPill status={asset.status} />
               <CriticalityPill level={asset.criticality} compact />
               {isWindowsAsset && pendingRestart?.pending && (
@@ -643,12 +653,12 @@ export function AssetDetail() {
                       <div className="pending-change-values">
                         <div>
                           <span>Manual value</span>
-                          <strong>{formatPendingValue(change.field, change.currentValue)}</strong>
+                          <strong>{formatPendingValue(change.field, change.currentValue, typeLabels)}</strong>
                         </div>
                         <ChevronRight size={15} />
                         <div>
                           <span>Scan value</span>
-                          <strong>{formatPendingValue(change.field, change.scannedValue)}</strong>
+                          <strong>{formatPendingValue(change.field, change.scannedValue, typeLabels)}</strong>
                         </div>
                       </div>
                       {can('inventory.manage') && (
@@ -1141,8 +1151,8 @@ export function AssetDetail() {
                 <label className="field">
                   <span className="field__label">Device type</span>
                   <select className="select" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as AssetType })}>
-                    {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((type) => (
-                      <option key={type} value={type}>{ASSET_TYPE_LABELS[type]}</option>
+                    {Object.entries(typeLabels).map(([type, label]) => (
+                      <option key={type} value={type}>{label}</option>
                     ))}
                   </select>
                 </label>
@@ -1163,7 +1173,8 @@ export function AssetDetail() {
                   </label>
                   <label className="field">
                     <span className="field__label">Department</span>
-                    <input className="input" value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} placeholder="e.g. Finance" />
+                    <input className="input" list="asset-department-options" value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} placeholder="e.g. Finance" />
+                    <datalist id="asset-department-options">{departments.map((name) => <option key={name} value={name} />)}</datalist>
                   </label>
                 </div>
                 <label className="field">
@@ -1323,6 +1334,8 @@ export function AssetDetail() {
         <DeviceEditModal
           asset={asset}
           sites={sites}
+          typeLabels={typeLabels}
+          departments={departments}
           onClose={() => setEditDeviceOpen(false)}
           onSaved={(updated, state) => {
             setData((prev) => (prev ? { ...prev, asset: updated, ...(state ?? {}) } : prev));
@@ -1347,9 +1360,11 @@ function optionalNumber(value: string, label: string, integer = false): number |
   return parsed;
 }
 
-function DeviceEditModal({ asset, sites, onClose, onSaved }: {
+function DeviceEditModal({ asset, sites, typeLabels, departments, onClose, onSaved }: {
   asset: Asset;
   sites: Site[];
+  typeLabels: Record<string, string>;
+  departments: string[];
   onClose: () => void;
   onSaved: (asset: Asset, state?: { manualFields: string[]; pendingChanges: AssetPendingChange[] }) => void;
 }) {
@@ -1516,8 +1531,8 @@ function DeviceEditModal({ asset, sites, onClose, onSaved }: {
           <div className="form-grid form-grid--3">
             <Field label="Device type">
               <select className="select" value={form.type} onChange={(e) => setField('type', e.target.value as AssetType)}>
-                {(Object.keys(ASSET_TYPE_LABELS) as AssetType[]).map((type) => (
-                  <option key={type} value={type}>{ASSET_TYPE_LABELS[type]}</option>
+                {Object.entries(typeLabels).map(([type, label]) => (
+                  <option key={type} value={type}>{label}</option>
                 ))}
               </select>
             </Field>
@@ -1703,7 +1718,10 @@ function DeviceEditModal({ asset, sites, onClose, onSaved }: {
           </div>
           <div className="form-grid form-grid--2">
             <Field label="Assigned to"><input className="input" list="asset-people-options" value={form.owner} onChange={(e) => setField('owner', e.target.value)} maxLength={120} /></Field>
-            <Field label="Department"><input className="input" value={form.department} onChange={(e) => setField('department', e.target.value)} maxLength={120} /></Field>
+            <Field label="Department">
+              <input className="input" list="device-edit-departments" value={form.department} onChange={(e) => setField('department', e.target.value)} maxLength={120} />
+              <datalist id="device-edit-departments">{departments.map((name) => <option key={name} value={name} />)}</datalist>
+            </Field>
           </div>
           <div className="form-grid form-grid--2">
             <Field label="Site" hint={sites.length ? 'Manage sites in Settings.' : 'No sites yet. Add sites in Settings.'}>

@@ -59,7 +59,7 @@ export function Reports() {
   if (!data) return null;
 
   const { stats } = data;
-  const typeRows = data.typeDistribution.map((t) => ({ label: t.label.replace('Routers & firewalls', 'Routers / firewalls'), count: t.count, color: TYPE_COLORS[t.key] }));
+  const typeRows = data.typeDistribution.map((t) => ({ label: t.label.replace('Routers & firewalls', 'Routers / firewalls'), count: t.count, color: TYPE_COLORS[t.key] ?? TYPE_COLORS.unknown }));
   const maxType = Math.max(1, ...typeRows.map((r) => r.count));
   const osData = data.osFamilies.map((o, i) => ({ label: o.name, value: o.count, color: OS_COLORS[i % OS_COLORS.length] }));
   const cloudAssets = data.locationDistribution.filter((l) => /AWS|Azure|GCP/.test(l.location)).reduce((s, l) => s + l.count, 0);

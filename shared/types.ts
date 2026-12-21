@@ -246,6 +246,24 @@ export interface Person {
   updatedAt: string;
 }
 
+export interface Department {
+  id: string;
+  name: string;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeviceType {
+  id: string;
+  key: string;
+  label: string;
+  builtIn: boolean;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Finding {
   id: string;
   assetId: string;

@@ -91,12 +91,12 @@ export function Overview() {
           <div className="stat-hero__sub">Agentless facts from {stats.sources} collection channels</div>
           <div className="stack-bar" aria-hidden="true">
             {data.typeDistribution.map((t) => (
-              <span key={t.key} style={{ width: `${(t.count / Math.max(1, stats.totalAssets)) * 100}%`, background: TYPE_COLORS[t.key] }} title={`${t.label}: ${t.count}`} />
+              <span key={t.key} style={{ width: `${(t.count / Math.max(1, stats.totalAssets)) * 100}%`, background: TYPE_COLORS[t.key] ?? TYPE_COLORS.unknown }} title={`${t.label}: ${t.count}`} />
             ))}
           </div>
           <div className="stat-hero__legend">
             {topTypes.map((t) => (
-              <span key={t.key}><i style={{ background: TYPE_COLORS[t.key] }} /> {t.label} <b>{t.count}</b></span>
+              <span key={t.key}><i style={{ background: TYPE_COLORS[t.key] ?? TYPE_COLORS.unknown }} /> {t.label} <b>{t.count}</b></span>
             ))}
             {otherCount > 0 && <span>Other <b>{otherCount}</b></span>}
           </div>
@@ -175,12 +175,12 @@ export function Overview() {
               thickness={24}
               centerValue={stats.totalAssets}
               centerLabel="assets"
-              data={data.typeDistribution.map((t) => ({ label: t.label, value: t.count, color: TYPE_COLORS[t.key] }))}
+              data={data.typeDistribution.map((t) => ({ label: t.label, value: t.count, color: TYPE_COLORS[t.key] ?? TYPE_COLORS.unknown }))}
             />
             <div className="mix-legend">
               {data.typeDistribution.map((t) => (
                 <button type="button" key={t.key} className="mix-legend__row" onClick={() => navigate(`/assets?type=${t.key}`)} title={`View ${t.label.toLowerCase()}`}>
-                  <span className="mix-legend__dot" style={{ background: TYPE_COLORS[t.key] }} />
+                  <span className="mix-legend__dot" style={{ background: TYPE_COLORS[t.key] ?? TYPE_COLORS.unknown }} />
                   <span className="mix-legend__icon"><AssetTypeIcon type={t.key} size={15} /></span>
                   <span className="mix-legend__name">{t.label}</span>
                   <span className="mix-legend__count">{t.count}</span>

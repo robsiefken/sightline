@@ -31,12 +31,13 @@ import {
   updateUserAccount,
 } from './auth';
 import {
-  ASSET_TYPES,
   CRITICALITIES,
   STATUSES,
   addActivity,
   createCloudAccount,
   createCredential,
+  createDepartment,
+  createDeviceType,
   createManualAsset,
   createPerson,
   createScan,
@@ -47,14 +48,20 @@ import {
   deleteAsset,
   deleteCloudAccount,
   deleteCredential,
+  deleteDepartment,
+  deleteDeviceType,
   deletePerson,
   deleteSchedule,
   deleteSite,
   deleteWebsiteMonitor,
   failStaleScans,
+  findDepartmentByName,
+  findDeviceTypeByLabel,
   findPersonByName,
   findSiteByName,
   getAsset,
+  getDepartment,
+  getDeviceType,
   getAssetDeviceImage,
   getAssetManualState,
   getCloudAccount,
@@ -67,10 +74,13 @@ import {
   getSite,
   getWebsiteMonitor,
   initSchema,
+  isKnownAssetType,
   listActivity,
   listAssets,
   listCloudAccounts,
   listCredentials,
+  listDepartments,
+  listDeviceTypes,
   listFindings,
   listPeople,
   listScans,
@@ -86,6 +96,8 @@ import {
   setFindingStatus,
   TYPE_LABELS,
   updateAssetDetails,
+  updateDepartment,
+  updateDeviceTypeLabel,
   updatePerson,
   updateSchedule,
   updateSite,
@@ -397,6 +409,84 @@ app.delete('/api/people/:id', requirePermission('users.manage'), (req, res) => {
   res.json({ ok: true });
 });
 
+// ── Departments ──────────────────────────────────────────────
+
+app.get('/api/departments', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
+  res.json({ items: listDepartments() });
+});
+
+function validateDepartmentName(value: unknown, excludeId?: string): string {
+  const name = str(value, 120).replace(/\s+/g, ' ').trim();
+  if (!name) throw new HttpError(400, 'Department name is required.');
+  if (findDepartmentByName(name, excludeId)) throw new HttpError(400, 'A department with this name already exists.');
+  return name;
+}
+
+app.post('/api/departments', requirePermission('users.manage'), (req, res) => {
+  const name = validateDepartmentName(req.body?.name);
+  const department = createDepartment(name);
+  addActivity('system', 'Department created', name);
+  res.status(201).json({ department });
+});
+
+app.patch('/api/departments/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getDepartment(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Department not found.');
+  const name = validateDepartmentName(req.body?.name, existing.id);
+  const department = updateDepartment(existing.id, name)!;
+  addActivity('system', 'Department updated', existing.name === name ? name : `${existing.name} → ${name}`);
+  res.json({ department });
+});
+
+app.delete('/api/departments/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getDepartment(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Department not found.');
+  deleteDepartment(existing.id);
+  addActivity('system', 'Department deleted', existing.name);
+  res.json({ ok: true });
+});
+
+// ── Device types ─────────────────────────────────────────────
+
+app.get('/api/device-types', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
+  res.json({ items: listDeviceTypes() });
+});
+
+function validateDeviceTypeLabel(value: unknown, excludeId?: string): string {
+  const label = str(value, 60).replace(/\s+/g, ' ').trim();
+  if (!label) throw new HttpError(400, 'Device type name is required.');
+  if (findDeviceTypeByLabel(label, excludeId)) throw new HttpError(400, 'A device type with this name already exists.');
+  return label;
+}
+
+app.post('/api/device-types', requirePermission('users.manage'), (req, res) => {
+  const label = validateDeviceTypeLabel(req.body?.label ?? req.body?.name);
+  const deviceType = createDeviceType(label);
+  addActivity('system', 'Device type created', label);
+  res.status(201).json({ deviceType });
+});
+
+app.patch('/api/device-types/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getDeviceType(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Device type not found.');
+  const label = validateDeviceTypeLabel(req.body?.label ?? req.body?.name, existing.id);
+  const deviceType = updateDeviceTypeLabel(existing.id, label)!;
+  addActivity('system', 'Device type updated', existing.label === label ? label : `${existing.label} → ${label}`);
+  res.json({ deviceType });
+});
+
+app.delete('/api/device-types/:id', requirePermission('users.manage'), (req, res) => {
+  const existing = getDeviceType(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Device type not found.');
+  if (existing.builtIn) throw new HttpError(409, 'Built-in device types cannot be deleted. Rename it instead.');
+  if (existing.assetCount > 0) {
+    throw new HttpError(409, `This device type is used by ${existing.assetCount} asset${existing.assetCount === 1 ? '' : 's'}. Reassign those assets before deleting it.`);
+  }
+  deleteDeviceType(existing.id);
+  addActivity('system', 'Device type deleted', existing.label);
+  res.json({ ok: true });
+});
+
 // ── Overview ─────────────────────────────────────────────────
 
 app.get('/api/overview', requirePermission('inventory.view'), (_req, res) => {
@@ -410,7 +500,9 @@ app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => 
   const types = (db.prepare('SELECT type, COUNT(*) AS count FROM assets GROUP BY type').all() as { type: string; count: number }[]);
   const sites = listSites().map((site) => ({ id: site.id, name: site.name }));
   const people = listPeople().map((person) => person.name);
-  res.json({ locations, types, sites, people });
+  const departments = listDepartments().map((department) => department.name);
+  const deviceTypes = listDeviceTypes().map((type) => ({ key: type.key, label: type.label }));
+  res.json({ locations, types, sites, people, departments, deviceTypes });
 });
 
 function exportQuery(req: Request): AssetQuery {
@@ -599,7 +691,7 @@ app.post('/api/assets', requirePermission('inventory.manage'), (req, res) => {
   const hostname = str(body.hostname, 255);
   if (!hostname) throw new HttpError(400, 'Hostname is required.');
   const type = body.type === undefined ? 'unknown' : body.type;
-  if (!ASSET_TYPES.includes(type as AssetType)) throw new HttpError(400, 'Invalid asset type.');
+  if (typeof type !== 'string' || !isKnownAssetType(type)) throw new HttpError(400, 'Invalid asset type.');
   const status = body.status === undefined ? 'unknown' : body.status;
   if (!STATUSES.includes(status)) throw new HttpError(400, 'Invalid status.');
   const criticality = body.criticality === undefined ? 'medium' : body.criticality;
@@ -691,7 +783,7 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
     patch.hostname = hostname;
   }
   if ('type' in body) {
-    if (!ASSET_TYPES.includes(body.type as AssetType)) throw new HttpError(400, 'Invalid asset type.');
+    if (typeof body.type !== 'string' || !isKnownAssetType(body.type)) throw new HttpError(400, 'Invalid asset type.');
     patch.type = body.type as AssetType;
   }
   if ('criticality' in body) {

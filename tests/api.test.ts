@@ -6891,18 +6891,18 @@ test('manufacturers can be managed in settings and filter assets', async () => {
   let viewerId: string | null = null;
   const assetIds: string[] = [];
   try {
-    const created = await api('POST', '/api/manufacturers', { name: 'Dell' });
+    const created = await api('POST', '/api/manufacturers', { name: 'Mfr Filter Maker' });
     assert.equal(created.status, 201);
     manufacturerId = created.json.manufacturer.id;
-    assert.equal(created.json.manufacturer.name, 'Dell');
-    assert.equal((await api('POST', '/api/manufacturers', { name: 'dell' })).status, 400);
+    assert.equal(created.json.manufacturer.name, 'Mfr Filter Maker');
+    assert.equal((await api('POST', '/api/manufacturers', { name: 'mfr filter maker' })).status, 400);
     assert.equal((await api('POST', '/api/manufacturers', { name: '   ' })).status, 400);
 
     const list = await api('GET', '/api/manufacturers');
     assert.equal(list.status, 200);
-    assert.ok(list.json.items.some((item: any) => item.id === manufacturerId && item.name === 'Dell'));
+    assert.ok(list.json.items.some((item: any) => item.id === manufacturerId && item.name === 'Mfr Filter Maker'));
 
-    const assetA = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-A', type: 'workstation', manufacturer: 'Dell', department: 'Finance' });
+    const assetA = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-A', type: 'workstation', manufacturer: 'Mfr Filter Maker', department: 'Finance' });
     const assetB = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-B', type: 'workstation', manufacturer: 'HP', department: 'Operations' });
     const assetC = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-C', type: 'workstation' });
     const assetD = await api('POST', '/api/assets', { hostname: 'MFR-FILTER-D', type: 'workstation', department: 'Unassigned' });
@@ -6913,13 +6913,13 @@ test('manufacturers can be managed in settings and filter assets', async () => {
 
     const meta = await api('GET', '/api/assets/meta');
     assert.equal(meta.status, 200);
-    assert.ok(meta.json.manufacturers.includes('Dell'));
+    assert.ok(meta.json.manufacturers.includes('Mfr Filter Maker'));
     assert.ok(meta.json.manufacturers.includes('HP'));
     assert.ok(meta.json.departments.includes('Finance'));
     assert.ok(meta.json.departments.includes('Operations'));
     assert.equal(meta.json.departments.some((name: string) => name.toLowerCase() === 'unassigned'), false);
 
-    const byManufacturer = await api('GET', '/api/assets?manufacturer=dell&search=MFR-FILTER&pageSize=50');
+    const byManufacturer = await api('GET', '/api/assets?manufacturer=mfr%20filter%20maker&search=MFR-FILTER&pageSize=50');
     assert.equal(byManufacturer.status, 200);
     assert.deepEqual(byManufacturer.json.items.map((item: any) => item.hostname), ['MFR-FILTER-A']);
     const byDepartment = await api('GET', '/api/assets?department=FINANCE&search=MFR-FILTER&pageSize=50');
@@ -6932,13 +6932,13 @@ test('manufacturers can be managed in settings and filter assets', async () => {
     assert.equal(unassignedDepartment.status, 200);
     assert.deepEqual(unassignedDepartment.json.items.map((item: any) => item.hostname), ['MFR-FILTER-C', 'MFR-FILTER-D']);
 
-    const renamed = await api('PATCH', `/api/manufacturers/${manufacturerId}`, { name: 'Dell Technologies' });
+    const renamed = await api('PATCH', `/api/manufacturers/${manufacturerId}`, { name: 'Mfr Filter Maker Renamed' });
     assert.equal(renamed.status, 200);
-    assert.equal(renamed.json.manufacturer.name, 'Dell Technologies');
+    assert.equal(renamed.json.manufacturer.name, 'Mfr Filter Maker Renamed');
     assert.equal(renamed.json.manufacturer.assetCount, 1);
     const assetAfterRename = await api('GET', `/api/assets/${assetIds[0]}`);
-    assert.equal(assetAfterRename.json.asset.manufacturer, 'Dell Technologies');
-    const byRenamed = await api('GET', '/api/assets?manufacturer=Dell%20Technologies&search=MFR-FILTER&pageSize=50');
+    assert.equal(assetAfterRename.json.asset.manufacturer, 'Mfr Filter Maker Renamed');
+    const byRenamed = await api('GET', '/api/assets?manufacturer=Mfr%20Filter%20Maker%20Renamed&search=MFR-FILTER&pageSize=50');
     assert.deepEqual(byRenamed.json.items.map((item: any) => item.hostname), ['MFR-FILTER-A']);
 
     const viewerRes = await request('POST', '/api/users', {
@@ -6959,7 +6959,7 @@ test('manufacturers can be managed in settings and filter assets', async () => {
     const listAfterDelete = await api('GET', '/api/manufacturers');
     assert.equal(listAfterDelete.json.items.some((item: any) => item.id === deletedId), false);
     const assetAfterDelete = await api('GET', `/api/assets/${assetIds[0]}`);
-    assert.equal(assetAfterDelete.json.asset.manufacturer, 'Dell Technologies');
+    assert.equal(assetAfterDelete.json.asset.manufacturer, 'Mfr Filter Maker Renamed');
   } finally {
     for (const assetId of assetIds) await api('DELETE', `/api/assets/${assetId}`);
     if (manufacturerId) await api('DELETE', `/api/manufacturers/${manufacturerId}`);

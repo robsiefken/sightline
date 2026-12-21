@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Check, KeyRound, LogOut, Pencil, RotateCcw, Shield, ShieldCheck, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, KeyRound, LogOut, Pencil, RotateCcw, Shield, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react';
 import type { Permission, Role, User, UserSession } from '../../shared/auth';
 import { ALL_PERMISSIONS, BUILTIN_ROLES, PASSWORD_HINT, PERMISSIONS, ROLE_IDS, isStrongPassword, isValidEmail, passwordError } from '../../shared/auth';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDate, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
 const PERMISSION_LABEL: Record<string, string> = Object.fromEntries(PERMISSIONS.map((permission) => [permission.key, permission.label]));
@@ -514,16 +515,22 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
   const [enabled, setEnabled] = useState(existing?.enabled ?? true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!displayName.trim()) { setError('Display name is required.'); return; }
-    if (!existing && !username.trim()) { setError('Email is required.'); return; }
-    if (!existing && !isValidEmail(username)) { setError('Enter a valid email address.'); return; }
-    if (!roleId) { setError('Choose a role.'); return; }
-    if (!existing && !isStrongPassword(password)) { setError(passwordError()); return; }
-    if (existing && password && !isStrongPassword(password)) { setError(passwordError('New password')); return; }
+    if (!displayName.trim()) { showError('Display name is required.'); return; }
+    if (!existing && !username.trim()) { showError('Email is required.'); return; }
+    if (!existing && !isValidEmail(username)) { showError('Enter a valid email address.'); return; }
+    if (!roleId) { showError('Choose a role.'); return; }
+    if (!existing && !isStrongPassword(password)) { showError(passwordError()); return; }
+    if (existing && password && !isStrongPassword(password)) { showError(passwordError('New password')); return; }
     setSaving(true);
     try {
       if (existing) {
@@ -544,7 +551,7 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
         onSaved(res.user);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the user.');
+      showError(err instanceof Error ? err.message : 'Could not save the user.');
     } finally {
       setSaving(false);
     }
@@ -559,7 +566,8 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
       icon={<UserPlus size={20} />}
       size="md"
     >
-      <form onSubmit={submit} className="scan-form" noValidate>
+      <form ref={formRef} onSubmit={submit} className="scan-form" noValidate>
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <div className="form-grid form-grid--2">
           <Field label="Display name" required>
             <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Alex Morgan" maxLength={80} autoFocus />
@@ -582,7 +590,6 @@ function UserModal({ existing, roles, isSelf, onClose, onSaved }: {
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} disabled={isSelf} />
           <span><strong>Account is active</strong><small>{isSelf ? 'You cannot disable your own account.' : 'Disabled users cannot sign in. Their sessions end immediately.'}</small></span>
         </label>
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Saving…</> : existing ? 'Save user' : 'Create user'}</button>
@@ -604,6 +611,12 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   function toggle(permission: Permission) {
     setSelected((prev) => {
@@ -618,8 +631,8 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (name.trim().length < 2) { setError('Role name must be at least 2 characters.'); return; }
-    if (!selected.length) { setError('Select at least one permission.'); return; }
+    if (name.trim().length < 2) { showError('Role name must be at least 2 characters.'); return; }
+    if (!selected.length) { showError('Select at least one permission.'); return; }
     setSaving(true);
     try {
       const body = { name: name.trim(), description: description.trim(), permissions: selected };
@@ -627,7 +640,7 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
       else await apiPost('/api/roles', body);
       onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the role.');
+      showError(err instanceof Error ? err.message : 'Could not save the role.');
     } finally {
       setSaving(false);
     }
@@ -642,7 +655,8 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
       icon={<ShieldCheck size={20} />}
       size="lg"
     >
-      <form onSubmit={submit} className="scan-form">
+      <form ref={formRef} onSubmit={submit} className="scan-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <div className="form-grid form-grid--2">
           <Field label="Role name" required>
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. NOC operator" maxLength={60} autoFocus />
@@ -666,7 +680,6 @@ function RoleModal({ existing, onClose, onSaved }: { existing?: Role; onClose: (
             })}
           </div>
         </div>
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Saving…</> : existing ? 'Save role' : 'Create role'}</button>

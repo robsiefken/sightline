@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   CalendarClock, CheckCircle2, ChevronRight, Clock, FlaskConical, History, Info, Play, Plus, Radar,
-  RefreshCw, ScanSearch, Trash2, TriangleAlert, X, XCircle,
+  RefreshCw, ScanSearch, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
 import type { Protocol, Scan, Schedule } from '../../shared/types';
 import {
@@ -10,6 +10,7 @@ import {
   timeAgo, type CredentialsResponse, type ScansResponse, type SchedulesResponse,
 } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { SCAN_PROFILES } from '../components/ScanModal';
 import {
   ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, Toggle, cx,
@@ -452,7 +453,13 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
   const [protocols, setProtocols] = useState<Protocol[]>(['snmp', 'wmi', 'ssh']);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const hint = hostCountHint(target);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
   const activeProfile = SCAN_PROFILES.find((p) => p.key === profile);
 
   function pickProfile(key: string) {
@@ -464,10 +471,10 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!target.trim()) { setError('Enter a target IP address, hostname, range or CIDR block.'); return; }
-    if (hint.error) { setError(hint.error); return; }
-    if (mode === 'live' && !hint.hostname && !isPrivateTarget(target)) { setError('Scheduled live scans are limited to private IPv4 networks. Use demo mode to simulate another range.'); return; }
-    if (!protocols.length) { setError('Select at least one protocol.'); return; }
+    if (!target.trim()) { showError('Enter a target IP address, hostname, range or CIDR block.'); return; }
+    if (hint.error) { showError(hint.error); return; }
+    if (mode === 'live' && !hint.hostname && !isPrivateTarget(target)) { showError('Scheduled live scans are limited to private IPv4 networks. Use demo mode to simulate another range.'); return; }
+    if (!protocols.length) { showError('Select at least one protocol.'); return; }
     setSaving(true);
     try {
       const res = await apiPost<{ schedule: Schedule }>('/api/schedules', {
@@ -475,7 +482,7 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
       });
       onCreated(res.schedule);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the schedule.');
+      showError(err instanceof Error ? err.message : 'Could not create the schedule.');
     } finally {
       setSaving(false);
     }
@@ -485,7 +492,8 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
 
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} title="Add a discovery schedule" subtitle="Sightline will start this scan automatically on your chosen cadence." icon={<CalendarClock size={20} />} size="md">
-      <form onSubmit={submit} className="scan-form">
+      <form ref={formRef} onSubmit={submit} className="scan-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <div className="form-grid form-grid--2">
           <Field label="Schedule name" hint="Optional. Defaults to the target and cadence.">
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. HQ user subnet — nightly" maxLength={80} />
@@ -534,7 +542,6 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
               : `Each run will use your saved ${Array.from(new Set(liveProtocols.map((c) => c.protocol.toUpperCase()))).join(', ')} credential profiles.`}
           </InlineNotice>
         )}
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Creating…</> : <><Plus size={15} /> Create schedule</>}</button>

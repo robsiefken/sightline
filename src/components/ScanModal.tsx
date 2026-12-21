@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal, X } from 'lucide-react';
+import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal } from 'lucide-react';
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, mergeCredentialSelection, normalizeCollectorProtocols, profileAfterProtocolToggle, toggleCollectorProtocol } from '../lib/scan-modal-defaults';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
@@ -45,6 +46,12 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -88,11 +95,11 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!target.trim()) { setError('Enter a target IP address, hostname, range or CIDR block.'); return; }
-    if (hint.error) { setError(hint.error); return; }
-    if (!protocols.length) { setError('Select at least one collection protocol.'); return; }
+    if (!target.trim()) { showError('Enter a target IP address, hostname, range or CIDR block.'); return; }
+    if (hint.error) { showError(hint.error); return; }
+    if (!protocols.length) { showError('Select at least one collection protocol.'); return; }
     if (mode === 'live' && !hint.hostname && !isPrivateTarget(target)) {
-      setError('Live scans only target private networks (10/8, 172.16/12, 192.168/16, loopback or link-local). Switch to Demo lab to simulate another address.');
+      showError('Live scans only target private networks (10/8, 172.16/12, 192.168/16, loopback or link-local). Switch to Demo lab to simulate another address.');
       return;
     }
     setSubmitting(true);
@@ -108,7 +115,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
       });
       onCreated(res.scan);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start the scan.');
+      showError(err instanceof Error ? err.message : 'Could not start the scan.');
     } finally {
       setSubmitting(false);
     }
@@ -123,7 +130,8 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
       icon={<Radar size={20} />}
       size="lg"
     >
-      <form onSubmit={submit} className="scan-form">
+      <form ref={formRef} onSubmit={submit} className="scan-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <div className="mode-switch" role="radiogroup" aria-label="Discovery mode">
           <button type="button" role="radio" aria-checked={mode === 'live'} className={cx('mode-option', mode === 'live' && 'mode-option--active')} onClick={() => setMode('live')}>
             <span className="mode-option__icon"><Radar size={18} /></span>
@@ -226,8 +234,6 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
             </div>
           </div>
         )}
-
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
 
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={submitting}>Cancel</button>

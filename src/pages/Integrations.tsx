@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity, Check, CheckCircle2, Cloud, Eye, FlaskConical, KeyRound, Lock, Monitor, Network, Plus, Radar,
-  RefreshCw, ShieldCheck, Terminal, Trash2, TriangleAlert, X, XCircle,
+  RefreshCw, ShieldCheck, Terminal, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
 import { isPrivateIp, isValidHostname, isValidHostTarget } from '../../shared/network';
 import type { CloudAccount, CloudProvider, Credential } from '../../shared/types';
 import { apiDelete, apiGet, apiPost, formatDate, timeAgo, type CloudResponse, type CredentialsResponse, type RuntimeInfo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
 const PROTOCOL_CARDS: { key: 'snmp' | 'ssh' | 'wmi'; name: string; kicker: string; icon: typeof Network; desc: string; addLabel: string; note: string }[] = [
@@ -424,6 +425,12 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   function set<K extends keyof CredValues>(key: K, value: CredValues[K]) {
     setV((prev) => ({ ...prev, [key]: value }));
@@ -441,7 +448,7 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!v.name.trim()) { setError('Give this profile a name, for example "Core switches — SNMPv3".'); return; }
+    if (!v.name.trim()) { showError('Give this profile a name, for example "Core switches — SNMPv3".'); return; }
     const fields: Record<string, string> = {};
     const secret: Record<string, string> = {};
     if (kind === 'snmp_v2c') {
@@ -477,7 +484,7 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
       });
       onSaved(res.credential);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the profile.');
+      showError(err instanceof Error ? err.message : 'Could not save the profile.');
     } finally {
       setSaving(false);
     }
@@ -485,7 +492,8 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
 
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} title="Add a credential profile" subtitle="Secrets are encrypted before storage and never shown again." icon={<KeyRound size={20} />} size="md">
-      <form onSubmit={submit} className="scan-form">
+      <form ref={formRef} onSubmit={submit} className="scan-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <div className="field">
           <span className="field__label">Credential type</span>
           <div className="kind-picker">
@@ -584,7 +592,6 @@ function CredentialModal({ initialProtocol, onClose, onSaved }: { initialProtoco
           {kind.startsWith('snmp') ? 'SNMP profiles should be read-only. Sightline only sends GET requests for the MIB-II system group.' : kind === 'wmi' ? 'Windows scans deploy a temporary local scanner service that runs CIM queries, posts inventory data to Sightline, then removes its service and files.' : 'SSH collection runs one read-only shell script that prints OS, CPU, memory, disk, vendor, model and serial. No files are changed.'}
         </InlineNotice>
 
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Encrypting…</> : <><Lock size={15} /> Save encrypted profile</>}</button>
@@ -663,7 +670,13 @@ function CloudModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const meta = PROVIDER_META[provider];
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   function set<K extends keyof CloudValues>(key: K, value: CloudValues[K]) {
     setV((prev) => ({ ...prev, [key]: value }));
@@ -678,19 +691,19 @@ function CloudModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!v.name.trim()) { setError('Give this account a friendly name, for example "AWS Production".'); return; }
+    if (!v.name.trim()) { showError('Give this account a friendly name, for example "AWS Production".'); return; }
     let fields: Record<string, string> = {};
     let regions = v.regions.split(/[,\s]+/).map((r) => r.trim()).filter(Boolean);
     if (provider === 'aws') {
-      if (!v.accessKeyId.trim() || !v.secretAccessKey.trim()) { setError('Access key ID and secret access key are required.'); return; }
+      if (!v.accessKeyId.trim() || !v.secretAccessKey.trim()) { showError('Access key ID and secret access key are required.'); return; }
       fields = { accessKeyId: v.accessKeyId.trim(), secretAccessKey: v.secretAccessKey.trim(), ...(v.sessionToken.trim() ? { sessionToken: v.sessionToken.trim() } : {}) };
       if (!regions.length) regions = ['us-east-1'];
     } else if (provider === 'azure') {
-      if (!v.tenantId.trim() || !v.clientId.trim() || !v.clientSecret.trim() || !v.subscriptionId.trim()) { setError('Tenant ID, client ID, client secret and subscription ID are all required.'); return; }
+      if (!v.tenantId.trim() || !v.clientId.trim() || !v.clientSecret.trim() || !v.subscriptionId.trim()) { showError('Tenant ID, client ID, client secret and subscription ID are all required.'); return; }
       fields = { tenantId: v.tenantId.trim(), clientId: v.clientId.trim(), clientSecret: v.clientSecret.trim(), subscriptionId: v.subscriptionId.trim() };
       regions = regions.map((r) => r.toLowerCase());
     } else {
-      if (!v.serviceAccountJson.trim()) { setError('Paste the service account JSON key.'); return; }
+      if (!v.serviceAccountJson.trim()) { showError('Paste the service account JSON key.'); return; }
       fields = { serviceAccountJson: v.serviceAccountJson.trim(), ...(v.projectId.trim() ? { projectId: v.projectId.trim() } : {}) };
       regions = [];
     }
@@ -701,7 +714,7 @@ function CloudModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a
       });
       onCreated(res.account);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not connect the cloud account.');
+      showError(err instanceof Error ? err.message : 'Could not connect the cloud account.');
     } finally {
       setSaving(false);
     }
@@ -709,7 +722,8 @@ function CloudModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a
 
   return (
     <Modal open onClose={() => { if (!saving) onClose(); }} title="Connect a cloud account" subtitle="Sightline uses read-only APIs and stores the credentials encrypted on this server." icon={<Cloud size={20} />} size="md">
-      <form onSubmit={submit} className="scan-form">
+      <form ref={formRef} onSubmit={submit} className="scan-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <div className="provider-picker">
           {(Object.keys(PROVIDER_META) as CloudProvider[]).map((p) => (
             <button type="button" key={p} className={cx('provider-option', provider === p && 'provider-option--active')} onClick={() => pickProvider(p)} aria-pressed={provider === p}>
@@ -770,7 +784,6 @@ function CloudModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a
           </Field>
         )}
 
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>{saving ? <><Spinner size={15} /> Connecting…</> : <><Cloud size={15} /> Connect {meta.short} account</>}</button>

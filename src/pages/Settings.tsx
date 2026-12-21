@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Boxes, Building2, Factory, Layers, MapPin, Pencil, Plus, Trash2, UserRound, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Boxes, Building2, Factory, Layers, MapPin, Pencil, Plus, Trash2, UserRound, Users } from 'lucide-react';
 import type { Department, DeviceType, Manufacturer, Person, Site } from '../../shared/types';
 import { apiDelete, apiGet, apiPatch, apiPost, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { ConfirmDialog, EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, cx } from '../components/ui';
 
 type EntityKind = 'site' | 'person' | 'department' | 'manufacturer' | 'deviceType';
@@ -102,12 +103,18 @@ function EntityModal({ kind, existing, onClose, onSaved }: {
   const [name, setName] = useState(existing?.name ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     const clean = name.trim();
-    if (!clean) { setError(meta.emptyError); return; }
+    if (!clean) { showError(meta.emptyError); return; }
     setSaving(true);
     try {
       const payload = { [meta.payloadKey]: clean };
@@ -116,7 +123,7 @@ function EntityModal({ kind, existing, onClose, onSaved }: {
       toast(existing ? `${meta.singular.charAt(0).toUpperCase() + meta.singular.slice(1)} updated.` : `${meta.singular.charAt(0).toUpperCase() + meta.singular.slice(1)} added.`, 'success');
       onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not save the ${meta.singular}.`);
+      showError(err instanceof Error ? err.message : `Could not save the ${meta.singular}.`);
     } finally {
       setSaving(false);
     }
@@ -131,11 +138,11 @@ function EntityModal({ kind, existing, onClose, onSaved }: {
       icon={entityIcon(kind, 20)}
       size="sm"
     >
-      <form className="scan-form" onSubmit={submit} noValidate>
+      <form ref={formRef} className="scan-form" onSubmit={submit} noValidate>
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <Field label={meta.fieldLabel} required hint={meta.fieldHint}>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={meta.maxLength} placeholder={meta.placeholder} autoFocus />
         </Field>
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>

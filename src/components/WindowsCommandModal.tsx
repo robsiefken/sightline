@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Terminal as TerminalIcon } from 'lucide-react';
 import { apiPost } from '../lib/api';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
 type ShellKind = 'powershell' | 'cmd';
@@ -27,6 +28,12 @@ export function WindowsCommandModal({ assetId, hostname, onClose }: {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CommandResponse | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   const close = () => {
     if (!running) onClose();
@@ -41,7 +48,7 @@ export function WindowsCommandModal({ assetId, hostname, onClose }: {
       const res = await apiPost<CommandResponse>(`/api/assets/${assetId}/windows-command`, { shell, command });
       setResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not run the command.');
+      showError(err instanceof Error ? err.message : 'Could not run the command.');
     } finally {
       setRunning(false);
     }
@@ -64,7 +71,8 @@ export function WindowsCommandModal({ assetId, hostname, onClose }: {
         </>
       )}
     >
-      <div className="scan-form command-form">
+      <div ref={formRef} className="scan-form command-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <InlineNotice tone="warn">Commands run on this computer with the WMI discovery account. They can change files, services and settings.</InlineNotice>
         <Field label="Shell" hint="PowerShell runs the command in Windows PowerShell. Command Prompt runs it in cmd.exe.">
           <div className="command-shell-toggle" role="group" aria-label="Command shell">
@@ -100,7 +108,6 @@ export function WindowsCommandModal({ assetId, hostname, onClose }: {
             disabled={running}
           />
         </Field>
-        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         {result && (
           <div className="command-result">
             <div className="command-result__bar">

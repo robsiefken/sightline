@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   CheckCircle2, ChevronDown, Clock, ExternalLink, Globe, History, Pause, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
 import type { WebsiteAlert, WebsiteMonitor } from '../../shared/types';
 import { apiDelete, apiGet, apiPatch, apiPost, certificateStatus, formatDateTime, pluralize, timeAgo } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { beginManualWebsiteCheck, endManualWebsiteCheck } from '../lib/website-alert-notices';
 import { EmptyState, Field, InlineNotice, Modal, PageSkeleton, Spinner, Toggle, cx } from '../components/ui';
 
@@ -41,15 +42,21 @@ function MonitorFormModal({
   const [enabled, setEnabled] = useState(monitor?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const options = FREQUENCY_PRESETS.some((option) => option.minutes === frequencyMinutes)
     ? FREQUENCY_PRESETS
     : [...FREQUENCY_PRESETS, { minutes: frequencyMinutes, label: frequencyLabel(frequencyMinutes) }].sort((a, b) => a.minutes - b.minutes);
 
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!name.trim()) { setError('Enter a name for this website monitor.'); return; }
-    if (!url.trim()) { setError('Enter the website URL to check.'); return; }
+    if (!name.trim()) { showError('Enter a name for this website monitor.'); return; }
+    if (!url.trim()) { showError('Enter the website URL to check.'); return; }
     setSaving(true);
     try {
       const payload = { name: name.trim(), url: url.trim(), frequencyMinutes, enabled };
@@ -59,7 +66,7 @@ function MonitorFormModal({
       toast(monitor ? 'Website monitor updated.' : 'Website monitor added.', 'success');
       onSaved(res.monitor);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save this website monitor.');
+      showError(err instanceof Error ? err.message : 'Could not save this website monitor.');
     } finally {
       setSaving(false);
     }
@@ -74,7 +81,7 @@ function MonitorFormModal({
       icon={<Globe size={20} />}
       size="md"
     >
-      <form className="scan-form" onSubmit={submit} noValidate>
+      <form ref={formRef} className="scan-form" onSubmit={submit} noValidate>
         {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <Field label="Name" required hint="A short name you will recognize in the list.">
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="Company website" autoFocus />

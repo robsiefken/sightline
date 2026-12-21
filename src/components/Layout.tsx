@@ -8,9 +8,10 @@ import { PASSWORD_HINT, THEME_LABELS, THEMES, isStrongPassword, passwordError, t
 import type { WebsiteAlertState, WebsiteCertificateWarning } from '../../shared/types';
 import { apiGet, apiPatch, certificateStatus, formatDateTime, timeAgo, type HealthData } from '../lib/api';
 import { useAppActions } from '../lib/app-context';
+import { scrollModalToTop } from '../lib/modal-scroll';
 import { shouldSuppressWebsiteAlertToast } from '../lib/website-alert-notices';
 import { shouldShowDesktopNotification, websiteAlertNotification, websiteCertificateNotification, type WebsiteAlertNotificationContent } from '../lib/website-alert-notifications';
-import { Field, Kbd, Modal, Spinner, cx } from './ui';
+import { Field, InlineNotice, Kbd, Modal, Spinner, cx } from './ui';
 
 type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean; key: string; any: Permission[] };
 
@@ -709,19 +710,25 @@ function ChangePasswordModal({ onClose, onChanged }: { onClose: () => void; onCh
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function showError(message: string) {
+    setError(message);
+    scrollModalToTop(formRef.current);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!currentPassword) { setError('Enter your current password.'); return; }
-    if (!isStrongPassword(password)) { setError(passwordError('New password')); return; }
-    if (password !== confirm) { setError('Passwords do not match.'); return; }
+    if (!currentPassword) { showError('Enter your current password.'); return; }
+    if (!isStrongPassword(password)) { showError(passwordError('New password')); return; }
+    if (password !== confirm) { showError('Passwords do not match.'); return; }
     setSaving(true);
     try {
       await apiPatch<{ ok: boolean }>('/api/account/password', { currentPassword, password });
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not change the password.');
+      showError(err instanceof Error ? err.message : 'Could not change the password.');
     } finally {
       setSaving(false);
     }
@@ -736,7 +743,8 @@ function ChangePasswordModal({ onClose, onChanged }: { onClose: () => void; onCh
       icon={<KeyRound size={20} />}
       size="sm"
     >
-      <form onSubmit={submit} className="scan-form">
+      <form ref={formRef} onSubmit={submit} className="scan-form">
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
         <Field label="Current password" required>
           <input
             className="input"
@@ -771,7 +779,6 @@ function ChangePasswordModal({ onClose, onChanged }: { onClose: () => void; onCh
             maxLength={200}
           />
         </Field>
-        {error && <div className="form-error" role="alert"><X size={15} /> {error}</div>}
         <div className="scan-form__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="btn btn--primary" disabled={saving}>

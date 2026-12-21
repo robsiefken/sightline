@@ -80,20 +80,16 @@ export class HostnameLookupError extends Error {}
 
 async function lookupIPv4(hostname: string, timeoutMs = 5000): Promise<string[]> {
   let timer: NodeJS.Timeout | undefined;
-  let timedOut = false;
   try {
     const addresses = await Promise.race([
       dns.lookup(hostname.replace(/\.$/, ''), { all: true, family: 4 }),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          reject(new Error(`DNS lookup for ${hostname} timed out.`));
-        }, timeoutMs);
+        timer = setTimeout(() => reject(new HostnameLookupError(`DNS lookup for ${hostname} timed out.`)), timeoutMs);
       }),
     ]);
     return Array.from(new Set(addresses.map((address) => address.address)));
   } catch (err) {
-    if (timedOut && err instanceof Error) throw new HostnameLookupError(err.message);
+    if (err instanceof HostnameLookupError) throw err;
     throw new HostnameLookupError(`Could not resolve ${hostname}. Check the spelling and DNS settings.`);
   } finally {
     if (timer) clearTimeout(timer);

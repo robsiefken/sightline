@@ -32,16 +32,18 @@ const MIN_HOSTNAME_LOOKUP_TIMEOUT_MS = 100;
 const MAX_HOSTNAME_LOOKUP_TIMEOUT_MS = 15_000;
 const ticketStore = new Map<string, TerminalTicket>();
 
+function envTimeoutMs(name: string, fallback: number, min: number, max: number): number {
+  const envValue = Number(process.env[name]);
+  if (!Number.isFinite(envValue) || envValue <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.round(envValue)));
+}
+
 function resolveHostnameLookupTimeoutMs(): number {
-  const envValue = Number(process.env.SIGHTLINE_SSH_HOSTNAME_LOOKUP_TIMEOUT_MS);
-  if (!Number.isFinite(envValue) || envValue <= 0) return DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS;
-  return Math.min(MAX_HOSTNAME_LOOKUP_TIMEOUT_MS, Math.max(MIN_HOSTNAME_LOOKUP_TIMEOUT_MS, Math.round(envValue)));
+  return envTimeoutMs('SIGHTLINE_SSH_HOSTNAME_LOOKUP_TIMEOUT_MS', DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS, MIN_HOSTNAME_LOOKUP_TIMEOUT_MS, MAX_HOSTNAME_LOOKUP_TIMEOUT_MS);
 }
 
 export function resolveIdleTimeoutMs(): number {
-  const envValue = Number(process.env.SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS);
-  if (!Number.isFinite(envValue) || envValue <= 0) return DEFAULT_IDLE_TIMEOUT_MS;
-  return Math.min(MAX_IDLE_TIMEOUT_MS, Math.max(MIN_IDLE_TIMEOUT_MS, Math.round(envValue)));
+  return envTimeoutMs('SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS, MIN_IDLE_TIMEOUT_MS, MAX_IDLE_TIMEOUT_MS);
 }
 
 function formatIdleTimeout(ms: number): string {
@@ -106,7 +108,7 @@ async function resolveSshHost([host, fallback]: string[]): Promise<string> {
     await Promise.race([
       dns.lookup(host),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`DNS lookup for ${host} timed out.`)), resolveHostnameLookupTimeoutMs());
+        timer = setTimeout(() => reject(new Error('DNS lookup timed out.')), resolveHostnameLookupTimeoutMs());
       }),
     ]);
     return host;

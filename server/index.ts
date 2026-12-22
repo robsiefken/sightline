@@ -120,7 +120,8 @@ import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsCommandShell } from './collectors/windows-command';
 import { normalizeMemoryModules } from './collectors/wmi';
-import { attachSshTerminalWebSocket, createSshTerminalTicket, isSshTerminalAvailable, resolveIdleTimeoutMs } from './ssh-terminal';
+import { attachSshTerminalWebSocket, createSshTerminalTicket, createToolSshTerminalTicket, isSshTerminalAvailable, resolveIdleTimeoutMs } from './ssh-terminal';
+import { attachTelnetTerminalWebSocket, createTelnetTerminalTicket } from './telnet-terminal';
 import { isWindowsCommandAvailable, runAssetWindowsCommand, WindowsCommandError } from './windows-command';
 import { deviceImageKey, findDeviceImage, forgetDeviceImageFailure, hasRecentDeviceImageFailure, rememberDeviceImageFailure } from './device-image';
 
@@ -1507,6 +1508,20 @@ app.post('/api/tools/whois', requirePermission('inventory.view'), asyncRoute(asy
   }
 }));
 
+app.post('/api/tools/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
+  const result = createToolSshTerminalTicket(str(req.body?.host, 253), activityActor(req));
+  if (!result.ok) throw new HttpError(result.status, result.message);
+  const { ok: _ok, ...session } = result;
+  res.status(201).json(session);
+});
+
+app.post('/api/tools/telnet-terminal', requirePermission('inventory.manage'), (req, res) => {
+  const result = createTelnetTerminalTicket(str(req.body?.host, 253), req.body?.port, activityActor(req));
+  if (!result.ok) throw new HttpError(result.status, result.message);
+  const { ok: _ok, ...session } = result;
+  res.status(201).json(session);
+});
+
 // ── Users & roles ────────────────────────────────────────────
 
 app.get('/api/users', requirePermission('users.manage'), (_req, res) => {
@@ -1633,6 +1648,11 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
 const server = http.createServer(app);
 attachSshTerminalWebSocket(server);
+attachTelnetTerminalWebSocket(server);
+server.on('upgrade', (req, socket) => {
+  const pathname = (req.url ?? '').split('?')[0];
+  if (pathname !== '/api/ssh-terminal' && pathname !== '/api/telnet-terminal') socket.destroy();
+});
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Sightline API + UI listening on http://localhost:${PORT}`);
   console.log(`  Database: ${db ? 'data/sightline.db' : 'unavailable'}\n`);

@@ -3,13 +3,17 @@ import dns from 'node:dns/promises';
 import type http from 'node:http';
 import { Client } from 'ssh2';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { Asset } from '../shared/types';
+import type { Asset, Credential } from '../shared/types';
 import { assetConnectionTarget, assetConnectionTargets } from '../shared/asset-target';
-import { addActivity, getAsset, getAssetSshCredentialId, getCredential, getCredentialSecret, getScan, setAssetSshCredentialId } from './db';
+import { isValidHostTarget } from '../shared/network';
+import {
+  addActivity, getAsset, getAssetByHostname, getAssetByIpOrExternal, getAssetSshCredentialId, getCredential, getCredentialSecret, getScan, listCredentials,
+  setAssetSshCredentialId, touchCredential,
+} from './db';
 import { normalizePrivateKey, type SshConfig } from './collectors/ssh';
 
 interface TerminalTicket {
-  assetId: string;
+  assetId: string | null;
   assetHostname: string;
   actor: string;
   host: string;
@@ -46,7 +50,7 @@ export function resolveIdleTimeoutMs(): number {
   return envTimeoutMs('SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS, MIN_IDLE_TIMEOUT_MS, MAX_IDLE_TIMEOUT_MS);
 }
 
-function formatIdleTimeout(ms: number): string {
+export function formatIdleTimeout(ms: number): string {
   if (ms % 60_000 === 0) {
     const minutes = ms / 60_000;
     return `${minutes} minute${minutes === 1 ? '' : 's'}`;
@@ -58,7 +62,7 @@ function formatIdleTimeout(ms: number): string {
   return `${ms} ms`;
 }
 
-function formatSessionDuration(ms: number): string {
+export function formatSessionDuration(ms: number): string {
   if (ms < 1_000) return `${ms} ms`;
   const totalSeconds = Math.max(1, Math.round(ms / 1_000));
   if (totalSeconds < 60) return `${totalSeconds}s`;
@@ -119,7 +123,32 @@ async function resolveSshHost([host, fallback]: string[]): Promise<string> {
   }
 }
 
-export async function createSshTerminalTicket(assetId: string, actor = 'Unknown user'): Promise<{ ok: true; ticket: string; host: string; port: number; username: string; credentialName: string } | { ok: false; status: number; message: string }> {
+interface TicketSession {
+  ok: true;
+  ticket: string;
+  host: string;
+  port: number;
+  username: string;
+  credentialName: string;
+  idleTimeoutMs: number;
+}
+
+function issueTicket(entry: { credential: Credential; config: Record<string, string> }, target: Pick<TerminalTicket, 'assetId' | 'assetHostname' | 'actor' | 'host' | 'port' | 'username'>): TicketSession {
+  const idleTimeoutMs = resolveIdleTimeoutMs();
+  const ticket = crypto.randomBytes(32).toString('base64url');
+  ticketStore.set(ticket, {
+    ...target,
+    password: entry.config.password || undefined,
+    privateKey: entry.config.privateKey || undefined,
+    passphrase: entry.config.passphrase || undefined,
+    credentialName: entry.credential.name,
+    idleTimeoutMs,
+    expiresAt: Date.now() + TICKET_TTL_MS,
+  });
+  return { ok: true, ticket, host: target.host, port: target.port, username: target.username, credentialName: entry.credential.name, idleTimeoutMs };
+}
+
+export async function createSshTerminalTicket(assetId: string, actor = 'Unknown user'): Promise<TicketSession | { ok: false; status: number; message: string }> {
   const asset = getAsset(assetId);
   if (!asset) return { ok: false, status: 404, message: 'Asset not found.' };
   const targets = assetConnectionTargets(asset);
@@ -134,24 +163,56 @@ export async function createSshTerminalTicket(assetId: string, actor = 'Unknown 
   }
   const host = await resolveSshHost(targets);
   const meta = entry.credential.fields ?? {};
-  const port = Number(meta.port) || 22;
-  const username = entry.credential.username ?? 'root';
-  const ticket = crypto.randomBytes(32).toString('base64url');
-  ticketStore.set(ticket, {
+  return issueTicket(entry, {
     assetId: asset.id,
     assetHostname: asset.hostname,
     actor,
     host,
-    port,
-    username,
-    password: entry.config.password || undefined,
-    privateKey: entry.config.privateKey || undefined,
-    passphrase: entry.config.passphrase || undefined,
-    credentialName: entry.credential.name,
-    idleTimeoutMs: resolveIdleTimeoutMs(),
-    expiresAt: Date.now() + TICKET_TTL_MS,
+    port: Number(meta.port) || 22,
+    username: entry.credential.username ?? 'root',
   });
-  return { ok: true, ticket, host, port, username, credentialName: entry.credential.name };
+}
+
+function pickToolSshCredential(host: string): Credential | { status: number; message: string } {
+  const profiles = listCredentials().filter((credential) => credential.protocol === 'ssh' && !credential.isDemo);
+  const lower = host.toLowerCase();
+  const asset = getAssetByHostname(host) ?? getAssetByIpOrExternal(host);
+  if (asset && !asset.isDemo) {
+    const linkedId = findDiscoveryCredentialId(asset);
+    const linked = linkedId ? profiles.find((profile) => profile.id === linkedId) : undefined;
+    if (linked) return linked;
+  }
+  const hinted = profiles.find((profile) => profile.hostHint && profile.hostHint.trim().toLowerCase() === lower);
+  if (hinted) return hinted;
+  if (profiles.length === 1) return profiles[0];
+  return {
+    status: 400,
+    message: profiles.length
+      ? 'More than one SSH credential profile is saved. Add a host hint that matches this host.'
+      : 'No SSH credential profile is saved. Add an SSH profile in Integrations first.',
+  };
+}
+
+export function createToolSshTerminalTicket(hostInput: string, actor = 'Unknown user'): TicketSession | { ok: false; status: number; message: string } {
+  const host = hostInput.trim();
+  if (!host) return { ok: false, status: 400, message: 'Enter an IP address or host name.' };
+  if (!isValidHostTarget(host)) return { ok: false, status: 400, message: 'Enter a valid IP address or host name.' };
+  const selected = pickToolSshCredential(host);
+  if ('status' in selected) return { ok: false, ...selected };
+  const entry = getCredentialSecret(selected.id);
+  if (!entry || entry.credential.protocol !== 'ssh') {
+    return { ok: false, status: 400, message: 'The SSH credential profile is no longer available.' };
+  }
+  const meta = entry.credential.fields ?? {};
+  touchCredential(selected.id);
+  return issueTicket(entry, {
+    assetId: null,
+    assetHostname: host,
+    actor,
+    host,
+    port: Number(meta.port) || 22,
+    username: entry.credential.username ?? 'root',
+  });
 }
 
 function takeTicket(ticket: string): TerminalTicket | null {
@@ -165,7 +226,8 @@ function takeTicket(ticket: string): TerminalTicket | null {
 function friendlyError(err: Error, ticket: TerminalTicket): string {
   const text = err.message || '';
   if (/All configured authentication methods failed/i.test(text)) {
-    return `SSH authentication failed for ${ticket.username}@${ticket.host}. The saved discovery credential was not accepted.`;
+    const source = ticket.assetId ? 'discovery credential' : 'SSH credential profile';
+    return `SSH authentication failed for ${ticket.username}@${ticket.host}. The saved ${source} was not accepted.`;
   }
   if (/Cannot parse privateKey|bad decrypt|passphrase/i.test(text)) {
     return 'The saved SSH private key could not be opened. Check the key and its passphrase in the discovery credential.';
@@ -216,8 +278,9 @@ function runSession(ws: WebSocket, ticket: TerminalTicket): void {
     if (closed) return;
     const reason = `Closed after ${formatIdleTimeout(ticket.idleTimeoutMs)} of inactivity`;
     send({ type: 'status', message: `${reason}.` });
-    cleanup(reason);
+    // Close the socket before the activity log write, which can stall on disk.
     if (ws.readyState === ws.OPEN) ws.close(1000, 'Idle timeout');
+    cleanup(reason);
   };
   const resetIdleTimer = () => {
     clearIdleTimer();
@@ -241,9 +304,10 @@ function runSession(ws: WebSocket, ticket: TerminalTicket): void {
       stream = shell;
       connectedAt = Date.now();
       resetIdleTimer();
+      const profileLabel = ticket.assetId ? 'discovery SSH profile' : 'SSH profile';
       logTerminalActivity(
         `SSH terminal connected to ${ticket.assetHostname}`,
-        `${ticket.username}@${ticket.host}:${ticket.port} · discovery SSH profile: ${ticket.credentialName} · Opened by ${ticket.actor}`,
+        `${ticket.username}@${ticket.host}:${ticket.port} · ${profileLabel}: ${ticket.credentialName} · Opened by ${ticket.actor}`,
       );
       send({ type: 'ready', username: ticket.username, host: ticket.host, port: ticket.port, credentialName: ticket.credentialName });
       shell.on('data', (chunk: Buffer) => send({ type: 'data', data: chunk.toString('utf8') }));
@@ -316,10 +380,7 @@ export function attachSshTerminalWebSocket(server: http.Server): void {
   server.on('upgrade', (req, socket, head) => {
     let url: URL;
     try { url = new URL(req.url ?? '', 'http://localhost'); } catch { socket.destroy(); return; }
-    if (url.pathname !== '/api/ssh-terminal') {
-      socket.destroy();
-      return;
-    }
+    if (url.pathname !== '/api/ssh-terminal') return;
     const ticket = takeTicket(url.searchParams.get('ticket') ?? '');
     wss.handleUpgrade(req, socket, head, (ws) => {
       if (!ticket) {

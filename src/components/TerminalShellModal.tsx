@@ -6,12 +6,15 @@ import '@xterm/xterm/css/xterm.css';
 import { apiPost } from '../lib/api';
 import { Modal, cx } from './ui';
 
+export type TerminalShellKind = 'ssh' | 'telnet';
+
 interface SessionInfo {
   ticket: string;
   host: string;
   port: number;
-  username: string;
-  credentialName: string;
+  username?: string;
+  credentialName?: string;
+  idleTimeoutMs?: number;
 }
 
 function formatIdleTimeout(ms: number): string {
@@ -26,16 +29,21 @@ function formatIdleTimeout(ms: number): string {
   return `${ms} ms`;
 }
 
-export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: {
-  assetId: string;
+export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, idleTimeoutMs: initialIdleTimeoutMs, onClose }: {
+  assetId?: string;
+  kind?: TerminalShellKind;
   hostname: string;
-  idleTimeoutMs: number;
+  port?: number;
+  idleTimeoutMs?: number;
   onClose: () => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState('Starting terminal…');
   const [connected, setConnected] = useState(false);
   const [session, setSession] = useState<SessionInfo | null>(null);
+  const [idleTimeoutMs, setIdleTimeoutMs] = useState(initialIdleTimeoutMs ?? null);
+  const label = kind === 'telnet' ? 'Telnet' : 'SSH';
+  const socketPath = kind === 'telnet' ? '/api/telnet-terminal' : '/api/ssh-terminal';
 
   useEffect(() => {
     const container = viewportRef.current;
@@ -85,13 +93,19 @@ export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: 
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data }));
     });
 
-    apiPost<SessionInfo>(`/api/assets/${assetId}/ssh-terminal`, {})
+    let request: Promise<SessionInfo>;
+    if (assetId) request = apiPost<SessionInfo>(`/api/assets/${assetId}/ssh-terminal`, {});
+    else if (kind === 'telnet') request = apiPost<SessionInfo>('/api/tools/telnet-terminal', port ? { host: hostname, port } : { host: hostname });
+    else request = apiPost<SessionInfo>('/api/tools/ssh-terminal', { host: hostname });
+    request
       .then((info) => {
         if (disposed) return;
         setSession(info);
-        setStatus(`Connecting to ${info.username}@${info.host}:${info.port}…`);
+        if (info.idleTimeoutMs) setIdleTimeoutMs(info.idleTimeoutMs);
+        const target = info.username ? `${info.username}@${info.host}:${info.port}` : `${info.host}:${info.port}`;
+        setStatus(`Connecting to ${target}…`);
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const socket = new WebSocket(`${protocol}//${window.location.host}/api/ssh-terminal?ticket=${encodeURIComponent(info.ticket)}`);
+        const socket = new WebSocket(`${protocol}//${window.location.host}${socketPath}?ticket=${encodeURIComponent(info.ticket)}`);
         ws = socket;
 
         socket.onopen = () => sendResize();
@@ -107,7 +121,7 @@ export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: 
             sendResize();
             terminal.focus();
           } else if (message?.type === 'error') {
-            const text = message.message || 'SSH connection failed.';
+            const text = message.message || `${label} connection failed.`;
             setConnected(false);
             setStatus('Connection failed');
             writeError(text);
@@ -129,7 +143,7 @@ export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: 
       })
       .catch((err) => {
         if (disposed) return;
-        const text = err instanceof Error ? err.message : 'Could not start the SSH terminal.';
+        const text = err instanceof Error ? err.message : `Could not start the ${label} terminal.`;
         setStatus('Could not start terminal');
         writeError(text);
       });
@@ -141,14 +155,23 @@ export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: 
       try { ws?.close(); } catch { /* ignore */ }
       terminal.dispose();
     };
-  }, [assetId]);
+  }, [assetId, kind, hostname, port, label, socketPath]);
+
+  const credentialNote = assetId
+    ? 'Connects with the SSH credential used during discovery.'
+    : kind === 'telnet'
+      ? 'Connects over Telnet without encryption.'
+      : 'Connects with a saved SSH credential profile.';
+  const timeoutNote = idleTimeoutMs
+    ? `The session closes after ${formatIdleTimeout(idleTimeoutMs)} without keyboard input.`
+    : 'The session closes automatically after a period without keyboard input.';
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={`SSH terminal · ${hostname}`}
-      subtitle={`Connects with the SSH credential used during discovery. The session closes after ${formatIdleTimeout(idleTimeoutMs)} without keyboard input.`}
+      title={`${label} terminal · ${hostname}`}
+      subtitle={`${credentialNote} ${timeoutNote}`}
       icon={<TerminalIcon size={20} />}
       size="lg"
     >
@@ -158,7 +181,9 @@ export function SshTerminalModal({ assetId, hostname, idleTimeoutMs, onClose }: 
           <span className="ssh-terminal__status">{status}</span>
           {session && (
             <span className="ssh-terminal__meta">
-              {session.username}@{session.host}:{session.port} · {session.credentialName}
+              {session.username
+                ? `${session.username}@${session.host}:${session.port} · ${session.credentialName}`
+                : `${session.host}:${session.port}`}
             </span>
           )}
         </div>

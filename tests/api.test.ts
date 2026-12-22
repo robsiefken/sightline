@@ -1086,6 +1086,33 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     });
     assert.match(replayError.message, /expired or is not valid/i);
 
+    const toolDenied = await request('POST', '/api/tools/ssh-terminal', { host: '127.0.0.1' }, viewerCookie);
+    assert.equal(toolDenied.status, 403);
+    const toolBadHost = await request('POST', '/api/tools/ssh-terminal', { host: 'bad host!' }, adminCookie);
+    assert.equal(toolBadHost.status, 400);
+    const toolTicketRes = await request('POST', '/api/tools/ssh-terminal', { host: '127.0.0.1' }, adminCookie);
+    assert.equal(toolTicketRes.status, 201);
+    assert.equal(toolTicketRes.json.host, '127.0.0.1');
+    assert.equal(toolTicketRes.json.port, sshPort);
+    assert.equal(toolTicketRes.json.username, 'discover-user');
+    assert.equal(toolTicketRes.json.credentialName, 'SSH terminal test profile');
+    assert.equal(toolTicketRes.json.idleTimeoutMs, 1500);
+    assert.equal(toolTicketRes.text.includes(password), false);
+    const toolReady = await new Promise<any>((resolve, reject) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(toolTicketRes.json.ticket)}`);
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Tool SSH terminal WebSocket timed out')); }, 8000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        if (message.type === 'ready') { clearTimeout(timer); ws.close(); resolve(message); }
+        if (message.type === 'error') { clearTimeout(timer); ws.close(); reject(new Error(message.message)); }
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    assert.equal(toolReady.host, '127.0.0.1');
+    assert.equal(toolReady.username, 'discover-user');
+    assert.equal(toolReady.credentialName, 'SSH terminal test profile');
+
     const idleTicketRes = await request('POST', '/api/assets/ast_ssh_terminal_test/ssh-terminal', {}, adminCookie);
     assert.equal(idleTicketRes.status, 201);
     const idleWsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/ssh-terminal?ticket=${encodeURIComponent(idleTicketRes.json.ticket)}`;
@@ -1359,6 +1386,89 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 1000);
       sshServer.close(() => { clearTimeout(timer); resolve(); });
+    });
+  }
+});
+
+test('telnet terminal opens a ticket for a host and streams data', async () => {
+  const telnetPort = await freePort();
+  const received: Buffer[] = [];
+  const telnetServer = net.createServer((socket) => {
+    socket.write(Buffer.concat([Buffer.from([255, 253, 1]), Buffer.from([255, 251, 1]), Buffer.from('login: ')]));
+    socket.on('data', (chunk) => {
+      received.push(chunk);
+      if (chunk.toString('utf8').includes('whoami')) socket.write('echo:whoami\r\n');
+    });
+    socket.on('error', () => { /* ignore client disconnects */ });
+  });
+  await new Promise<void>((resolve, reject) => {
+    telnetServer.once('error', reject);
+    telnetServer.listen(telnetPort, '127.0.0.1', () => resolve());
+  });
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  let viewerId: string | null = null;
+  try {
+    const viewerRes = await api('POST', '/api/users', {
+      username: 'telnet-viewer@example.com', displayName: 'Telnet Viewer', roleId: 'role_viewer', password: 'Telnet-Viewer-Password-1!',
+    });
+    assert.equal(viewerRes.status, 201);
+    viewerId = viewerRes.json.user.id;
+    const viewerCookie = await loginCookie('telnet-viewer@example.com', 'Telnet-Viewer-Password-1!');
+    assert.equal((await request('POST', '/api/tools/telnet-terminal', { host: '127.0.0.1', port: telnetPort }, viewerCookie)).status, 403);
+    assert.equal((await request('POST', '/api/tools/telnet-terminal', { host: 'bad host!', port: telnetPort }, adminCookie)).status, 400);
+    assert.equal((await request('POST', '/api/tools/telnet-terminal', { host: '', port: telnetPort }, adminCookie)).status, 400);
+    assert.equal((await request('POST', '/api/tools/telnet-terminal', { host: '127.0.0.1', port: 70000 }, adminCookie)).status, 400);
+    const ticketRes = await request('POST', '/api/tools/telnet-terminal', { host: '127.0.0.1', port: telnetPort }, adminCookie);
+    assert.equal(ticketRes.status, 201);
+    assert.equal(ticketRes.json.host, '127.0.0.1');
+    assert.equal(ticketRes.json.port, telnetPort);
+    assert.ok(ticketRes.json.ticket);
+    assert.ok(ticketRes.json.idleTimeoutMs);
+    const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/telnet-terminal?ticket=${encodeURIComponent(ticketRes.json.ticket)}`;
+    const session = await new Promise<{ messages: any[]; data: string }>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      let buffer = '';
+      let sent = false;
+      const messages: any[] = [];
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Telnet terminal WebSocket timed out')); }, 8000);
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'data') {
+          buffer += message.data;
+          if (!sent && buffer.includes('login: ')) {
+            sent = true;
+            ws.send(JSON.stringify({ type: 'input', data: 'whoami\r' }));
+          }
+        }
+        if (message.type === 'error') {
+          clearTimeout(timer);
+          ws.close();
+          reject(new Error(message.message));
+        } else if (buffer.includes('echo:whoami')) {
+          clearTimeout(timer);
+          ws.close();
+          resolve({ messages, data: buffer });
+        }
+      });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    assert.match(session.data, /login: /);
+    assert.match(session.data, /echo:whoami/);
+    assert.equal(session.data.includes('\ufffd'), false);
+    assert.equal(session.data.includes('\u00ff'), false);
+    const ready = session.messages.find((message) => message.type === 'ready');
+    assert.ok(ready);
+    assert.equal(ready.host, '127.0.0.1');
+    assert.equal(ready.port, telnetPort);
+    const negotiation = Buffer.concat(received);
+    assert.deepEqual([...negotiation.subarray(0, 6)], [255, 252, 1, 255, 254, 1]);
+  } finally {
+    if (viewerId) await api('DELETE', `/api/users/${viewerId}`);
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      telnetServer.close(() => { clearTimeout(timer); resolve(); });
     });
   }
 });

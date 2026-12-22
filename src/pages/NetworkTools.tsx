@@ -1,9 +1,12 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Activity, CheckCircle2, Clock, FileText, Globe, Link, MapPin, Network, RotateCcw, Route, Search, Server, Users, XCircle, ZoomIn, ZoomOut,
+  Activity, CheckCircle2, Clock, FileText, Globe, Link, MapPin, Network, RotateCcw, Route, Search, Server, Terminal, Users, XCircle, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { apiPost, formatDateTime, pluralize } from '../lib/api';
-import { Field, InlineNotice, Spinner, cx } from '../components/ui';
+import { isValidHostTarget } from '../../shared/network';
+import { Field, InlineNotice, Modal, Spinner, cx } from '../components/ui';
+import { TerminalShellModal, type TerminalShellKind } from '../components/TerminalShellModal';
+import { useAppActions } from '../lib/app-context';
 
 interface DnsResult {
   ok: boolean;
@@ -267,7 +270,13 @@ function TracerouteMap({
 }
 
 export function NetworkTools() {
+  const { can } = useAppActions();
   const [activeTool, setActiveTool] = useState<ToolId | null>(null);
+  const [shellOpen, setShellOpen] = useState<TerminalShellKind | null>(null);
+  const [shellHost, setShellHost] = useState('');
+  const [shellPort, setShellPort] = useState('');
+  const [shellError, setShellError] = useState<string | null>(null);
+  const [shellTarget, setShellTarget] = useState<{ kind: TerminalShellKind; host: string; port?: number } | null>(null);
   const [dnsHost, setDnsHost] = useState('');
   const [dnsBusy, setDnsBusy] = useState(false);
   const [dnsError, setDnsError] = useState<string | null>(null);
@@ -400,14 +409,43 @@ export function NetworkTools() {
     setTraceZoom((value) => Math.min(MAP_ZOOM_MAX, Math.max(MAP_ZOOM_MIN, Math.round((value + delta) * 10) / 10)));
   }
 
+  function openShellDialog(kind: TerminalShellKind) {
+    setShellHost('');
+    setShellPort('');
+    setShellError(null);
+    setShellOpen(kind);
+  }
+
+  function submitShellDialog(e: FormEvent) {
+    e.preventDefault();
+    if (!shellOpen) return;
+    const host = shellHost.trim();
+    if (!host) { setShellError('Enter an IP address or host name.'); return; }
+    if (!isValidHostTarget(host)) { setShellError('Enter a valid IP address or host name.'); return; }
+    let port: number | undefined;
+    if (shellOpen === 'telnet' && shellPort.trim()) {
+      port = Number(shellPort.trim());
+      if (!Number.isInteger(port) || port < 1 || port > 65535) { setShellError('Enter a port number from 1 to 65535.'); return; }
+    }
+    setShellError(null);
+    setShellTarget({ kind: shellOpen, host, port });
+    setShellOpen(null);
+  }
+
   return (
     <div className="page-stack network-tools-page">
       <div className="page-head">
         <div>
           <div className="eyebrow">Network Tools <span className="eyebrow__sep">/</span> Diagnostics</div>
           <h1>Network Tools</h1>
-          <p className="page-sub">Run quick read-only checks on host names, URLs, domain records, TCP ports and network paths from the Sightline server.</p>
+          <p className="page-sub">Run quick checks on host names, URLs, domain records, TCP ports and network paths from the Sightline server, and open SSH or Telnet terminals to hosts.</p>
         </div>
+        {can('inventory.manage') && (
+          <div className="page-head__actions">
+            <button type="button" className="btn btn--primary" onClick={() => openShellDialog('ssh')}><Terminal size={15} /> SSH terminal</button>
+            <button type="button" className="btn btn--secondary" onClick={() => openShellDialog('telnet')}><Terminal size={15} /> Telnet terminal</button>
+          </div>
+        )}
       </div>
 
       <InlineNotice tone="neutral" icon={<Network size={16} />}>
@@ -852,6 +890,59 @@ export function NetworkTools() {
           </section>
         )}
       </div>
+
+      {shellOpen && (
+        <Modal
+          open
+          onClose={() => setShellOpen(null)}
+          title={shellOpen === 'telnet' ? 'Open Telnet terminal' : 'Open SSH terminal'}
+          subtitle={shellOpen === 'telnet'
+            ? 'Enter an IP address or host name. The session connects over Telnet without encryption.'
+            : 'Enter an IP address or host name. Sightline connects with a saved SSH credential profile.'}
+          icon={<Terminal size={20} />}
+          size="sm"
+          footer={
+            <>
+              <button type="button" className="btn btn--ghost" onClick={() => setShellOpen(null)}>Cancel</button>
+              <button type="submit" form="shell-terminal-form" className="btn btn--primary"><Terminal size={15} /> Open terminal</button>
+            </>
+          }
+        >
+          <form id="shell-terminal-form" onSubmit={submitShellDialog} noValidate>
+            <Field label="IP address or host name" required error={shellError ?? undefined}>
+              <input
+                className="input mono"
+                value={shellHost}
+                onChange={(e) => setShellHost(e.target.value)}
+                placeholder="10.0.0.10 or server.example.local"
+                maxLength={253}
+                autoFocus
+              />
+            </Field>
+            {shellOpen === 'telnet' && (
+              <Field label="Port" hint="Leave blank for port 23.">
+                <input
+                  className="input mono"
+                  value={shellPort}
+                  onChange={(e) => setShellPort(e.target.value)}
+                  placeholder="23"
+                  maxLength={5}
+                  inputMode="numeric"
+                />
+              </Field>
+            )}
+          </form>
+        </Modal>
+      )}
+
+      {shellTarget && (
+        <TerminalShellModal
+          kind={shellTarget.kind}
+          hostname={shellTarget.host}
+          port={shellTarget.port}
+          onClose={() => setShellTarget(null)}
+        />
+      )}
     </div>
   );
 }

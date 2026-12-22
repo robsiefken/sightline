@@ -13,7 +13,7 @@ import { rescanTargetForAsset } from '../lib/rescan-target';
 import { scrollModalToTop } from '../lib/modal-scroll';
 import { rescanScanDefaults } from '../lib/scan-modal-defaults';
 import { deviceTypeLabel, mergeDeviceTypeLabels } from '../lib/device-types';
-import { SshTerminalModal } from '../components/SshTerminalModal';
+import { TerminalShellModal } from '../components/TerminalShellModal';
 import { WindowsCommandModal } from '../components/WindowsCommandModal';
 import {
   AssetTypeIcon, CriticalityPill, EmptyState, Field, InlineNotice, Modal, PageSkeleton, SeverityBadge, SourceIcon, Spinner,
@@ -1327,7 +1327,7 @@ export function AssetDetail() {
       )}
 
       {sshOpen && canEdit && data.sshTerminalAvailable && (
-        <SshTerminalModal assetId={asset.id} hostname={asset.hostname} idleTimeoutMs={data.sshTerminalIdleTimeoutMs} onClose={() => setSshOpen(false)} />
+        <TerminalShellModal assetId={asset.id} hostname={asset.hostname} idleTimeoutMs={data.sshTerminalIdleTimeoutMs} onClose={() => setSshOpen(false)} />
       )}
 
       {commandOpen && canEdit && data.windowsCommandAvailable && (

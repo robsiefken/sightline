@@ -460,7 +460,10 @@ before(async () => {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ access_token: 'mock-google-token' }));
+      const grantType = new URLSearchParams(body).get('grant_type');
+      res.end(JSON.stringify(grantType === 'authorization_code'
+        ? { access_token: 'mock-google-token', refresh_token: 'mock-issued-refresh-token' }
+        : { access_token: 'mock-google-token' }));
       return;
     }
 
@@ -5728,6 +5731,7 @@ test('shared contacts read-only users can read contacts but cannot change them o
     ['PATCH', '/api/shared-contacts/contacts/1/status', { active: false }],
     ['DELETE', '/api/shared-contacts/contacts/1'],
     ['PUT', '/api/shared-contacts/settings/google', { domain: 'example.com', client_id: 'x', client_secret: 'y', refresh_token: 'z' }],
+    ['POST', '/api/shared-contacts/oauth/refresh-token/start', { domain: 'example.com', client_id: 'x', client_secret: 'y' }],
     ['PUT', '/api/shared-contacts/schedule', { enabled: true }],
     ['POST', '/api/shared-contacts/import', {}],
     ['POST', '/api/shared-contacts/sync', {}],
@@ -6289,6 +6293,116 @@ test('shared contacts scheduled sync reports a failed contact as issues and keep
     googleMockRejectCreateEmails.clear();
     sharedDb.close();
     fs.rmSync(testDir, { recursive: true, force: true });
+  }
+});
+
+test('shared contacts can generate a Google refresh token in the app', async () => {
+  const startRoute = '/api/shared-contacts/oauth/refresh-token/start';
+  const statusRoute = (state: string) => `/api/shared-contacts/oauth/refresh-token/status?state=${encodeURIComponent(state)}`;
+  const callbackUrl = (state: string, extra = '') => `${baseUrl}/api/shared-contacts/oauth/callback?state=${encodeURIComponent(state)}${extra}`;
+  const callbackRedirect = async (url: string) => fetch(url, { headers: { Cookie: sessionCookie }, redirect: 'manual' });
+  const redirectParams = (response: Response) => new URL(response.headers.get('location') ?? '', baseUrl);
+
+  const invalid = await api('POST', startRoute, { domain: 'not a domain', client_id: '' });
+  assert.equal(invalid.status, 400);
+  assert.ok(invalid.json.fields.domain);
+  assert.ok(invalid.json.fields.client_id);
+
+  const start = await api('POST', startRoute, {
+    domain: ' Example.com ', client_id: ' oauth-client-id ', client_secret: ' oauth-client-secret ',
+  });
+  assert.equal(start.status, 200);
+  assert.ok(start.json.state);
+  assert.equal(start.json.redirectUri, `${baseUrl}/api/shared-contacts/oauth/callback`);
+  const auth = new URL(start.json.url);
+  assert.equal(`${auth.origin}${auth.pathname}`, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.equal(auth.searchParams.get('client_id'), 'oauth-client-id');
+  assert.equal(auth.searchParams.get('redirect_uri'), `${baseUrl}/api/shared-contacts/oauth/callback`);
+  assert.equal(auth.searchParams.get('response_type'), 'code');
+  assert.equal(auth.searchParams.get('scope'), 'https://www.google.com/m8/feeds');
+  assert.equal(auth.searchParams.get('access_type'), 'offline');
+  assert.equal(auth.searchParams.get('prompt'), 'consent');
+  assert.equal(auth.searchParams.get('state'), start.json.state);
+
+  const pending = await api('GET', statusRoute(start.json.state));
+  assert.equal(pending.status, 200);
+  assert.equal(pending.json.status, 'pending');
+
+  const beforeExchange = googleMockRequests.length;
+  const callback = await callbackRedirect(callbackUrl(start.json.state, '&code=mock-auth-code'));
+  assert.equal(callback.status, 302);
+  const location = redirectParams(callback);
+  assert.equal(location.pathname, '/shared-contacts/oauth-callback.html');
+  assert.equal(location.searchParams.get('status'), 'ok');
+  const exchange = googleMockRequests.slice(beforeExchange).find((item) => {
+    return item.method === 'POST' && new URL(item.url, 'http://localhost').pathname === '/token';
+  });
+  assert.ok(exchange);
+  const exchangeBody = new URLSearchParams(exchange.body);
+  assert.equal(exchangeBody.get('grant_type'), 'authorization_code');
+  assert.equal(exchangeBody.get('code'), 'mock-auth-code');
+  assert.equal(exchangeBody.get('client_id'), 'oauth-client-id');
+  assert.equal(exchangeBody.get('client_secret'), 'oauth-client-secret');
+  assert.equal(exchangeBody.get('redirect_uri'), `${baseUrl}/api/shared-contacts/oauth/callback`);
+
+  const done = await api('GET', statusRoute(start.json.state));
+  assert.equal(done.status, 200);
+  assert.equal(done.json.status, 'done');
+  assert.equal(done.json.settings.domain, 'example.com');
+  assert.equal(done.json.settings.clientId, 'oauth-client-id');
+  assert.equal(done.json.settings.hasRefreshToken, true);
+  assert.equal(done.json.settings.method, 'oauth_refresh_token');
+  assert.equal(done.text.includes('mock-issued-refresh-token'), false);
+
+  const settings = await api('GET', '/api/shared-contacts/settings/google');
+  assert.equal(settings.json.settings.stored, true);
+  assert.equal(settings.json.settings.clientId, 'oauth-client-id');
+  assert.equal(settings.text.includes('oauth-client-secret'), false);
+  assert.equal(settings.text.includes('mock-issued-refresh-token'), false);
+
+  const beforeImport = googleMockRequests.length;
+  const imported = await api('POST', '/api/shared-contacts/import', {});
+  assert.equal(imported.status, 200);
+  const importToken = googleMockRequests.slice(beforeImport).find((item) => {
+    return item.method === 'POST' && new URL(item.url, 'http://localhost').pathname === '/token';
+  });
+  assert.ok(importToken);
+  assert.equal(new URLSearchParams(importToken.body).get('refresh_token'), 'mock-issued-refresh-token');
+
+  const replay = await callbackRedirect(callbackUrl(start.json.state, '&code=mock-auth-code'));
+  assert.equal(replay.status, 302);
+  assert.equal(redirectParams(replay).searchParams.get('status'), 'ok');
+
+  const unknown = await callbackRedirect(callbackUrl('unknown-state', '&code=x'));
+  assert.equal(unknown.status, 302);
+  const unknownLocation = redirectParams(unknown);
+  assert.equal(unknownLocation.searchParams.get('status'), 'error');
+  assert.match(unknownLocation.searchParams.get('message') ?? '', /expired or was already used/);
+
+  const cancelled = await api('POST', startRoute, {
+    domain: 'example.com', client_id: 'oauth-client-id', client_secret: 'oauth-client-secret',
+  });
+  assert.equal(cancelled.status, 200);
+  const denied = await callbackRedirect(callbackUrl(cancelled.json.state, '&error=access_denied'));
+  assert.equal(denied.status, 302);
+  assert.equal(redirectParams(denied).searchParams.get('message'), 'Google sign-in was cancelled.');
+  const cancelledStatus = await api('GET', statusRoute(cancelled.json.state));
+  assert.equal(cancelledStatus.json.status, 'error');
+  assert.equal(cancelledStatus.json.message, 'Google sign-in was cancelled.');
+
+  googleMockTokenFailureStatus = 400;
+  try {
+    const failing = await api('POST', startRoute, {
+      domain: 'example.com', client_id: 'oauth-client-id', client_secret: 'oauth-client-secret',
+    });
+    assert.equal(failing.status, 200);
+    const failed = await callbackRedirect(callbackUrl(failing.json.state, '&code=mock-auth-code'));
+    assert.equal(failed.status, 302);
+    const failedLocation = redirectParams(failed);
+    assert.equal(failedLocation.searchParams.get('status'), 'error');
+    assert.match(failedLocation.searchParams.get('message') ?? '', /Token has been expired or revoked/);
+  } finally {
+    googleMockTokenFailureStatus = null;
   }
 });
 

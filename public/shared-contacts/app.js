@@ -1528,6 +1528,7 @@ function applyGoogleSettings(settings) {
 async function openGoogleSettings() {
   if (googleSettingsLoading) return;
   clearGoogleSettingsErrors();
+  $('google-oauth-redirect-uri').textContent = `${window.location.origin}/api/shared-contacts/oauth/callback`;
   applyGoogleSettings({ domain: '', clientId: '', hasClientSecret: false, hasRefreshToken: false });
   const saveButton = $('google-settings-save-btn');
   saveButton.disabled = true;
@@ -1587,6 +1588,121 @@ async function saveGoogleSettings(event) {
   }
 }
 
+// Google OAuth refresh token flow. The popup signs in to Google; this window checks the result.
+const GOOGLE_OAUTH_POLL_MS = 1500;
+const GOOGLE_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
+let googleOAuth = null;
+
+function setGoogleOAuthBusy(busy) {
+  const button = $('google-oauth-btn');
+  button.disabled = busy;
+  button.textContent = busy ? 'Waiting for Google...' : 'Generate refresh token';
+}
+
+function stopGoogleOAuth(closePopup) {
+  if (!googleOAuth) return;
+  const active = googleOAuth;
+  googleOAuth = null;
+  window.clearInterval(active.pollTimer);
+  window.clearTimeout(active.timeoutTimer);
+  if (closePopup && active.popup && !active.popup.closed) active.popup.close();
+  setGoogleOAuthBusy(false);
+}
+
+async function pollGoogleOAuth(oauthState) {
+  const active = googleOAuth;
+  if (!active || active.state !== oauthState || active.polling) return;
+  active.polling = true;
+  try {
+    const data = await api(`/api/oauth/refresh-token/status?state=${encodeURIComponent(oauthState)}`);
+    if (!googleOAuth || googleOAuth.state !== oauthState) return;
+    if (data.status === 'pending') return;
+    if (data.status === 'done') {
+      stopGoogleOAuth(false);
+      state.setup.google = data.setup || { ...EMPTY_GOOGLE };
+      renderAll();
+      googleSettingsDialog.close();
+      toast('Google connected. The refresh token is saved.', 'success');
+      return;
+    }
+    stopGoogleOAuth(false);
+    showGoogleSettingsError(data.message || 'Google sign-in failed. Try again.');
+  } catch (error) {
+    if (!googleOAuth || googleOAuth.state !== oauthState) return;
+    stopGoogleOAuth(false);
+    if (error.silent) {
+      if (googleSettingsDialog.open) googleSettingsDialog.close();
+    } else {
+      showGoogleSettingsError(error.message);
+    }
+  } finally {
+    active.polling = false;
+  }
+}
+
+async function startGoogleOAuth() {
+  if (googleOAuth || googleSettingsSaving || googleSettingsLoading) return;
+  clearGoogleSettingsErrors();
+  // Open the window here so the browser treats it as part of the click.
+  const popup = window.open('about:blank', 'sightline-google-oauth', 'width=540,height=680');
+  if (!popup) {
+    showGoogleSettingsError('The Google sign-in window did not open. Allow popups for this site and try again.');
+    return;
+  }
+  setGoogleOAuthBusy(true);
+
+  let data;
+  try {
+    data = await api('/api/oauth/refresh-token/start', {
+      method: 'POST',
+      body: {
+        domain: googleSettingsFields.domain.value.trim(),
+        client_id: googleSettingsFields.client_id.value.trim(),
+        client_secret: googleSettingsFields.client_secret.value.trim(),
+      },
+    });
+  } catch (error) {
+    if (!popup.closed) popup.close();
+    setGoogleOAuthBusy(false);
+    if (error.silent) {
+      if (googleSettingsDialog.open) googleSettingsDialog.close();
+    } else {
+      if (error.data?.fields) showGoogleSettingsErrors(error.data.fields);
+      showGoogleSettingsError(error.message);
+    }
+    return;
+  }
+
+  if (popup.closed) {
+    setGoogleOAuthBusy(false);
+    return;
+  }
+  popup.location.href = data.url;
+  googleOAuth = {
+    state: data.state,
+    popup,
+    polling: false,
+    pollTimer: window.setInterval(() => pollGoogleOAuth(data.state), GOOGLE_OAUTH_POLL_MS),
+    timeoutTimer: window.setTimeout(() => {
+      if (!googleOAuth || googleOAuth.state !== data.state) return;
+      stopGoogleOAuth(true);
+      showGoogleSettingsError('Google sign-in timed out. Try again.');
+    }, GOOGLE_OAUTH_TIMEOUT_MS),
+  };
+  try {
+    popup.focus();
+  } catch {
+    // The window can still be open without focus.
+  }
+}
+
+window.addEventListener('message', (event) => {
+  if (event.origin !== window.location.origin) return;
+  if (!event.data || event.data.type !== 'shared-contacts-google-oauth' || !googleOAuth) return;
+  void pollGoogleOAuth(googleOAuth.state);
+});
+
+$('google-oauth-btn').addEventListener('click', startGoogleOAuth);
 $('google-settings-btn').addEventListener('click', openGoogleSettings);
 document.addEventListener('click', (event) => {
   const opener = event.target.closest('[data-open-google-settings]');
@@ -1594,6 +1710,7 @@ document.addEventListener('click', (event) => {
 });
 googleSettingsForm.addEventListener('submit', saveGoogleSettings);
 googleSettingsDialog.addEventListener('close', () => {
+  stopGoogleOAuth(true);
   clearGoogleSettingsErrors();
   googleSettingsFields.client_secret.value = '';
   googleSettingsFields.refresh_token.value = '';

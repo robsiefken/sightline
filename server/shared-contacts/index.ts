@@ -9,6 +9,7 @@ import {
   acquireGoogleOperationLock,
   deleteUnlinkedContactRow,
   getContactRowById,
+  getGoogleOAuthStateRow,
   getGoogleSettingsRow,
   insertContactRow,
   isUniqueConstraintError,
@@ -26,6 +27,7 @@ import {
   resolveGoogleConfig,
   type GoogleSetup,
 } from './google';
+import { completeGoogleOAuth, startGoogleOAuth } from './oauth';
 import { GOOGLE_OPERATION_LOCK_MS, getScheduledSyncState, runScheduledSync } from './schedule';
 import {
   applyGoogleSettingsRow,
@@ -223,6 +225,39 @@ async function handlePutGoogleSettings(request: Request, env: Env): Promise<Resp
   const effectiveEnv = applyGoogleSettingsRow(env, { ...validated.value, updated_at: updatedAt });
   const { setup } = resolveGoogleConfig(effectiveEnv);
   return jsonResponse({ settings: toPublicGoogleSettings(effectiveEnv, setup, true), setup });
+}
+
+async function handleOAuthStart(request: Request, env: Env, origin: string): Promise<Response> {
+  const body = await readJsonBody(request);
+  if (!body.ok) return body.response;
+  const raw = asObject(body.value);
+  if (!raw) return errorResponse('Send a JSON object with the Google OAuth values.', 400);
+  const result = await startGoogleOAuth(env, origin, raw);
+  if (!result.ok) {
+    return errorResponse(result.message, 400, Object.keys(result.fields).length > 0 ? { fields: result.fields } : {});
+  }
+  return jsonResponse({ state: result.state, url: result.url, redirectUri: result.redirectUri });
+}
+
+async function handleOAuthStatus(url: URL, env: Env): Promise<Response> {
+  const state = (url.searchParams.get('state') ?? '').trim();
+  if (!state) return errorResponse('Send the state value from the sign-in request.', 400);
+  const row = await getGoogleOAuthStateRow(env.DB, state);
+  if (!row) return errorResponse('This Google sign-in request expired. Try again.', 404);
+  if (row.status === 'pending') return jsonResponse({ status: 'pending' });
+  if (row.status === 'error') return jsonResponse({ status: 'error', message: row.message || 'Google sign-in failed.' });
+  const { setup } = resolveGoogleConfig(env);
+  return jsonResponse({ status: 'done', setup, settings: toPublicGoogleSettings(env, setup, true) });
+}
+
+async function handleOAuthCallback(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const result = await completeGoogleOAuth(env, url.searchParams);
+  // Send the browser to the static page that notifies the app window and closes the popup.
+  const target = new URL('/shared-contacts/oauth-callback.html', url.origin);
+  target.searchParams.set('status', result.ok ? 'ok' : 'error');
+  if (result.message) target.searchParams.set('message', result.message);
+  return Response.redirect(target.toString(), 302);
 }
 
 async function handleGetSchedule(env: Env): Promise<Response> {
@@ -453,6 +488,21 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (method !== 'GET' && method !== 'PUT') return methodNotAllowed('GET, PUT');
     if (method === 'GET') return await handleGetGoogleSettings(env);
     return await handlePutGoogleSettings(request, env);
+  }
+
+  if (path === '/api/oauth/refresh-token/start') {
+    if (method !== 'POST') return methodNotAllowed('POST');
+    return await handleOAuthStart(request, env, url.origin);
+  }
+
+  if (path === '/api/oauth/refresh-token/status') {
+    if (method !== 'GET') return methodNotAllowed('GET');
+    return await handleOAuthStatus(url, env);
+  }
+
+  if (path === '/api/oauth/callback') {
+    if (method !== 'GET') return methodNotAllowed('GET');
+    return await handleOAuthCallback(request, env);
   }
 
   if (path === '/api/contacts') {

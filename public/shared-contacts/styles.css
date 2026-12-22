@@ -1021,6 +1021,47 @@ button {
   font-weight: 700;
 }
 
+.oauth-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.oauth-row .field-hint {
+  margin: 0;
+}
+
+.oauth-callback-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  margin: 0;
+  padding: 24px;
+  background: #f4f1e8;
+}
+
+.oauth-callback-card {
+  width: min(420px, 100%);
+  padding: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: #fffefb;
+  color: var(--ink);
+  text-align: center;
+}
+
+.oauth-callback-card h1 {
+  margin: 4px 0 10px;
+  font-size: 22px;
+}
+
+.oauth-callback-card p {
+  margin: 0 0 18px;
+  color: var(--muted);
+}
+
 .search {
   position: relative;
   display: block;

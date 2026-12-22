@@ -1,5 +1,5 @@
 import type { ContactFields } from './contacts';
-import type { ContactRow, Database, GoogleSettingsRow } from './types';
+import type { ContactRow, Database, GoogleOAuthStateRow, GoogleSettingsRow } from './types';
 
 const COLUMNS = `id, first_name, last_name, email, department, active,
   google_id, google_self_url, google_edit_url, google_synced_at, created_at, updated_at`;
@@ -374,6 +374,52 @@ export async function saveGoogleSettingsRow(
       updatedAt,
     )
     .run();
+}
+
+export async function saveGoogleOAuthStateRow(db: Database, row: GoogleOAuthStateRow): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR REPLACE INTO google_oauth_states
+        (state, domain, client_id, client_secret, redirect_uri, status, message, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      row.state,
+      row.domain,
+      row.client_id,
+      row.client_secret,
+      row.redirect_uri,
+      row.status,
+      row.message,
+      row.created_at,
+    )
+    .run();
+}
+
+export async function getGoogleOAuthStateRow(db: Database, state: string): Promise<GoogleOAuthStateRow | null> {
+  return await db
+    .prepare(
+      'SELECT state, domain, client_id, client_secret, redirect_uri, status, message, created_at FROM google_oauth_states WHERE state = ?',
+    )
+    .bind(state)
+    .first<GoogleOAuthStateRow>();
+}
+
+/** Mark a sign-in request finished and drop the saved client secret. */
+export async function finishGoogleOAuthStateRow(
+  db: Database,
+  state: string,
+  status: 'done' | 'error',
+  message: string,
+): Promise<void> {
+  await db
+    .prepare(`UPDATE google_oauth_states SET status = ?, message = ?, client_secret = '' WHERE state = ?`)
+    .bind(status, message, state)
+    .run();
+}
+
+export async function deleteOldGoogleOAuthStates(db: Database, beforeIso: string): Promise<void> {
+  await db.prepare('DELETE FROM google_oauth_states WHERE created_at < ?').bind(beforeIso).run();
 }
 
 export function isUniqueConstraintError(error: unknown): boolean {

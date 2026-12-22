@@ -34,6 +34,18 @@ export interface Env {
   /** Test hooks only. Leave unset in production. */
   GOOGLE_API_BASE_URL?: string;
   GOOGLE_TOKEN_URL?: string;
+  GOOGLE_AUTH_URL?: string;
+}
+
+export interface GoogleOAuthStateRow {
+  state: string;
+  domain: string;
+  client_id: string;
+  client_secret: string;
+  redirect_uri: string;
+  status: 'pending' | 'done' | 'error';
+  message: string;
+  created_at: string;
 }
 
 export interface GoogleSettingsRow {

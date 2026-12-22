@@ -368,15 +368,16 @@
                 <li>Create or select a Google Cloud project.</li>
                 <li>Enable the <strong>Contacts API</strong> (Domain Shared Contacts API).</li>
                 <li>Configure the OAuth consent screen as <strong>Internal</strong> and add the scope <code>https://www.google.com/m8/feeds</code>.</li>
-                <li>Create an OAuth client ID of type <strong>Web application</strong> and add <code>http://127.0.0.1:53682/</code> as an authorized redirect URI.</li>
-                <li>Run <code>npm run oauth:refresh-token</code>, sign in as a super admin, and copy the refresh token it prints.</li>
+                <li>Create an OAuth client ID of type <strong>Web application</strong> and add this authorized redirect URI: <code id="google-oauth-redirect-uri"></code></li>
+                <li>Select <strong>Generate refresh token</strong> below and sign in as a super admin. Google returns the refresh token to this app.</li>
               </ol>
             </div>
             <div class="setup-guide-block">
               <h3>In this app</h3>
               <ol>
-                <li>Enter the Workspace domain, OAuth client ID, client secret and refresh token below.</li>
-                <li>Select <strong>Save settings</strong>. The app saves them in the local SQLite database and uses them for contacts sync. Empty fields use the values in <code>.dev.vars</code>.</li>
+                <li>Enter the Workspace domain, OAuth client ID and client secret below.</li>
+                <li>Select <strong>Generate refresh token</strong> and approve access in the Google window. The app saves the domain, client values and refresh token in the local SQLite database and uses them for contacts sync. Empty fields use the values in <code>.dev.vars</code>.</li>
+                <li>You can also enter a refresh token yourself and select <strong>Save settings</strong>.</li>
                 <li>After saving, use <strong>Import from Google</strong> or <strong>Sync to Google</strong>.</li>
               </ol>
             </div>
@@ -406,6 +407,10 @@
             <input id="google-refresh-token" name="refresh_token" type="password" maxlength="2048" autocomplete="off" spellcheck="false" aria-required="true" aria-describedby="google-refresh-token-hint google-refresh-token-error" />
             <p id="google-refresh-token-hint" class="field-hint" hidden>Saved. Leave blank to keep the current refresh token.</p>
             <p id="google-refresh-token-error" class="field-error" data-google-error-for="refresh_token"></p>
+            <div class="oauth-row">
+              <button id="google-oauth-btn" class="btn btn--ghost btn--small" type="button">Generate refresh token</button>
+              <p class="field-hint">Opens a Google window. Sign in as a super admin and approve access.</p>
+            </div>
           </div>
 
         </div>

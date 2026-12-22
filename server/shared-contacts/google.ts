@@ -8,7 +8,8 @@ const WORK_REL = 'http://schemas.google.com/g/2005#work';
 const ATOM_NS = 'http://www.w3.org/2005/Atom';
 const GD_NS = 'http://schemas.google.com/g/2005';
 const DEFAULT_API_BASE = 'https://www.google.com';
-const DEFAULT_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+export const DEFAULT_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+export const DEFAULT_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const MAX_FEED_PAGES = 1000;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -97,7 +98,7 @@ function stripTrailingSlash(value: string): string {
   return value.replace(/\/+$/, '');
 }
 
-function parseUrlSetting(
+export function parseUrlSetting(
   value: string | undefined,
   fallback: string,
   envName: string,

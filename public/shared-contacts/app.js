@@ -199,9 +199,7 @@ function removeToast(element) {
   window.setTimeout(() => {
     const stack = element.parentElement;
     element.remove();
-    if (stack && !stack.children.length && stack.hidePopover && stack.matches(':popover-open')) {
-      stack.hidePopover();
-    }
+    if (stack && !stack.children.length && stack.hidePopover) stack.hidePopover();
   }, 180);
 }
 
@@ -216,12 +214,9 @@ function toast(message, tone = 'info') {
     window.clearTimeout(timer);
     removeToast(element);
   });
-    stack.appendChild(element);
+  stack.appendChild(element);
   if (stack.showPopover && !stack.matches(':popover-open')) stack.showPopover();
 }
-
-
-
 
 function openDialog(dialog) {
   if (!dialog.open) dialog.showModal();

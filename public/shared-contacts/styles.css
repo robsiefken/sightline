@@ -1755,10 +1755,6 @@ dialog.modal--wide {
   min-width: 0;
 }
 
-.oauth-row--redirect .btn {
-  flex: 0 0 auto;
-}
-
 @media (max-width: 640px) {
   .setup-guide {
     grid-template-columns: 1fr;

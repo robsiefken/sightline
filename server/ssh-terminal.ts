@@ -1,8 +1,7 @@
-import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import type http from 'node:http';
 import { Client } from 'ssh2';
-import { WebSocketServer, type WebSocket } from 'ws';
+import type { WebSocket } from 'ws';
 import type { Asset, Credential } from '../shared/types';
 import { assetConnectionTarget, assetConnectionTargets } from '../shared/asset-target';
 import { isValidHostTarget } from '../shared/network';
@@ -11,6 +10,7 @@ import {
   setAssetSshCredentialId, touchCredential,
 } from './db';
 import { normalizePrivateKey, type SshConfig } from './collectors/ssh';
+import { attachTerminalWebSocket, createTicketStore, ticketExpiresAt } from './terminal-sockets';
 
 interface TerminalTicket {
   assetId: string | null;
@@ -27,14 +27,13 @@ interface TerminalTicket {
   expiresAt: number;
 }
 
-const TICKET_TTL_MS = 30_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 const MIN_IDLE_TIMEOUT_MS = 1_000;
 const MAX_IDLE_TIMEOUT_MS = 60 * 60_000;
 const DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS = 3_000;
 const MIN_HOSTNAME_LOOKUP_TIMEOUT_MS = 100;
 const MAX_HOSTNAME_LOOKUP_TIMEOUT_MS = 15_000;
-const ticketStore = new Map<string, TerminalTicket>();
+const tickets = createTicketStore<TerminalTicket>();
 
 function envTimeoutMs(name: string, fallback: number, min: number, max: number): number {
   const envValue = Number(process.env[name]);
@@ -70,14 +69,6 @@ export function formatSessionDuration(ms: number): string {
   const seconds = totalSeconds % 60;
   return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
-
-const ticketCleanup = setInterval(() => {
-  const now = Date.now();
-  for (const [ticket, entry] of ticketStore) {
-    if (entry.expiresAt <= now) ticketStore.delete(ticket);
-  }
-}, TICKET_TTL_MS);
-ticketCleanup.unref();
 
 function findDiscoveryCredentialId(asset: Asset): string | null {
   if (asset.isDemo || !assetConnectionTarget(asset) || !asset.sources.includes('ssh')) return null;
@@ -135,15 +126,14 @@ interface TicketSession {
 
 function issueTicket(entry: { credential: Credential; config: Record<string, string> }, target: Pick<TerminalTicket, 'assetId' | 'assetHostname' | 'actor' | 'host' | 'port' | 'username'>): TicketSession {
   const idleTimeoutMs = resolveIdleTimeoutMs();
-  const ticket = crypto.randomBytes(32).toString('base64url');
-  ticketStore.set(ticket, {
+  const ticket = tickets.add({
     ...target,
     password: entry.config.password || undefined,
     privateKey: entry.config.privateKey || undefined,
     passphrase: entry.config.passphrase || undefined,
     credentialName: entry.credential.name,
     idleTimeoutMs,
-    expiresAt: Date.now() + TICKET_TTL_MS,
+    expiresAt: ticketExpiresAt(),
   });
   return { ok: true, ticket, host: target.host, port: target.port, username: target.username, credentialName: entry.credential.name, idleTimeoutMs };
 }
@@ -213,14 +203,6 @@ export function createToolSshTerminalTicket(hostInput: string, actor = 'Unknown 
     port: Number(meta.port) || 22,
     username: entry.credential.username ?? 'root',
   });
-}
-
-function takeTicket(ticket: string): TerminalTicket | null {
-  const entry = ticketStore.get(ticket);
-  if (!entry) return null;
-  ticketStore.delete(ticket);
-  if (entry.expiresAt <= Date.now()) return null;
-  return entry;
 }
 
 function friendlyError(err: Error, ticket: TerminalTicket): string {
@@ -376,19 +358,5 @@ function runSession(ws: WebSocket, ticket: TerminalTicket): void {
 }
 
 export function attachSshTerminalWebSocket(server: http.Server): void {
-  const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
-    let url: URL;
-    try { url = new URL(req.url ?? '', 'http://localhost'); } catch { socket.destroy(); return; }
-    if (url.pathname !== '/api/ssh-terminal') return;
-    const ticket = takeTicket(url.searchParams.get('ticket') ?? '');
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      if (!ticket) {
-        ws.send(JSON.stringify({ type: 'error', message: 'Terminal session expired or is not valid. Close this window and try again.' }));
-        ws.close(1008);
-        return;
-      }
-      runSession(ws, ticket);
-    });
-  });
+  attachTerminalWebSocket(server, '/api/ssh-terminal', tickets.take, runSession);
 }

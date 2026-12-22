@@ -14,7 +14,7 @@ interface SessionInfo {
   port: number;
   username?: string;
   credentialName?: string;
-  idleTimeoutMs?: number;
+  idleTimeoutMs: number;
 }
 
 function formatIdleTimeout(ms: number): string {
@@ -29,19 +29,18 @@ function formatIdleTimeout(ms: number): string {
   return `${ms} ms`;
 }
 
-export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, idleTimeoutMs: initialIdleTimeoutMs, onClose }: {
+export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, onClose }: {
   assetId?: string;
   kind?: TerminalShellKind;
   hostname: string;
   port?: number;
-  idleTimeoutMs?: number;
   onClose: () => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState('Starting terminal…');
   const [connected, setConnected] = useState(false);
   const [session, setSession] = useState<SessionInfo | null>(null);
-  const [idleTimeoutMs, setIdleTimeoutMs] = useState(initialIdleTimeoutMs ?? null);
+  const [idleTimeoutMs, setIdleTimeoutMs] = useState<number | null>(null);
   const label = kind === 'telnet' ? 'Telnet' : 'SSH';
   const socketPath = kind === 'telnet' ? '/api/telnet-terminal' : '/api/ssh-terminal';
 
@@ -101,7 +100,7 @@ export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, idle
       .then((info) => {
         if (disposed) return;
         setSession(info);
-        if (info.idleTimeoutMs) setIdleTimeoutMs(info.idleTimeoutMs);
+        setIdleTimeoutMs(info.idleTimeoutMs);
         const target = info.username ? `${info.username}@${info.host}:${info.port}` : `${info.host}:${info.port}`;
         setStatus(`Connecting to ${target}…`);
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

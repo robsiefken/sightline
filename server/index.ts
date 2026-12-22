@@ -1649,10 +1649,6 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 const server = http.createServer(app);
 attachSshTerminalWebSocket(server);
 attachTelnetTerminalWebSocket(server);
-server.on('upgrade', (req, socket) => {
-  const pathname = (req.url ?? '').split('?')[0];
-  if (pathname !== '/api/ssh-terminal' && pathname !== '/api/telnet-terminal') socket.destroy();
-});
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Sightline API + UI listening on http://localhost:${PORT}`);
   console.log(`  Database: ${db ? 'data/sightline.db' : 'unavailable'}\n`);

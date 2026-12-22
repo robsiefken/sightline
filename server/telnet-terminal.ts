@@ -1,11 +1,11 @@
-import crypto from 'node:crypto';
 import net from 'node:net';
 import type http from 'node:http';
 import { StringDecoder } from 'node:string_decoder';
-import { WebSocketServer, type WebSocket } from 'ws';
+import type { WebSocket } from 'ws';
 import { isValidHostTarget } from '../shared/network';
 import { addActivity } from './db';
 import { formatIdleTimeout, formatSessionDuration, resolveIdleTimeoutMs } from './ssh-terminal';
+import { attachTerminalWebSocket, createTicketStore, ticketExpiresAt } from './terminal-sockets';
 
 interface TelnetTicket {
   host: string;
@@ -15,7 +15,6 @@ interface TelnetTicket {
   expiresAt: number;
 }
 
-const TICKET_TTL_MS = 30_000;
 const DEFAULT_TELNET_PORT = 23;
 const IAC = 255;
 const DONT = 254;
@@ -24,16 +23,7 @@ const WONT = 252;
 const WILL = 251;
 const SB = 250;
 const SE = 240;
-const ticketStore = new Map<string, TelnetTicket>();
-
-const ticketCleanup = setInterval(() => {
-  const now = Date.now();
-  for (const [ticket, entry] of ticketStore) {
-    if (entry.expiresAt <= now) ticketStore.delete(ticket);
-  }
-}, TICKET_TTL_MS);
-ticketCleanup.unref();
-
+const tickets = createTicketStore<TelnetTicket>();
 export function createTelnetTerminalTicket(hostInput: string, portInput?: unknown, actor = 'Unknown user'): { ok: true; ticket: string; host: string; port: number; idleTimeoutMs: number } | { ok: false; status: number; message: string } {
   const host = hostInput.trim();
   if (!host) return { ok: false, status: 400, message: 'Enter an IP address or host name.' };
@@ -43,17 +33,8 @@ export function createTelnetTerminalTicket(hostInput: string, portInput?: unknow
     return { ok: false, status: 400, message: 'Port must be a whole number from 1 to 65535.' };
   }
   const idleTimeoutMs = resolveIdleTimeoutMs();
-  const ticket = crypto.randomBytes(32).toString('base64url');
-  ticketStore.set(ticket, { host, port: portRaw, actor, idleTimeoutMs, expiresAt: Date.now() + TICKET_TTL_MS });
+  const ticket = tickets.add({ host, port: portRaw, actor, idleTimeoutMs, expiresAt: ticketExpiresAt() });
   return { ok: true, ticket, host, port: portRaw, idleTimeoutMs };
-}
-
-function takeTicket(ticket: string): TelnetTicket | null {
-  const entry = ticketStore.get(ticket);
-  if (!entry) return null;
-  ticketStore.delete(ticket);
-  if (entry.expiresAt <= Date.now()) return null;
-  return entry;
 }
 
 /** Strip Telnet commands from server output and refuse every option with WONT or DONT. */
@@ -200,19 +181,5 @@ function runSession(ws: WebSocket, ticket: TelnetTicket): void {
 }
 
 export function attachTelnetTerminalWebSocket(server: http.Server): void {
-  const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
-    let url: URL;
-    try { url = new URL(req.url ?? '', 'http://localhost'); } catch { socket.destroy(); return; }
-    if (url.pathname !== '/api/telnet-terminal') return;
-    const ticket = takeTicket(url.searchParams.get('ticket') ?? '');
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      if (!ticket) {
-        ws.send(JSON.stringify({ type: 'error', message: 'Terminal session expired or is not valid. Close this window and try again.' }));
-        ws.close(1008);
-        return;
-      }
-      runSession(ws, ticket);
-    });
-  });
+  attachTerminalWebSocket(server, '/api/telnet-terminal', tickets.take, runSession);
 }

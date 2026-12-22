@@ -1746,8 +1746,17 @@ dialog.modal--wide {
   overflow-wrap: anywhere;
 }
 
+.oauth-row--redirect {
+  flex-wrap: nowrap;
+}
+
 .oauth-row code {
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+.oauth-row--redirect .btn {
+  flex: 0 0 auto;
 }
 
 @media (max-width: 640px) {
@@ -2102,15 +2111,23 @@ dialog.modal[open] {
 
 .toast-stack {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  inset: auto 20px 20px auto;
   z-index: 9999;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 9px;
   max-width: min(420px, calc(100vw - 32px));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
   pointer-events: none;
+}
+
+.toast-stack:not(:popover-open) {
+  display: none;
 }
 
 .toast {

@@ -196,7 +196,13 @@ async function api(path, options = {}) {
 function removeToast(element) {
   if (!element.isConnected) return;
   element.classList.add('is-leaving');
-  window.setTimeout(() => element.remove(), 180);
+  window.setTimeout(() => {
+    const stack = element.parentElement;
+    element.remove();
+    if (stack && !stack.children.length && stack.hidePopover && stack.matches(':popover-open')) {
+      stack.hidePopover();
+    }
+  }, 180);
 }
 
 function toast(message, tone = 'info') {
@@ -210,8 +216,12 @@ function toast(message, tone = 'info') {
     window.clearTimeout(timer);
     removeToast(element);
   });
-  stack.appendChild(element);
+    stack.appendChild(element);
+  if (stack.showPopover && !stack.matches(':popover-open')) stack.showPopover();
 }
+
+
+
 
 function openDialog(dialog) {
   if (!dialog.open) dialog.showModal();

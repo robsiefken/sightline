@@ -84,7 +84,18 @@ The **Network Tools** page has six read-only checks that run from the Sightline 
 
 ### Shared Contacts
 
-The **Network Tools** page has a **Shared Contacts** button. It opens the Google Workspace Shared Contacts Manager inside Sightline. The manager uses your Sightline sign-in. Users with **View inventory** can read contacts and export CSV. Users with **Edit assets** can also add or edit contacts, import CSV, import from Google, sync to Google, change Google settings and change the schedule. It keeps its contact list in a separate SQLite file at `data/shared-contacts.sqlite` (or beside `sightline.db` when `SIGHTLINE_DATA_DIR` is set). Use **Google Settings** in the manager to save the Workspace domain and OAuth client values. The manager can import shared contacts from Google, add or edit contacts, import and export CSV files, sync changes to Google and run the optional 15-minute scheduled sync. It also reads the `GOOGLE_*` values from `.dev.vars` or the server environment. The contacts app uses only your Sightline sign-in. It has no separate local admin login or local account tables.
+The **Network Tools** page has a **Shared Contacts** button. It opens the Google Workspace Shared Contacts Manager inside Sightline. The manager uses your Sightline sign-in. Users with **View inventory** can read contacts and export CSV. Users with **Edit assets** can also add or edit contacts, import CSV, import from Google, sync to Google, change Google settings and change the schedule. It keeps its contact list in a separate SQLite file at `data/shared-contacts.sqlite` (or beside `sightline.db` when `SIGHTLINE_DATA_DIR` is set). The manager can import shared contacts from Google, add or edit contacts, import and export CSV files, sync changes to Google and run the optional 15-minute scheduled sync. It also reads the `GOOGLE_*` values from `.dev.vars` or the server environment. The contacts app uses only your Sightline sign-in. It has no separate local admin login or local account tables.
+
+To connect Google:
+
+1. In the Google Cloud Console, create or select a project and enable the **Contacts API** (Domain Shared Contacts API).
+2. Set the OAuth consent screen to **Internal** and add the scope `https://www.google.com/m8/feeds`.
+3. Create an OAuth client ID of type **Web application** and add this authorized redirect URI: `http://localhost:3000/api/shared-contacts/oauth/callback`. Replace `localhost:3000` with the address and port you use to open Sightline. If you use a host name or IP other than `localhost` or `127.0.0.1`, use `https://` and that host name. The **Google Settings** dialog shows the redirect URI for the current app address, with a **Copy** button next to it.
+4. In Sightline, open **Network Tools**, select **Shared Contacts** and then select **Google Settings**. Enter the Workspace domain, OAuth client ID and OAuth client secret.
+5. Select **Generate refresh token**. A Google window opens. Sign in as a Google Workspace super admin and approve access. The app receives the refresh token and saves it with the domain and client values in the local SQLite database.
+6. Select **Import from Google** or **Sync to Google**.
+
+You can also paste a refresh token yourself and select **Save settings**. Empty fields use the values from `.dev.vars` or the server environment.
 
 ### Website monitors
 

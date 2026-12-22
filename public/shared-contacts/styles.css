@@ -1746,6 +1746,10 @@ dialog.modal--wide {
   overflow-wrap: anywhere;
 }
 
+.oauth-row code {
+  min-width: 0;
+}
+
 @media (max-width: 640px) {
   .setup-guide {
     grid-template-columns: 1fr;

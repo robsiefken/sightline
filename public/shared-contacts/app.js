@@ -1550,6 +1550,37 @@ async function openGoogleSettings() {
   }
 }
 
+async function copyGoogleOAuthRedirectUri() {
+  const text = $('google-oauth-redirect-uri').textContent || '';
+  if (!text) return;
+  let copied = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    // Use the fallback below.
+  }
+  if (!copied) {
+    // The Clipboard API needs HTTPS. Use the older method on plain HTTP.
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      // The toast below reports the failure.
+    }
+    area.remove();
+  }
+  toast(copied ? 'Redirect URI copied.' : 'Could not copy. Select the URI and copy it.', copied ? 'success' : 'error');
+}
+
 async function saveGoogleSettings(event) {
   event.preventDefault();
   if (googleSettingsSaving || googleSettingsLoading) return;
@@ -1696,12 +1727,7 @@ async function startGoogleOAuth() {
   }
 }
 
-window.addEventListener('message', (event) => {
-  if (event.origin !== window.location.origin) return;
-  if (!event.data || event.data.type !== 'shared-contacts-google-oauth' || !googleOAuth) return;
-  void pollGoogleOAuth(googleOAuth.state);
-});
-
+$('google-oauth-redirect-copy').addEventListener('click', copyGoogleOAuthRedirectUri);
 $('google-oauth-btn').addEventListener('click', startGoogleOAuth);
 $('google-settings-btn').addEventListener('click', openGoogleSettings);
 document.addEventListener('click', (event) => {

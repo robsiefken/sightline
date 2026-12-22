@@ -9,6 +9,7 @@ import {
   DEFAULT_AUTH_URL,
   DEFAULT_TOKEN_URL,
   GOOGLE_SCOPE,
+  extractGoogleErrorDetail,
   isGoogleDomain,
   parseUrlSetting,
 } from './google';
@@ -16,25 +17,18 @@ import type { Env } from './types';
 
 const OAUTH_STATE_TTL_MS = 15 * 60 * 1000;
 
-export type OAuthStartResult =
+type OAuthStartResult =
   | { ok: true; state: string; url: string; redirectUri: string }
   | { ok: false; fields: Record<string, string>; message: string };
 
-export interface OAuthCallbackResult {
+interface OAuthCallbackResult {
   ok: boolean;
   message: string;
 }
 
 /** The redirect URI the Google Cloud OAuth client must allow for this app origin. */
-export function googleOAuthRedirectUri(origin: string): string {
+function googleOAuthRedirectUri(origin: string): string {
   return `${origin}/api/shared-contacts/oauth/callback`;
-}
-
-function oauthEndpoints(env: Env): { authUrl: string; tokenUrl: string; problems: string[] } {
-  const problems: string[] = [];
-  const authUrl = parseUrlSetting(env.GOOGLE_AUTH_URL, DEFAULT_AUTH_URL, 'GOOGLE_AUTH_URL', problems);
-  const tokenUrl = parseUrlSetting(env.GOOGLE_TOKEN_URL, DEFAULT_TOKEN_URL, 'GOOGLE_TOKEN_URL', problems);
-  return { authUrl, tokenUrl, problems };
 }
 
 /** Check the entered OAuth client values and build the Google consent URL. */
@@ -61,7 +55,8 @@ export async function startGoogleOAuth(
     return { ok: false, fields, message: 'Check the Google settings.' };
   }
 
-  const { authUrl, problems } = oauthEndpoints(env);
+  const problems: string[] = [];
+  const authUrl = parseUrlSetting(env.GOOGLE_AUTH_URL, DEFAULT_AUTH_URL, 'GOOGLE_AUTH_URL', problems);
   if (problems.length > 0) return { ok: false, fields: {}, message: problems[0] };
 
   const redirectUri = googleOAuthRedirectUri(origin);
@@ -91,26 +86,10 @@ export async function startGoogleOAuth(
   return { ok: true, state, url: url.toString(), redirectUri };
 }
 
-function tokenErrorMessage(text: string, status: number): string {
-  try {
-    const data = JSON.parse(text) as { error?: unknown; error_description?: unknown };
-    const detail = typeof data.error_description === 'string'
-      ? data.error_description
-      : typeof data.error === 'string'
-        ? data.error
-        : '';
-    if (detail) return `Google token request failed (${status}): ${detail}`;
-  } catch {
-    // Use the generic message below.
-  }
-  return `Google token request failed (${status}).`;
-}
-
 /** Exchange the Google authorization code for a refresh token and save the settings. */
 export async function completeGoogleOAuth(
   env: Env,
   params: URLSearchParams,
-  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>,
 ): Promise<OAuthCallbackResult> {
   const state = (params.get('state') ?? '').trim();
   if (!state) return { ok: false, message: 'The Google sign-in request is missing its state value. Try again.' };
@@ -134,13 +113,13 @@ export async function completeGoogleOAuth(
   const code = (params.get('code') ?? '').trim();
   if (!code) return await finish(false, 'Google did not return an authorization code. Try again.');
 
-  const { tokenUrl, problems } = oauthEndpoints(env);
+  const problems: string[] = [];
+  const tokenUrl = parseUrlSetting(env.GOOGLE_TOKEN_URL, DEFAULT_TOKEN_URL, 'GOOGLE_TOKEN_URL', problems);
   if (problems.length > 0) return await finish(false, problems[0]);
 
-  const doFetch = fetchImpl ?? ((input: string, init?: RequestInit) => fetch(input, init));
   let response: Response;
   try {
-    response = await doFetch(tokenUrl, {
+    response = await fetch(tokenUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -160,7 +139,9 @@ export async function completeGoogleOAuth(
   }
 
   const text = await response.text();
-  if (!response.ok) return await finish(false, tokenErrorMessage(text, response.status));
+  if (!response.ok) {
+    return await finish(false, `Google token request failed (${response.status}): ${extractGoogleErrorDetail(text)}`);
+  }
 
   let refreshToken = '';
   try {

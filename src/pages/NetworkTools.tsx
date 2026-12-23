@@ -428,7 +428,7 @@ export function NetworkTools() {
     setShellOpen(kind);
     if (kind === 'ssh') {
       apiGet<{ items: ShellCredential[] }>('/api/tools/ssh-credentials')
-        .then((res) => setShellCredentials(res.items ?? []))
+        .then((res) => setShellCredentials(res.items))
         .catch(() => setShellCredentials([]));
     }
   }

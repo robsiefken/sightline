@@ -165,9 +165,7 @@ export function createToolSshTerminalTicket(hostInput: string, credentialId = ''
   const selected = pickToolSshCredential(host, credentialId);
   if ('status' in selected) return { ok: false, ...selected };
   const entry = getCredentialSecret(selected.id);
-  if (!entry || entry.credential.protocol !== 'ssh') {
-    return { ok: false, status: 400, message: 'The SSH credential profile is no longer available.' };
-  }
+  if (!entry) return { ok: false, status: 400, message: 'The SSH credential profile is no longer available.' };
   const meta = entry.credential.fields ?? {};
   touchCredential(selected.id);
   return issueTicket(entry, {

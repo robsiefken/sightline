@@ -68,14 +68,14 @@ export function attachTerminalWebSocket<T>(
 ): void {
   let routes = routeTables.get(server);
   if (!routes) {
-    const map = new Map<string, (ws: WebSocket, url: URL) => void>();
-    routes = map;
-    routeTables.set(server, map);
+    routes = new Map();
+    routeTables.set(server, routes);
     const wss = new WebSocketServer({ noServer: true });
+    const table = routes;
     server.on('upgrade', (req, socket, head) => {
       let url: URL;
       try { url = new URL(req.url ?? '', 'http://localhost'); } catch { socket.destroy(); return; }
-      const handler = map.get(url.pathname);
+      const handler = table.get(url.pathname);
       if (!handler) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => handler(ws, url));
     });

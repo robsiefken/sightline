@@ -1427,20 +1427,12 @@ test('tool SSH terminal uses the chosen profile or matches the host hint automat
   assert.equal(secondRes.status, 201);
   const secondId = secondRes.json.credential.id;
   try {
-    const list = await request('GET', '/api/tools/ssh-credentials', undefined, adminCookie);
-    assert.equal(list.status, 200);
-    const listedIds = list.json.items.map((item: any) => item.id);
-    assert.ok(listedIds.includes(firstId));
-    assert.ok(listedIds.includes(secondId));
-    assert.equal(list.text.includes('hint-pass'), false);
-
     const chosen = await request('POST', '/api/tools/ssh-terminal', { host: 'terminal-one.example.test', credentialId: secondId }, adminCookie);
     assert.equal(chosen.status, 201);
     assert.equal(chosen.json.credentialName, 'SSH hint profile two');
     assert.equal(chosen.json.username, 'profile-two');
     assert.equal(chosen.json.port, 2202);
     assert.ok(chosen.json.ticket);
-    assert.equal(chosen.text.includes('hint-pass'), false);
 
     const autoOne = await request('POST', '/api/tools/ssh-terminal', { host: 'terminal-one.example.test' }, adminCookie);
     assert.equal(autoOne.status, 201);

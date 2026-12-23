@@ -31,7 +31,7 @@ import { buildPrinterFindings } from './collectors/printer-info';
 import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud';
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpCollectResult, type SnmpConfig } from './collectors/snmp';
-import { collectLldp, formatLldpLink, lldpNeighborInfo, type LldpCollection, type LldpNeighbor } from './collectors/lldp';
+import { addLldpLink, collectLldp, formatLldpLink, lldpNeighborInfo, lldpNeighborName, type LldpCollection, type LldpNeighbor } from './collectors/lldp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
 import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizePendingRestart, normalizeWindowsShares, runWindowsPowerAction, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
@@ -290,7 +290,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
       });
       let links = 0;
       for (const r of lldpResults) {
-        if (!r.collection || !r.collection.neighbors.length) continue;
+        if (!r.collection) continue;
         lldpCollections.set(r.ip, r.collection);
         links += r.collection.neighbors.length;
       }
@@ -345,6 +345,14 @@ async function runLiveScan(scan: Scan): Promise<void> {
       const key = factKey(fact);
       notesByKey.set(key, [...(notesByKey.get(key) ?? []), line]);
     };
+    const addLink = (fact: AssetInput, link: NonNullable<AssetInput['lldpLinks']>[number]) => {
+      fact.lldpLinks = addLldpLink(fact.lldpLinks ?? [], link);
+    };
+    // A device that answered LLDP with no neighbours now must clear its old links.
+    for (const localIp of lldpCollections.keys()) {
+      const local = candidates.get(localIp);
+      if (local) local.lldpLinks = [];
+    }
     for (const [localIp, collection] of lldpCollections) {
       const local = candidates.get(localIp);
       if (!local) continue;
@@ -385,6 +393,8 @@ async function runLiveScan(scan: Scan): Promise<void> {
         markLldp(target);
         addNote(local, `LLDP ${formatLldpLink(portLabel, neighbor)}`);
         addNote(target, `LLDP: linked to ${localName} ${portLabel}${neighbor.portId ? ` · peer port ${neighbor.portId}` : ''}`);
+        addLink(local, { localPort: portLabel, neighbor: lldpNeighborName(neighbor), neighborPort: neighbor.portId ?? null, capabilities: neighbor.capabilities });
+        addLink(target, { localPort: neighbor.portId ?? 'unknown port', neighbor: localName, neighborPort: portLabel, capabilities: [] });
       }
     }
     for (const fact of allFacts()) {

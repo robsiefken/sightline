@@ -139,6 +139,13 @@ export interface PendingRestart {
   collectedAt: string;
 }
 
+export interface LldpLink {
+  localPort: string;
+  neighbor: string;
+  neighborPort: string | null;
+  capabilities: string[];
+}
+
 export interface DeviceImage {
   url: string;
   title: string;
@@ -158,6 +165,7 @@ export interface Asset {
   ipConfigurations: IpConfiguration[];
   mac: string | null;
   type: AssetType;
+  categoryId: string;
   manufacturer: string | null;
   model: string | null;
   serial: string | null;
@@ -185,6 +193,7 @@ export interface Asset {
   shares: WindowsShare[];
   printers: InstalledPrinter[];
   printerHealth: PrinterHealth | null;
+  lldpLinks: LldpLink[];
   diskGb: number | null;
   openPorts: PortInfo[];
   sources: DiscoverySource[];
@@ -211,7 +220,7 @@ export type AssetDetailsPatch = Partial<Pick<Asset,
   | 'externalId' | 'hostname' | 'ip' | 'mac' | 'type' | 'manufacturer' | 'model' | 'serial' | 'os' | 'osVersion'
   | 'loggedOnUser' | 'firmware' | 'status' | 'criticality' | 'location' | 'siteId' | 'department' | 'owner' | 'subnet' | 'vlan'
   | 'gateway' | 'uptimeHours' | 'cpuModel' | 'cpuCores' | 'memoryGb' | 'memoryModules' | 'diskGb' | 'openPorts' | 'tags' | 'notes'
-  | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType'
+  | 'cloudProvider' | 'cloudRegion' | 'cloudAccountId' | 'instanceType' | 'categoryId'
 >>;
 
 export type AssetFieldValue = string | number | string[] | PortInfo[] | MemoryModule[] | null;
@@ -266,6 +275,15 @@ export interface DeviceType {
   id: string;
   key: string;
   label: string;
+  builtIn: boolean;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Category {
+  id: string;
+  name: string;
   builtIn: boolean;
   assetCount: number;
   createdAt: string;

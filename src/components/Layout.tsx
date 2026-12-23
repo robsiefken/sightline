@@ -88,6 +88,7 @@ export function Layout() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const appliedSearchRef = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
   const alertsRef = useRef<HTMLDivElement>(null);
@@ -96,6 +97,19 @@ export function Layout() {
 
   const section = location.pathname.split('/')[1] ?? '';
   const pageName = section === 'assets' && location.pathname.split('/')[2] ? 'Asset details' : PAGE_NAMES[section] ?? 'Overview';
+
+  // Keep the top search box in step with the Assets list URL query (shared links, Back, clear chip).
+  // Skip filter changes so typed text in the box is not lost before the user submits it.
+  useEffect(() => {
+    if (section !== 'assets' || location.pathname.split('/')[2]) {
+      appliedSearchRef.current = null;
+      return;
+    }
+    const urlSearch = new URLSearchParams(location.search).get('search') ?? '';
+    if (urlSearch === appliedSearchRef.current) return;
+    appliedSearchRef.current = urlSearch;
+    setQuery(urlSearch);
+  }, [location.pathname, location.search, section]);
 
   useEffect(() => {
     let active = true;

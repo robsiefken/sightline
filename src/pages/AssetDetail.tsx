@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Check, ChevronRight, CircleCheck, Cloud, ExternalLink, LogOut, Pencil, Plus, Power, Radar, RefreshCw, Save, ScanSearch, Server, Terminal, X,
 } from 'lucide-react';
-import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Credential, Criticality, DeviceImage, DeviceType, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
+import type { Asset, AssetDetailsPatch, AssetPendingChange, AssetStatus, AssetType, Category, Credential, Criticality, DeviceImage, DeviceType, DiscoverySource, Finding, MemoryModule, PortInfo, PrinterHealth, PrinterSupply, PrinterTray, Site, WindowsPowerAction } from '../../shared/types';
 import {
   ASSET_TYPE_LABELS, apiGet, apiPatch, apiPost, assetWebUrl, formatDate, formatDateTime, formatDuration, formatUptime, newTag, pluralize, statusLabel, timeAgo,
   type AssetDetailResponse,
@@ -13,6 +13,7 @@ import { rescanTargetForAsset } from '../lib/rescan-target';
 import { scrollModalToTop } from '../lib/modal-scroll';
 import { rescanScanDefaults } from '../lib/scan-modal-defaults';
 import { deviceTypeLabel, mergeDeviceTypeLabels } from '../lib/device-types';
+import { CategoryManagerModal } from '../components/CategoryManagerModal';
 import { TerminalShellModal } from '../components/TerminalShellModal';
 import { WindowsCommandModal } from '../components/WindowsCommandModal';
 import {
@@ -20,7 +21,7 @@ import {
   StatusPill, TYPE_COLORS, cx,
 } from '../components/ui';
 
-interface EditForm { type: AssetType; criticality: Criticality; siteId: string; owner: string; location: string; department: string; notes: string; tags: string[] }
+interface EditForm { type: AssetType; categoryId: string; criticality: Criticality; siteId: string; owner: string; location: string; department: string; notes: string; tags: string[] }
 
 const POWER_ACTION_COPY: Record<WindowsPowerAction, { title: string; confirm: string; warning: string }> = {
   logoff: {
@@ -49,6 +50,7 @@ function formatImageLicense(image: DeviceImage): string | null {
 function toForm(asset: Asset): EditForm {
   return {
     type: asset.type,
+    categoryId: asset.categoryId,
     criticality: asset.criticality,
     siteId: asset.siteId ?? '',
     owner: asset.owner ?? '',
@@ -77,6 +79,7 @@ interface DeviceEditForm {
   hostname: string;
   externalId: string;
   type: AssetType;
+  categoryId: string;
   status: AssetStatus;
   criticality: Criticality;
   ip: string;
@@ -119,6 +122,7 @@ function toDeviceEditForm(asset: Asset): DeviceEditForm {
     hostname: asset.hostname,
     externalId: asset.externalId ?? '',
     type: asset.type,
+    categoryId: asset.categoryId,
     status: asset.status,
     criticality: asset.criticality,
     ip: asset.ip ?? '',
@@ -310,6 +314,8 @@ export function AssetDetail() {
   const [departments, setDepartments] = useState<string[]>([]);
   const [manufacturers, setManufacturers] = useState<string[]>([]);
   const [deviceTypes, setDeviceTypes] = useState<DeviceType[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [busyFinding, setBusyFinding] = useState<string | null>(null);
@@ -326,6 +332,7 @@ export function AssetDetail() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [deviceImage, setDeviceImage] = useState<DeviceImage | null>(null);
   const [deviceImageFailed, setDeviceImageFailed] = useState(false);
+  const statusCheckedId = useRef<string | null>(null);
 
   function load(showSpinner = false) {
     if (!id) return;
@@ -345,6 +352,27 @@ export function AssetDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, refreshTick]);
 
+  const canEdit = can('inventory.manage');
+
+  // Run one quick ping when an asset page opens, then show the live status and any pending change.
+  useEffect(() => {
+    if (!canEdit || !id || statusCheckedId.current === id) return;
+    statusCheckedId.current = id;
+    apiPost<{ asset?: Asset; manualFields?: string[]; pendingChanges?: AssetPendingChange[] }>(`/api/assets/${id}/check-status`, {})
+      .then((res) => {
+        const checked = res.asset;
+        if (!checked) return;
+        setData((prev) => (prev && prev.asset.id === checked.id
+          ? {
+              ...prev,
+              asset: { ...prev.asset, status: checked.status, updatedAt: checked.updatedAt },
+              ...(res.manualFields && res.pendingChanges ? { manualFields: res.manualFields, pendingChanges: res.pendingChanges } : {}),
+            }
+          : prev));
+      })
+      .catch(() => { /* status check is optional */ });
+  }, [canEdit, id]);
+
   const rescanTarget = data ? rescanTargetForAsset(data.asset) : undefined;
   const rescanDefaults = rescanScanDefaults(data?.lastScan);
   const assetManufacturer = data?.asset.manufacturer ?? null;
@@ -360,7 +388,13 @@ export function AssetDetail() {
     return () => { active = false; };
   }, [id, assetManufacturer, assetModel, refreshTick]);
 
-  const canEdit = can('inventory.manage');
+  useEffect(() => {
+    let active = true;
+    apiGet<{ items: Category[] }>('/api/categories')
+      .then((res) => { if (active) setCategories(res.items); })
+      .catch(() => { if (active) setCategories([]); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     let active = true;
     apiGet<{ items: DeviceType[] }>('/api/device-types')
@@ -385,6 +419,7 @@ export function AssetDetail() {
   }, [canEdit]);
 
   const typeLabels = useMemo(() => mergeDeviceTypeLabels(deviceTypes), [deviceTypes]);
+  const categoryLabels = useMemo(() => Object.fromEntries(categories.map((category) => [category.id, category.name])), [categories]);
 
   const original = useMemo(() => (data ? toForm(data.asset) : null), [data]);
   const dirty = !!form && !!original && JSON.stringify(form) !== JSON.stringify(original);
@@ -445,6 +480,7 @@ export function AssetDetail() {
     try {
       const res = await apiPatch<{ asset: Asset; manualFields: string[]; pendingChanges: AssetPendingChange[] }>(`/api/assets/${asset.id}`, {
         type: form.type,
+        categoryId: form.categoryId,
         criticality: form.criticality,
         siteId: form.siteId || null,
         owner: form.owner.trim() || null,
@@ -505,6 +541,7 @@ export function AssetDetail() {
   ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()).slice(0, 7);
 
   const tags = form?.tags ?? asset.tags;
+  const lldpLinks = asset.lldpLinks ?? [];
   const canEditAll = can('inventory.manage') && can('users.manage');
   const canViewPowerProfiles = can('integrations.view') || can('integrations.manage') || can('discovery.run');
   const showPowerActions = isWindowsAsset && !asset.isDemo && can('inventory.manage');
@@ -1038,6 +1075,37 @@ export function AssetDetail() {
               )}
             </div>
 
+            {lldpLinks.length > 0 && (
+              <>
+                <div className="ports-head">
+                  <h3>LLDP neighbors</h3>
+                  <span className="muted">{pluralize(lldpLinks.length, 'link')} reported over LLDP</span>
+                </div>
+                <div className="lldp-table-wrap">
+                  <table className="data-table lldp-table">
+                    <thead>
+                      <tr>
+                        <th>Local port</th>
+                        <th>Neighbor</th>
+                        <th>Neighbor port</th>
+                        <th>Capabilities</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lldpLinks.map((link, index) => (
+                        <tr key={`${link.localPort}-${link.neighbor}-${index}`}>
+                          <td className="mono">{link.localPort}</td>
+                          <td>{link.neighbor}</td>
+                          <td className="mono">{link.neighborPort ?? '—'}</td>
+                          <td>{link.capabilities.length ? link.capabilities.join(', ') : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
             {additionalIpConfigurations.length > 0 && (
               <>
                 <div className="ports-head">
@@ -1143,6 +1211,7 @@ export function AssetDetail() {
             </div>
             {!can('inventory.manage') ? (
               <div className="record-facts ownership-readonly">
+                <div><span>Category</span><strong>{categoryLabels[asset.categoryId] ?? asset.categoryId}</strong></div>
                 <div><span>Business criticality</span><strong>{asset.criticality.charAt(0).toUpperCase() + asset.criticality.slice(1)}</strong></div>
                 <div><span>Assigned to</span><strong>{asset.owner ?? '—'}</strong></div>
                 <div><span>Department</span><strong>{asset.department ?? '—'}</strong></div>
@@ -1153,6 +1222,20 @@ export function AssetDetail() {
               </div>
             ) : form && (
               <form className="edit-form" onSubmit={(e) => { e.preventDefault(); save(); }}>
+                <label className="field">
+                  <span className="field__label">Category</span>
+                  <select className="select" value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>{category.name}</option>
+                    ))}
+                    {!categories.some((category) => category.id === form.categoryId) && (
+                      <option value={form.categoryId}>{categoryLabels[form.categoryId] ?? form.categoryId}</option>
+                    )}
+                  </select>
+                  <span className="field__hint">
+                    <button type="button" className="link-btn" onClick={() => setCategoryManagerOpen(true)}>Manage categories</button>
+                  </span>
+                </label>
                 <label className="field">
                   <span className="field__label">Device type</span>
                   <select className="select" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as AssetType })}>
@@ -1335,11 +1418,22 @@ export function AssetDetail() {
         <WindowsCommandModal assetId={asset.id} hostname={asset.hostname} onClose={() => setCommandOpen(false)} />
       )}
 
+      {categoryManagerOpen && canEdit && (
+        <CategoryManagerModal
+          categories={categories}
+          onClose={() => setCategoryManagerOpen(false)}
+          onChanged={(items) => {
+            setCategories(items);
+          }}
+        />
+      )}
+
       {editDeviceOpen && canEditAll && (
         <DeviceEditModal
           asset={asset}
           sites={sites}
           typeLabels={typeLabels}
+          categories={categories}
           departments={departments}
           manufacturers={manufacturers}
           onClose={() => setEditDeviceOpen(false)}
@@ -1366,10 +1460,11 @@ function optionalNumber(value: string, label: string, integer = false): number |
   return parsed;
 }
 
-export function DeviceEditModal({ asset, sites, typeLabels, departments, manufacturers, onClose, onSaved }: {
+export function DeviceEditModal({ asset, sites, typeLabels, categories, departments, manufacturers, onClose, onSaved }: {
   asset: Asset;
   sites: Site[];
   typeLabels: Record<string, string>;
+  categories: Category[];
   departments: string[];
   manufacturers: string[];
   onClose: () => void;
@@ -1472,6 +1567,7 @@ export function DeviceEditModal({ asset, sites, typeLabels, departments, manufac
         hostname,
         externalId: form.externalId.trim() || null,
         type: form.type,
+        categoryId: form.categoryId,
         status: form.status,
         criticality: form.criticality,
         ip: form.ip.trim() || null,
@@ -1542,7 +1638,7 @@ export function DeviceEditModal({ asset, sites, typeLabels, departments, manufac
               <input className="input mono" value={form.externalId} onChange={(e) => setField('externalId', e.target.value)} maxLength={240} />
             </Field>
           </div>
-          <div className="form-grid form-grid--3">
+          <div className="form-grid form-grid--2">
             <Field label="Device type">
               <select className="select" value={form.type} onChange={(e) => setField('type', e.target.value as AssetType)}>
                 {Object.entries(typeLabels).map(([type, label]) => (
@@ -1550,6 +1646,18 @@ export function DeviceEditModal({ asset, sites, typeLabels, departments, manufac
                 ))}
               </select>
             </Field>
+            <Field label="Category">
+              <select className="select" value={form.categoryId} onChange={(e) => setField('categoryId', e.target.value)}>
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>{category.name}</option>
+                ))}
+                {!categories.some((category) => category.id === form.categoryId) && (
+                  <option value={form.categoryId}>{form.categoryId}</option>
+                )}
+              </select>
+            </Field>
+          </div>
+          <div className="form-grid form-grid--2">
             <Field label="Status">
               <select className="select" value={form.status} onChange={(e) => setField('status', e.target.value as AssetStatus)}>
                 {(['online', 'offline', 'warning', 'unknown'] as AssetStatus[]).map((status) => (

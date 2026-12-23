@@ -34,6 +34,7 @@ import {
   CRITICALITIES,
   STATUSES,
   addActivity,
+  createCategory,
   createCloudAccount,
   createCredential,
   createDepartment,
@@ -47,6 +48,7 @@ import {
   createWebsiteMonitor,
   db,
   deleteAsset,
+  deleteCategory,
   deleteCloudAccount,
   deleteCredential,
   deleteDepartment,
@@ -57,12 +59,14 @@ import {
   deleteSite,
   deleteWebsiteMonitor,
   failStaleScans,
+  findCategoryByName,
   findDepartmentByName,
   findDeviceTypeByLabel,
   findManufacturerByName,
   findPersonByName,
   findSiteByName,
   getAsset,
+  getCategory,
   getDepartment,
   getDeviceType,
   getAssetDeviceImage,
@@ -81,6 +85,7 @@ import {
   isKnownAssetType,
   listActivity,
   listAssets,
+  listCategories,
   listCloudAccounts,
   listCredentials,
   listDepartments,
@@ -101,6 +106,7 @@ import {
   setFindingStatus,
   TYPE_LABELS,
   updateAssetDetails,
+  updateCategoryName,
   updateDepartment,
   updateDeviceTypeLabel,
   updateManufacturer,
@@ -116,6 +122,7 @@ import { runAssetPowerAction, runCredentialTest, startScan, startScheduleRunner,
 import { normalizeWebsiteUrl } from './collectors/uptime';
 import { runWebsiteCheck, startWebsiteMonitorRunner } from './uptime';
 import { lookupTool, checkPortTool, pingTool, tracerouteTool, urlStatusTool, whoisTool } from './network-tools';
+import { pingAssetStatus, startAssetPingRunner } from './asset-ping';
 import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/runtime';
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsCommandShell } from './collectors/windows-command';
@@ -134,6 +141,7 @@ initSchema();
 failStaleScans();
 startScheduleRunner();
 startWebsiteMonitorRunner();
+startAssetPingRunner();
 const sharedContactsTimer = startSharedContactsScheduler();
 
 const app = express();
@@ -496,6 +504,47 @@ app.delete('/api/manufacturers/:id', requirePermission('users.manage'), (req, re
   res.json({ ok: true });
 });
 
+// ── Categories ───────────────────────────────────────────────
+
+app.get('/api/categories', requirePermission('inventory.view'), (_req, res) => {
+  res.json({ items: listCategories() });
+});
+
+function validateCategoryName(value: unknown, excludeId?: string): string {
+  const name = str(value, 60).replace(/\s+/g, ' ').trim();
+  if (!name) throw new HttpError(400, 'Category name is required.');
+  if (findCategoryByName(name, excludeId)) throw new HttpError(400, 'A category with this name already exists.');
+  return name;
+}
+
+app.post('/api/categories', requirePermission('inventory.manage'), (req, res) => {
+  const name = validateCategoryName(req.body?.name);
+  const category = createCategory(name);
+  addActivity('system', 'Category created', name);
+  res.status(201).json({ category });
+});
+
+app.patch('/api/categories/:id', requirePermission('inventory.manage'), (req, res) => {
+  const existing = getCategory(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Category not found.');
+  const name = validateCategoryName(req.body?.name, existing.id);
+  const category = updateCategoryName(existing.id, name)!;
+  addActivity('system', 'Category updated', existing.name === name ? name : `${existing.name} → ${name}`);
+  res.json({ category });
+});
+
+app.delete('/api/categories/:id', requirePermission('inventory.manage'), (req, res) => {
+  const existing = getCategory(String(req.params.id));
+  if (!existing) throw new HttpError(404, 'Category not found.');
+  if (existing.builtIn) throw new HttpError(409, 'Built-in categories cannot be deleted. Rename it instead.');
+  if (existing.assetCount > 0) {
+    throw new HttpError(409, `This category is used by ${existing.assetCount} asset${existing.assetCount === 1 ? '' : 's'}. Move those assets to another category before deleting it.`);
+  }
+  deleteCategory(existing.id);
+  addActivity('system', 'Category deleted', existing.name);
+  res.json({ ok: true });
+});
+
 // ── Device types ─────────────────────────────────────────────
 
 app.get('/api/device-types', requireAnyPermission(['inventory.view', 'users.manage']), (_req, res) => {
@@ -569,7 +618,8 @@ app.get('/api/assets/meta', requirePermission('inventory.view'), (_req, res) => 
   const departments = mergeFilterNames(listDepartments().map((department) => department.name), distinctAssetValues('department'));
   const manufacturers = mergeFilterNames(listManufacturers().map((manufacturer) => manufacturer.name), distinctAssetValues('manufacturer'));
   const deviceTypes = listDeviceTypes().map((type) => ({ key: type.key, label: type.label }));
-  res.json({ locations, types, sites, people, departments, manufacturers, deviceTypes });
+  const categories = listCategories().map((category) => ({ id: category.id, name: category.name }));
+  res.json({ locations, types, sites, people, departments, manufacturers, deviceTypes, categories });
 });
 
 function exportQuery(req: Request): AssetQuery {
@@ -671,6 +721,14 @@ app.get('/api/assets/:id', requirePermission('inventory.view'), (req, res) => {
   });
 });
 
+app.post('/api/assets/:id/check-status', requirePermission('inventory.manage'), asyncRoute(async (req, res) => {
+  const asset = getAsset(String(req.params.id));
+  if (!asset) throw new HttpError(404, 'Asset not found.');
+  const result = await pingAssetStatus(asset);
+  const updated = result.asset ?? asset;
+  res.json({ ...result, asset: updated, ...getAssetManualState(updated.id) });
+}));
+
 app.get('/api/assets/:id/device-image', requirePermission('inventory.view'), asyncRoute(async (req, res) => {
   const asset = getAsset(String(req.params.id));
   if (!asset) throw new HttpError(404, 'Asset not found.');
@@ -706,7 +764,7 @@ app.post('/api/assets/:id/ssh-terminal', requirePermission('inventory.manage'), 
   res.status(201).json(session);
 }));
 
-const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'criticality', 'status', 'owner', 'location', 'siteId', 'department', 'notes', 'tags']);
+const BASIC_ASSET_EDIT_FIELDS = new Set(['type', 'categoryId', 'criticality', 'status', 'owner', 'location', 'siteId', 'department', 'notes', 'tags']);
 
 const ASSET_FIELD_LABELS: Record<string, string> = {
   externalId: 'External ID', hostname: 'Hostname', ip: 'IP address', mac: 'MAC address', type: 'Type',
@@ -715,7 +773,7 @@ const ASSET_FIELD_LABELS: Record<string, string> = {
   location: 'Location', siteId: 'Site', department: 'Department', owner: 'Assigned to', subnet: 'Subnet', vlan: 'VLAN',
   gateway: 'Gateway', uptimeHours: 'Uptime hours', cpuModel: 'CPU model', cpuCores: 'CPU threads',
   memoryGb: 'Memory (GB)', memoryModules: 'Memory modules', diskGb: 'Storage (GB)', openPorts: 'Open services', tags: 'Tags', notes: 'Notes',
-  cloudProvider: 'Cloud provider', cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type',
+  cloudProvider: 'Cloud provider', cloudRegion: 'Cloud region', cloudAccountId: 'Cloud account ID', instanceType: 'Instance type', categoryId: 'Category',
 };
 
 function describeActivityValue(value: unknown): string {
@@ -726,6 +784,10 @@ function describeActivityValue(value: unknown): string {
 function describeAssetChanges(changed: string[], before: any, after: any): string {
   return changed.map((field) => {
     if (field === 'siteId') return `Site: ${describeActivityValue(before.siteName)} → ${describeActivityValue(after.siteName)}`;
+    if (field === 'categoryId') {
+      const name = (id: unknown) => (typeof id === 'string' && id ? getCategory(id)?.name ?? id : null);
+      return `Category: ${describeActivityValue(name(before.categoryId))} → ${describeActivityValue(name(after.categoryId))}`;
+    }
     return `${ASSET_FIELD_LABELS[field] ?? field}: ${describeActivityValue(before[field])} → ${describeActivityValue(after[field])}`;
   }).join('; ');
 }
@@ -768,6 +830,10 @@ app.post('/api/assets', requirePermission('inventory.manage'), (req, res) => {
   const criticality = body.criticality === undefined ? 'medium' : body.criticality;
   if (!CRITICALITIES.includes(criticality)) throw new HttpError(400, 'Invalid criticality.');
   const input: AssetInput = { hostname, type: type as AssetType, status: status as AssetStatus, criticality: criticality as Criticality };
+  if ('categoryId' in body && body.categoryId !== null && body.categoryId !== undefined) {
+    if (typeof body.categoryId !== 'string' || !getCategory(body.categoryId)) throw new HttpError(400, 'Choose a valid category.');
+    input.categoryId = body.categoryId;
+  }
   for (const key of Object.keys(ADMIN_TEXT_LIMITS) as (keyof AssetInput & string)[]) {
     if (!(key in body)) continue;
     if (body[key] !== null && typeof body[key] !== 'string') throw new HttpError(400, `Invalid ${key}.`);
@@ -856,6 +922,10 @@ app.patch('/api/assets/:id', requirePermission('inventory.manage'), (req, res) =
   if ('type' in body) {
     if (typeof body.type !== 'string' || !isKnownAssetType(body.type)) throw new HttpError(400, 'Invalid asset type.');
     patch.type = body.type as AssetType;
+  }
+  if ('categoryId' in body) {
+    if (typeof body.categoryId !== 'string' || !getCategory(body.categoryId)) throw new HttpError(400, 'Choose a valid category.');
+    patch.categoryId = body.categoryId;
   }
   if ('criticality' in body) {
     if (!CRITICALITIES.includes(body.criticality)) throw new HttpError(400, 'Invalid criticality.');

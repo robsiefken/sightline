@@ -87,6 +87,8 @@ function testAsset(overrides: Partial<Asset> = {}): Asset {
     shares: [],
     printers: [],
     printerHealth: null,
+    categoryId: 'unclassified',
+    lldpLinks: [],
     diskGb: null,
     openPorts: [],
     sources: ['manual'],
@@ -180,6 +182,7 @@ describe('modal error placement and scroll', () => {
         asset={testAsset()}
         sites={[]}
         typeLabels={{ workstation: 'Workstation' }}
+        categories={[{ id: 'unclassified', name: 'Unclassified', builtIn: true, assetCount: 0, createdAt: '', updatedAt: '' }]}
         departments={[]}
         manufacturers={[]}
         onClose={onClose}

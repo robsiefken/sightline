@@ -74,6 +74,7 @@ export interface AssetsMeta {
   departments: string[];
   manufacturers: string[];
   deviceTypes: { key: string; label: string }[];
+  categories: { id: string; name: string }[];
 }
 
 export interface RuntimeInfo {

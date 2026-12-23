@@ -3852,6 +3852,7 @@ test('LLDP scan adds TP-Link EAP and switch hardware facts from SNMP neighbour t
     assert.ok(eap.sources.includes('lldp'));
     assert.ok(eap.tags.includes('lldp-neighbor'));
     assert.match(eap.notes, /LLDP: linked to mock-lldp-switch GE1\/0\/5 · peer port eth0/);
+    assert.deepEqual(eap.lldpLinks, [{ localPort: 'eth0', neighbor: 'mock-lldp-switch', neighborPort: 'GE1/0/5', capabilities: [] }]);
 
     const switchRes = await api('GET', '/api/assets?search=mock-lldp-switch&pageSize=20');
     const sw = switchRes.json.items.find((item: any) => item.hostname === 'mock-lldp-switch');
@@ -3860,6 +3861,7 @@ test('LLDP scan adds TP-Link EAP and switch hardware facts from SNMP neighbour t
     assert.equal(sw.manufacturer, 'TP-Link');
     assert.ok(sw.sources.includes('snmp') && sw.sources.includes('lldp'));
     assert.match(sw.notes, /LLDP GE1\/0\/5 → EAP670-Lobby \(eth0\) · bridge, WLAN access point/);
+    assert.deepEqual(sw.lldpLinks, [{ localPort: 'GE1/0/5', neighbor: 'EAP670-Lobby', neighborPort: 'eth0', capabilities: ['bridge', 'WLAN access point'] }]);
   } finally {
     await api('DELETE', `/api/credentials/${credId}`);
     await agent.close();
@@ -6041,6 +6043,96 @@ test('network tools parse ping and traceroute output and validate hosts', async 
   assert.equal(trace.json.hops.every((hop: any) => 'geo' in hop), true);
   assert.ok(trace.json.durationMs >= 0);
   if (!trace.json.ok) assert.ok(typeof trace.json.error === 'string' && trace.json.error.length > 0);
+});
+
+test('asset status check pings the asset IP and skips assets without an IP', async () => {
+  const withIp = await api('POST', '/api/assets', { hostname: 'PING-CHECK-ONE', ip: '127.0.0.1', type: 'server', status: 'unknown' });
+  assert.equal(withIp.status, 201);
+  const id = withIp.json.asset.id;
+  const noIp = await api('POST', '/api/assets', { hostname: 'PING-CHECK-NOIP', type: 'printer' });
+  assert.equal(noIp.status, 201);
+  const noIpId = noIp.json.asset.id;
+  const viewerRes = await api('POST', '/api/users', {
+    username: 'ping-status-viewer@example.com', displayName: 'Ping Status Viewer', roleId: 'role_viewer', password: 'Ping-Viewer-Password-1!',
+  });
+  assert.equal(viewerRes.status, 201);
+  const viewerId = viewerRes.json.user.id;
+  try {
+    const viewerCookie = await loginCookie('ping-status-viewer@example.com', 'Ping-Viewer-Password-1!');
+    assert.equal((await request('POST', `/api/assets/${id}/check-status`, {}, viewerCookie)).status, 403);
+    const res = await api('POST', `/api/assets/${id}/check-status`, {});
+    assert.equal(res.status, 200);
+    assert.equal(res.json.asset.id, id);
+    assert.ok(Array.isArray(res.json.manualFields));
+    assert.ok(Array.isArray(res.json.pendingChanges));
+    if (res.json.reachable === true) {
+      assert.equal(res.json.checked, true);
+      assert.equal(res.json.asset.status, 'online');
+    } else if (res.json.reachable === false) {
+      assert.equal(res.json.checked, true);
+      assert.equal(res.json.asset.status, 'offline');
+    } else {
+      assert.equal(res.json.checked, false);
+      assert.ok(typeof res.json.error === 'string' && res.json.error.length > 0);
+      assert.equal(res.json.asset.status, 'unknown');
+    }
+    const skipped = await api('POST', `/api/assets/${noIpId}/check-status`, {});
+    assert.equal(skipped.status, 200);
+    assert.equal(skipped.json.checked, false);
+    assert.equal(skipped.json.reason, 'no-ip');
+    assert.equal((await api('POST', '/api/assets/ast_missing/check-status', {})).status, 404);
+  } finally {
+    await api('DELETE', `/api/assets/${id}`);
+    await api('DELETE', `/api/assets/${noIpId}`);
+    await api('DELETE', `/api/users/${viewerId}`);
+  }
+});
+
+test('asset categories can be listed, renamed, added, assigned and deleted when unused', async () => {
+  const initial = await api('GET', '/api/categories');
+  assert.equal(initial.status, 200);
+  const names = initial.json.items.map((category: any) => category.name);
+  assert.ok(names.includes('Computers'));
+  assert.ok(initial.json.items.every((category: any) => category.builtIn === true && typeof category.assetCount === 'number'));
+
+  assert.equal((await api('POST', '/api/categories', { name: '  computers  ' })).status, 400);
+  assert.equal((await api('DELETE', '/api/categories/computers')).status, 409);
+
+  const created = await api('POST', '/api/categories', { name: 'Field devices' });
+  assert.equal(created.status, 201);
+  const categoryId = created.json.category.id;
+  const asset = await api('POST', '/api/assets', { hostname: 'CATEGORY-CHECK-HOST', type: 'server', status: 'online' });
+  assert.equal(asset.status, 201);
+  const assetId = asset.json.asset.id;
+  try {
+    assert.equal(asset.json.asset.categoryId, 'computers');
+
+    const renamed = await api('PATCH', `/api/categories/${categoryId}`, { name: 'Field gear' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.category.name, 'Field gear');
+
+    const moved = await api('PATCH', `/api/assets/${assetId}`, { categoryId });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.json.asset.categoryId, categoryId);
+
+    const filtered = await api('GET', `/api/assets?category=${encodeURIComponent(categoryId)}&pageSize=100`);
+    assert.equal(filtered.status, 200);
+    assert.ok(filtered.json.items.length >= 1);
+    assert.ok(filtered.json.items.every((item: any) => item.categoryId === categoryId));
+    assert.ok(filtered.json.items.some((item: any) => item.id === assetId));
+
+    assert.equal((await api('DELETE', `/api/categories/${categoryId}`)).status, 409);
+    assert.equal((await api('PATCH', `/api/assets/${assetId}`, { categoryId: 'missing-category' })).status, 400);
+
+    const restored = await api('PATCH', `/api/assets/${assetId}`, { categoryId: 'computers' });
+    assert.equal(restored.status, 200);
+    assert.equal(restored.json.asset.categoryId, 'computers');
+    assert.equal((await api('DELETE', `/api/categories/${categoryId}`)).status, 200);
+    assert.equal((await api('DELETE', `/api/categories/${categoryId}`)).status, 404);
+  } finally {
+    await api('DELETE', `/api/assets/${assetId}`);
+    await api('DELETE', `/api/categories/${categoryId}`);
+  }
 });
 
 test('WHOIS endpoint uses a local RDAP service for domain and IP lookups', async () => {

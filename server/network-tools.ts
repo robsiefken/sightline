@@ -629,16 +629,22 @@ export function checkPortTool(hostInput: string, port: number, timeoutMs = 3000)
   });
 }
 
+function pingBinary(): string {
+  return process.platform === 'win32' ? windowsSystemExe('ping') : 'ping';
+}
+
+function pingArgs(count: number, host: string): string[] {
+  return process.platform === 'win32'
+    ? ['-n', String(count), '-w', '1000', host]
+    : process.platform === 'darwin'
+      ? ['-c', String(count), '-n', '-W', '1000', host]
+      : ['-c', String(count), '-n', '-W', '1', host];
+}
+
 export async function pingTool(hostInput: string): Promise<PingToolResult> {
   const host = normalizeHost(hostInput);
   const started = Date.now();
-  const args = process.platform === 'win32'
-    ? ['-n', '4', '-w', '1000', host]
-    : process.platform === 'darwin'
-      ? ['-c', '4', '-n', '-W', '1000', host]
-      : ['-c', '4', '-n', '-W', '1', host];
-  const file = process.platform === 'win32' ? windowsSystemExe('ping') : 'ping';
-  const result = await runCommand(file, args, 15000);
+  const result = await runCommand(pingBinary(), pingArgs(4, host), 15000);
   const raw = combineOutput(result.stdout, result.stderr);
   const stats = parsePingOutput(`${result.stdout}\n${result.stderr}`);
   const durationMs = Date.now() - started;
@@ -653,6 +659,39 @@ export async function pingTool(hostInput: string): Promise<PingToolResult> {
   else if (/operation not permitted|permission denied/i.test(raw)) error = 'The ping command is not permitted on the Sightline server.';
   else if (raw && stats.sent === 0) error = `Could not run ping. ${firstLine(result.stderr, result.stdout)}`;
   return { ...stats, ok: false, host, durationMs, raw, error };
+}
+
+export interface QuickPingResult {
+  /** true when the host replied, false when the ping ran with no reply, null when ping could not run. */
+  reachable: boolean | null;
+  replyMs: number | null;
+  error?: string;
+}
+
+/** Send one ICMP echo with a short wait for a quick up or down check. */
+export async function quickPing(hostInput: string): Promise<QuickPingResult> {
+  let host: string;
+  try {
+    host = normalizeHost(hostInput);
+  } catch (err) {
+    return { reachable: null, replyMs: null, error: err instanceof Error ? err.message : 'Enter a valid host name or IPv4 address.' };
+  }
+  const result = await runCommand(pingBinary(), pingArgs(1, host), 4000);
+  const raw = combineOutput(result.stdout, result.stderr);
+  const stats = parsePingOutput(`${result.stdout}\n${result.stderr}`);
+  if (result.error?.code === 'ENOENT') {
+    return { reachable: null, replyMs: null, error: 'The ping command is not available on the Sightline server.' };
+  }
+  if (stats.received > 0) {
+    return { reachable: true, replyMs: stats.avgMs ?? stats.minMs ?? null };
+  }
+  if (stats.sent === 0) {
+    const error = /operation not permitted|permission denied/i.test(raw)
+      ? 'The ping command is not permitted on the Sightline server.'
+      : `Could not run ping. ${firstLine(result.stderr, result.stdout)}`;
+    return { reachable: null, replyMs: null, error };
+  }
+  return { reachable: false, replyMs: null };
 }
 
 export async function tracerouteTool(hostInput: string): Promise<TracerouteToolResult> {

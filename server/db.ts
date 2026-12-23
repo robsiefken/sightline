@@ -11,6 +11,7 @@ import type {
   AssetPendingChange,
   AssetStatus,
   AssetType,
+  Category,
   CloudAccount,
   CloudProvider,
   Credential,
@@ -42,6 +43,7 @@ import { decryptJson, encryptJson, newId } from './crypto';
 import { BUILTIN_ROLES } from '../shared/auth';
 import { normalizeInstalledApps, normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizePendingRestart, normalizeWindowsShares, wmiDependency } from './collectors/wmi';
 import { normalizePrinterHealth } from './collectors/printer-info';
+import { normalizeLldpLinks } from './collectors/lldp';
 
 const DATA_DIR = process.env.SIGHTLINE_DATA_DIR || path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -61,6 +63,26 @@ export const ASSET_TYPES: AssetType[] = [
   'unknown',
 ];
 export const CRITICALITIES: Criticality[] = ['critical', 'high', 'medium', 'low'];
+
+const BUILT_IN_CATEGORIES = [
+  { id: 'computers', name: 'Computers' },
+  { id: 'network', name: 'Network equipment' },
+  { id: 'printers', name: 'Printers' },
+  { id: 'iot', name: 'IoT and sensors' },
+  { id: 'storage', name: 'Storage' },
+  { id: 'unclassified', name: 'Unclassified' },
+];
+
+const CATEGORY_BY_TYPE: Record<string, string> = {
+  server: 'computers', laptop: 'computers', workstation: 'computers',
+  switch: 'network', router: 'network', access_point: 'network',
+  printer: 'printers', iot: 'iot', storage: 'storage', unknown: 'unclassified',
+};
+
+/** Category used for a new or migrated asset when no category is set by hand. */
+export function defaultCategoryIdForType(type: string | null | undefined): string {
+  return (type && CATEGORY_BY_TYPE[type]) || 'unclassified';
+}
 const SEVERITIES: Severity[] = ['critical', 'high', 'medium', 'low'];
 export const STATUSES: AssetStatus[] = ['online', 'offline', 'warning', 'unknown'];
 
@@ -143,6 +165,8 @@ export function initSchema(): void {
       shares TEXT NOT NULL DEFAULT '[]',
       printers TEXT NOT NULL DEFAULT '[]',
       printer_health TEXT,
+      lldp_links TEXT NOT NULL DEFAULT '[]',
+      category_id TEXT,
       disk_gb REAL,
       open_ports TEXT NOT NULL DEFAULT '[]',
       sources TEXT NOT NULL DEFAULT '[]',
@@ -380,6 +404,15 @@ export function initSchema(): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS categories (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      built_in INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   const deviceTypeRow = db.prepare('SELECT COUNT(*) AS count FROM device_types').get() as Row | undefined;
@@ -388,6 +421,10 @@ export function initSchema(): void {
     const insert = db.prepare('INSERT OR IGNORE INTO device_types (id, key, label, built_in, sort_order, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?)');
     ASSET_TYPES.forEach((key, index) => insert.run(`dtype_${key}`, key, BUILT_IN_DEVICE_TYPE_LABELS[key], index + 1, now, now));
   }
+
+  const categoryNow = nowIso();
+  const insertCategory = db.prepare('INSERT OR IGNORE INTO categories (id, name, built_in, sort_order, created_at, updated_at) VALUES (?, ?, 1, ?, ?, ?)');
+  BUILT_IN_CATEGORIES.forEach((category, index) => insertCategory.run(category.id, category.name, index + 1, categoryNow, categoryNow));
 
   const assetColumns = db.prepare('PRAGMA table_info(assets)').all() as Row[];
   if (!assetColumns.some((column) => column.name === 'logged_on_user')) {
@@ -417,6 +454,15 @@ export function initSchema(): void {
   if (!assetColumns.some((column) => column.name === 'printer_health')) {
     db.exec('ALTER TABLE assets ADD COLUMN printer_health TEXT');
   }
+  if (!assetColumns.some((column) => column.name === 'lldp_links')) {
+    db.exec("ALTER TABLE assets ADD COLUMN lldp_links TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!assetColumns.some((column) => column.name === 'category_id')) {
+    db.exec('ALTER TABLE assets ADD COLUMN category_id TEXT');
+  }
+  const uncategorized = db.prepare("SELECT id, type FROM assets WHERE category_id IS NULL OR TRIM(category_id) = ''").all() as Row[];
+  const setAssetCategory = db.prepare('UPDATE assets SET category_id = ? WHERE id = ?');
+  for (const row of uncategorized) setAssetCategory.run(defaultCategoryIdForType(row.type), row.id);
   if (!assetColumns.some((column) => column.name === 'pending_restart')) {
     db.exec('ALTER TABLE assets ADD COLUMN pending_restart TEXT');
   }
@@ -490,6 +536,7 @@ const MANUAL_FIELD_SET = new Set<string>([
   'externalId', 'hostname', 'ip', 'mac', 'type', 'manufacturer', 'model', 'serial', 'os', 'osVersion',
   'loggedOnUser', 'firmware', 'status', 'criticality', 'location', 'department', 'owner', 'subnet', 'vlan',
   'gateway', 'uptimeHours', 'cpuModel', 'cpuCores', 'memoryGb', 'memoryModules', 'diskGb', 'openPorts', 'tags', 'notes', 'cloudProvider',
+  'categoryId',
   'cloudRegion', 'cloudAccountId', 'instanceType',
 ]);
 const NUMBER_FIELDS = new Set(['uptimeHours', 'cpuCores', 'memoryGb', 'diskGb']);
@@ -629,6 +676,7 @@ function rowToAsset(row: Row): Asset {
     ipConfigurations: normalizeIpConfigurations(jsonParse(row.ip_configurations, [])),
     mac: row.mac ?? null,
     type: row.type,
+    categoryId: row.category_id || defaultCategoryIdForType(row.type),
     manufacturer: row.manufacturer ?? null,
     model: row.model ?? null,
     serial: row.serial ?? null,
@@ -656,6 +704,7 @@ function rowToAsset(row: Row): Asset {
     shares: normalizeWindowsShares(jsonParse(row.shares, [])),
     printers: normalizeInstalledPrinters(jsonParse(row.printers, [])),
     printerHealth: normalizePrinterHealth(jsonParse(row.printer_health, null)),
+    lldpLinks: normalizeLldpLinks(jsonParse(row.lldp_links, [])),
     diskGb: row.disk_gb ?? null,
     openPorts: normalizeOpenPorts(jsonParse(row.open_ports, [])),
     sources: jsonParse(row.sources, []),
@@ -675,15 +724,6 @@ function rowToAsset(row: Row): Asset {
 }
 
 const ASSET_SELECT = 'SELECT *, (SELECT name FROM sites WHERE sites.id = assets.site_id) AS site_name FROM assets';
-
-const ASSET_CATEGORY_TYPES: Record<string, AssetType[]> = {
-  computers: ['server', 'laptop', 'workstation'],
-  network: ['switch', 'router', 'access_point'],
-  printers: ['printer'],
-  iot: ['iot'],
-  storage: ['storage'],
-  unclassified: ['unknown'],
-};
 
 export interface AssetQuery {
   search?: string;
@@ -707,6 +747,11 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
+/** Real assets with an IP address for the scheduled status ping. */
+export function listPingTargets(): { id: string; ip: string }[] {
+  return db.prepare("SELECT id, ip FROM assets WHERE is_demo = 0 AND ip IS NOT NULL AND TRIM(ip) <> '' ORDER BY hostname COLLATE NOCASE").all() as { id: string; ip: string }[];
+}
+
 export function listAssets(query: AssetQuery = {}): Paged<Asset> {
   const where: string[] = [];
   const params: (string | number)[] = [];
@@ -724,12 +769,18 @@ export function listAssets(query: AssetQuery = {}): Paged<Asset> {
     )`);
     params.push(like, like, like, like, like, like, like, like, like, like, like, like);
   }
-  const category = (query.category ?? '').trim().toLowerCase();
+  const category = (query.category ?? '').trim();
   if (category && category !== 'all') {
-    const categoryTypes = ASSET_CATEGORY_TYPES[category] ?? (isKnownAssetType(category) ? [category] : []);
-    if (categoryTypes.length) {
-      where.push(`type IN (${categoryTypes.map(() => '?').join(',')})`);
-      params.push(...categoryTypes);
+    // Category IDs win. Fall back to a device type so old category links keep working.
+    if (getCategory(category)) {
+      where.push('category_id = ?');
+      params.push(category);
+    } else if (isKnownAssetType(category)) {
+      where.push('type = ?');
+      params.push(category);
+    } else {
+      where.push('category_id = ?');
+      params.push(category);
     }
   }
   if (query.type && query.type !== 'all') {
@@ -938,6 +989,7 @@ export function upsertDiscoveredAsset(
   if (!existing) {
     const type = (input.type && isKnownAssetType(input.type) ? input.type : 'unknown') as AssetType;
     const id = newId('ast');
+    const requestedCategory = typeof input.categoryId === 'string' ? getCategory(input.categoryId) : null;
     const asset: Asset = {
       id,
       externalId: input.externalId ?? null,
@@ -946,6 +998,7 @@ export function upsertDiscoveredAsset(
       ipConfigurations: incomingConfigs,
       mac: input.mac ?? null,
       type,
+      categoryId: requestedCategory?.id ?? defaultCategoryIdForType(type),
       manufacturer: input.manufacturer ?? null,
       model: input.model ?? null,
       serial: input.serial ?? null,
@@ -973,6 +1026,7 @@ export function upsertDiscoveredAsset(
       shares: normalizeWindowsShares(input.shares),
       printers: normalizeInstalledPrinters(input.printers),
       printerHealth: normalizePrinterHealth(input.printerHealth),
+      lldpLinks: normalizeLldpLinks(input.lldpLinks),
       diskGb: input.diskGb ?? null,
       openPorts: normalizeOpenPorts(input.openPorts),
       sources: Array.from(new Set([...(input.sources ?? []), source])) as DiscoverySource[],
@@ -995,9 +1049,9 @@ export function upsertDiscoveredAsset(
         status, criticality, location, department, owner, subnet, vlan, gateway, uptime_hours, cpu_model,
         cpu_cores, memory_gb, disk_gb, open_ports, sources, tags, notes, cloud_provider, cloud_region,
         cloud_account_id, instance_type, first_seen, last_seen, last_scan_id, is_demo, created_at, updated_at,
-        logged_on_user, installed_apps, ip_configurations, memory_modules, shares, printers, printer_health, pending_restart
+        logged_on_user, installed_apps, ip_configurations, memory_modules, shares, printers, printer_health, lldp_links, pending_restart, category_id
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       asset.id, asset.externalId, asset.hostname, asset.ip, asset.mac, asset.type, asset.manufacturer, asset.model,
@@ -1009,7 +1063,9 @@ export function upsertDiscoveredAsset(
       asset.updatedAt, asset.loggedOnUser, JSON.stringify(asset.installedApps ?? []), JSON.stringify(asset.ipConfigurations ?? []),
       JSON.stringify(asset.memoryModules ?? []), JSON.stringify(asset.shares ?? []), JSON.stringify(asset.printers ?? []),
       asset.printerHealth ? JSON.stringify(asset.printerHealth) : null,
+      JSON.stringify(asset.lldpLinks ?? []),
       asset.pendingRestart ? JSON.stringify(asset.pendingRestart) : null,
+      asset.categoryId,
     );
     return { asset, created: true };
   }
@@ -1115,6 +1171,7 @@ export function upsertDiscoveredAsset(
     const incomingHealth = normalizePrinterHealth(input.printerHealth);
     if (incomingHealth) merged.printerHealth = incomingHealth;
   }
+  if (Array.isArray(input.lldpLinks)) merged.lldpLinks = normalizeLldpLinks(input.lldpLinks);
   if (input.pendingRestart) {
     const incomingRestart = normalizePendingRestart(input.pendingRestart);
     if (incomingRestart) merged.pendingRestart = incomingRestart;
@@ -1136,7 +1193,7 @@ export function upsertDiscoveredAsset(
     UPDATE assets SET
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
-      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, shares = ?, printers = ?, printer_health = ?, pending_restart = ?, disk_gb = ?, open_ports = ?,
+      gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, shares = ?, printers = ?, printer_health = ?, lldp_links = ?, pending_restart = ?, disk_gb = ?, open_ports = ?,
       sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
@@ -1145,7 +1202,7 @@ export function upsertDiscoveredAsset(
     merged.serial, merged.os, merged.osVersion, merged.firmware, merged.status, merged.criticality, merged.location,
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser,
     JSON.stringify(merged.installedApps ?? []), JSON.stringify(merged.ipConfigurations ?? []), merged.cpuModel, merged.cpuCores,
-    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), JSON.stringify(merged.shares ?? []), JSON.stringify(merged.printers ?? []), merged.printerHealth ? JSON.stringify(merged.printerHealth) : null, merged.pendingRestart ? JSON.stringify(merged.pendingRestart) : null, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
+    merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), JSON.stringify(merged.shares ?? []), JSON.stringify(merged.printers ?? []), merged.printerHealth ? JSON.stringify(merged.printerHealth) : null, JSON.stringify(merged.lldpLinks ?? []), merged.pendingRestart ? JSON.stringify(merged.pendingRestart) : null, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
     JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
   );
@@ -1165,16 +1222,16 @@ export function createManualAsset(input: AssetInput & { siteId?: string | null }
   return getAsset(asset.id)!;
 }
 
-/** Mark a cloud asset that is no longer returned as offline, unless status was edited by hand. */
-export function markMissingCloudAssetOffline(id: string, detectedAt: string = nowIso()): Asset | null {
+/** Apply a detected status change, but keep a hand-edited status and record the detected value as pending. */
+function applyAssetStatus(id: string, status: AssetStatus, source: DiscoverySource, detectedAt: string = nowIso()): Asset | null {
   const existing = getAsset(id);
   if (!existing) return null;
   const protection = readAssetProtection(id);
   const pending = { ...protection.pending };
-  let status: AssetStatus = 'offline';
+  let nextStatus: AssetStatus = status;
   if (protection.manualFields.includes('status')) {
     const currentValue = normalizeFieldValue('status', existing.status);
-    const scannedValue = normalizeFieldValue('status', 'offline');
+    const scannedValue = normalizeFieldValue('status', status);
     if (sameFieldValue('status', currentValue, scannedValue)) {
       delete pending.status;
     } else {
@@ -1184,20 +1241,30 @@ export function markMissingCloudAssetOffline(id: string, detectedAt: string = no
         field: 'status',
         currentValue,
         scannedValue,
-        source: 'cloud',
+        source,
         scanId: null,
         detectedAt,
         ...(dismissed ? { dismissed: true } : {}),
       };
     }
-    status = existing.status;
+    nextStatus = existing.status;
   } else {
     delete pending.status;
   }
   db.prepare('UPDATE assets SET status = ?, pending_changes = ?, updated_at = ? WHERE id = ?').run(
-    status, JSON.stringify(pending), detectedAt, id,
+    nextStatus, JSON.stringify(pending), detectedAt, id,
   );
   return getAsset(id);
+}
+
+/** Mark a cloud asset that is no longer returned as offline, unless status was edited by hand. */
+export function markMissingCloudAssetOffline(id: string, detectedAt: string = nowIso()): Asset | null {
+  return applyAssetStatus(id, 'offline', 'cloud', detectedAt);
+}
+
+/** Apply a live reachability result, such as from a ping, to the asset status. */
+export function setAssetLiveStatus(id: string, status: AssetStatus): Asset | null {
+  return applyAssetStatus(id, status, 'network');
 }
 
 export function updateAssetDetails(
@@ -1235,14 +1302,14 @@ export function updateAssetDetails(
   }
   db.prepare(`
     UPDATE assets SET
-      external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
+      external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, category_id = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, logged_on_user = ?, firmware = ?, status = ?, criticality = ?, location = ?, site_id = ?, department = ?,
       owner = ?, subnet = ?, vlan = ?, gateway = ?, uptime_hours = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?,
       disk_gb = ?, open_ports = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, updated_at = ?
     WHERE id = ?
   `).run(
-    next.externalId, next.hostname, next.ip, next.mac, next.type, next.manufacturer, next.model, next.serial, next.os,
+    next.externalId, next.hostname, next.ip, next.mac, next.type, next.categoryId, next.manufacturer, next.model, next.serial, next.os,
     next.osVersion, next.loggedOnUser, next.firmware, next.status, next.criticality, next.location, next.siteId ?? null, next.department,
     next.owner, next.subnet, next.vlan, next.gateway, next.uptimeHours, next.cpuModel, next.cpuCores, next.memoryGb,
     JSON.stringify(normalizeMemoryModules(next.memoryModules)), next.diskGb, JSON.stringify(normalizeOpenPorts(next.openPorts)), JSON.stringify(next.tags), next.notes, next.cloudProvider, next.cloudRegion, next.cloudAccountId,
@@ -1587,6 +1654,64 @@ export function updateDeviceTypeLabel(id: string, label: string): DeviceType | n
 
 export function deleteDeviceType(id: string): boolean {
   const res = db.prepare('DELETE FROM device_types WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+// ───────────────────────────── Categories ─────────────────────────────
+
+function rowToCategory(row: Row): Category {
+  return {
+    id: row.id,
+    name: row.name,
+    builtIn: !!row.built_in,
+    assetCount: Number(row.asset_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listCategories(): Category[] {
+  const rows = db.prepare(`
+    SELECT c.*, (SELECT COUNT(*) FROM assets a WHERE a.category_id = c.id) AS asset_count
+    FROM categories c
+    ORDER BY c.sort_order ASC, c.name COLLATE NOCASE ASC
+  `).all() as Row[];
+  return rows.map(rowToCategory);
+}
+
+export function getCategory(id: string): Category | null {
+  const row = db.prepare(`
+    SELECT c.*, (SELECT COUNT(*) FROM assets a WHERE a.category_id = c.id) AS asset_count
+    FROM categories c WHERE c.id = ?
+  `).get(id) as Row | undefined;
+  return row ? rowToCategory(row) : null;
+}
+
+export function findCategoryByName(name: string, excludeId?: string): Category | null {
+  const row = (excludeId
+    ? db.prepare('SELECT id FROM categories WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1').get(name, excludeId)
+    : db.prepare('SELECT id FROM categories WHERE name = ? COLLATE NOCASE LIMIT 1').get(name)) as Row | undefined;
+  return row ? getCategory(row.id) : null;
+}
+
+export function createCategory(name: string): Category {
+  const id = newId('cat');
+  const now = nowIso();
+  const orderRow = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM categories').get() as Row | undefined;
+  db.prepare('INSERT INTO categories (id, name, built_in, sort_order, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?)')
+    .run(id, name, Number(orderRow?.max_order ?? 0) + 1, now, now);
+  return getCategory(id)!;
+}
+
+export function updateCategoryName(id: string, name: string): Category | null {
+  const existing = getCategory(id);
+  if (!existing) return null;
+  db.prepare('UPDATE categories SET name = ?, updated_at = ? WHERE id = ?').run(name, nowIso(), id);
+  return getCategory(id);
+}
+
+export function deleteCategory(id: string): boolean {
+  const res = db.prepare('DELETE FROM categories WHERE id = ?').run(id);
   return Number(res.changes) > 0;
 }
 

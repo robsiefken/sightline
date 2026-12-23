@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Plus, Radar, RefreshCw, Search, X,
+  ArrowDownToLine, ArrowRight, ArrowUpDown, Boxes, ChevronLeft, ChevronRight, ExternalLink, ListFilter, Plus, Radar, RefreshCw, X,
 } from 'lucide-react';
 import type { Asset, AssetStatus, AssetType, Criticality, Paged } from '../../shared/types';
 import { apiGet, apiPatch, apiPost, assetWebUrl, pluralize, timeAgo, type AssetsMeta } from '../lib/api';
@@ -32,17 +32,6 @@ const RESTART_FILTER_LABELS: Record<string, string> = {
   none: 'No restart pending',
 };
 
-const ASSET_CATEGORY_OPTIONS = [
-  { value: 'computers', label: 'Computers' },
-  { value: 'network', label: 'Network equipment' },
-  { value: 'printers', label: 'Printers' },
-  { value: 'iot', label: 'IoT and sensors' },
-  { value: 'storage', label: 'Storage' },
-  { value: 'unclassified', label: 'Unclassified' },
-];
-
-const ASSET_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(ASSET_CATEGORY_OPTIONS.map((option) => [option.value, option.label]));
-
 type Filters = { search: string; category: string; type: string; status: string; source: string; location: string; site: string; department: string; manufacturer: string; restart: string };
 
 export function Assets() {
@@ -64,9 +53,8 @@ export function Assets() {
   const sort = SORT_OPTIONS.some((s) => s.value === sortParam) ? sortParam : 'hostname:asc';
   const page = Math.max(1, Number(searchParams.get('page')) || 1);
 
-  const [searchInput, setSearchInput] = useState(search);
   const [result, setResult] = useState<Paged<Asset> | null>(null);
-  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [], departments: [], manufacturers: [], deviceTypes: [] });
+  const [meta, setMeta] = useState<AssetsMeta>({ locations: [], types: [], sites: [], people: [], departments: [], manufacturers: [], deviceTypes: [], categories: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -93,20 +81,6 @@ export function Assets() {
   const setFilter = useCallback((key: string, value: string) => {
     updateQuery({ [key]: value === 'all' ? null : value, page: null });
   }, [updateQuery]);
-
-  // Reflect URL search changes from Back, reload or shared links in the search box.
-  useEffect(() => {
-    setSearchInput((prev) => (prev.trim() === search ? prev : search));
-  }, [search]);
-
-  // Debounce the search box into the URL; replace history so typing does not add entries.
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      const next = searchInput.trim();
-      if (next !== search) updateQuery({ search: next || null, page: null }, { replace: true });
-    }, 260);
-    return () => window.clearTimeout(t);
-  }, [searchInput, search, updateQuery]);
 
   useEffect(() => {
     apiGet<AssetsMeta>('/api/assets/meta').then(setMeta).catch(() => undefined);
@@ -151,6 +125,7 @@ export function Assets() {
 
   const items = result?.items ?? [];
   const typeLabels = useMemo(() => mergeDeviceTypeLabels(meta.deviceTypes), [meta.deviceTypes]);
+  const categoryLabels = useMemo(() => Object.fromEntries((meta.categories ?? []).map((category) => [category.id, category.name])), [meta.categories]);
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -236,7 +211,7 @@ export function Assets() {
   const selectedSiteLabel = site === 'all' ? '' : site === 'unassigned' ? 'Unassigned' : meta.sites.find((s) => s.id === site)?.name ?? 'Selected site';
   const activeChips = [
     filters.search && { key: 'search', label: `“${filters.search}”`, clear: clearSearch },
-    filters.category !== 'all' && { key: 'category', label: `Category: ${ASSET_CATEGORY_LABELS[filters.category] ?? filters.category}`, clear: () => setFilter('category', 'all') },
+    filters.category !== 'all' && { key: 'category', label: `Category: ${categoryLabels[filters.category] ?? filters.category}`, clear: () => setFilter('category', 'all') },
     filters.type !== 'all' && { key: 'type', label: `Type: ${typeLabels[filters.type] ?? filters.type}`, clear: () => setFilter('type', 'all') },
     filters.status !== 'all' && { key: 'status', label: `Status: ${filters.status}`, clear: () => setFilter('status', 'all') },
     filters.source !== 'all' && { key: 'source', label: `Source: ${filters.source.toUpperCase()}`, clear: () => setFilter('source', 'all') },
@@ -248,12 +223,10 @@ export function Assets() {
   ].filter(Boolean) as { key: string; label: string; clear: () => void }[];
 
   function clearSearch() {
-    setSearchInput('');
     updateQuery({ search: null, page: null }, { replace: true });
   }
 
   function clearAll() {
-    setSearchInput('');
     updateQuery({ search: null, category: null, type: null, status: null, source: null, location: null, site: null, department: null, manufacturer: null, restart: null, page: null });
   }
 
@@ -290,21 +263,12 @@ export function Assets() {
 
       <div className="card filter-card">
         <div className="filter-bar">
-          <div className="filter-search">
-            <Search size={16} aria-hidden="true" />
-            <input
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search hostname, IP, site name, serial, installed app, assigned to, tag…"
-              aria-label="Search assets"
-            />
-            {searchInput && <button type="button" className="filter-search__clear" onClick={clearSearch} aria-label="Clear search"><X size={14} /></button>}
-          </div>
           <label className="filter-select">
             <span>Category</span>
             <select value={category} onChange={(e) => setFilter('category', e.target.value)}>
               <option value="all">All categories</option>
-              {ASSET_CATEGORY_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              {(meta.categories ?? []).map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+              {category !== 'all' && !(meta.categories ?? []).some((option) => option.id === category) && <option value={category}>{categoryLabels[category] ?? category}</option>}
             </select>
           </label>
           <label className="filter-select">

@@ -1,4 +1,4 @@
-import type { AssetType } from '../../shared/types';
+import type { AssetType, LldpLink } from '../../shared/types';
 import { classifySnmp, snmpWalk, type SnmpConfig, type SnmpWalkRow } from './snmp';
 
 // Read-only LLDP-MIB objects (IEEE 802.1AB). Works on TP-Link switches and EAPs
@@ -223,10 +223,39 @@ export function lldpNeighborInfo(neighbor: LldpNeighbor): LldpNeighborInfo {
   };
 }
 
+export function lldpNeighborName(neighbor: LldpNeighbor): string {
+  return neighbor.systemName || neighbor.chassisId || 'unknown neighbour';
+}
+
 /** One compact line for the local device notes, such as "GE1/0/5 → EAP670-Lobby (eth0) · WLAN access point". */
 export function formatLldpLink(portLabel: string, neighbor: LldpNeighbor): string {
-  const name = neighbor.systemName || neighbor.chassisId || 'unknown neighbour';
   const peerPort = neighbor.portId ? ` (${neighbor.portId})` : '';
   const capabilities = neighbor.capabilities.length ? ` · ${neighbor.capabilities.join(', ')}` : '';
-  return `${portLabel} → ${name}${peerPort}${capabilities}`;
+  return `${portLabel} → ${lldpNeighborName(neighbor)}${peerPort}${capabilities}`;
+}
+
+/** Add one LLDP link, merging a duplicate key and keeping real capabilities over a reverse link. */
+export function addLldpLink(links: LldpLink[], link: LldpLink): LldpLink[] {
+  const existing = links.find((item) => item.localPort === link.localPort && item.neighbor === link.neighbor && item.neighborPort === link.neighborPort);
+  if (!existing) return [...links, link];
+  if (existing.capabilities.length || !link.capabilities.length) return links;
+  return links.map((item) => (item === existing ? { ...item, capabilities: link.capabilities } : item));
+}
+
+/** Keep valid LLDP link rows and drop duplicates. */
+export function normalizeLldpLinks(input: unknown): LldpLink[] {
+  if (!Array.isArray(input)) return [];
+  let links: LldpLink[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const localPort = typeof raw.localPort === 'string' ? raw.localPort.trim() : '';
+    const neighbor = typeof raw.neighbor === 'string' ? raw.neighbor.trim() : '';
+    if (!localPort || !neighbor) continue;
+    const neighborPort = typeof raw.neighborPort === 'string' && raw.neighborPort.trim() ? raw.neighborPort.trim() : null;
+    const capabilities = Array.isArray(raw.capabilities) ? raw.capabilities.filter((cap): cap is string => typeof cap === 'string') : [];
+    links = addLldpLink(links, { localPort, neighbor, neighborPort, capabilities });
+    if (links.length >= 200) break;
+  }
+  return links.slice(0, 200);
 }

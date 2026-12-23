@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   Activity, CheckCircle2, Clock, FileText, Globe, Link, MapPin, Network, RotateCcw, Route, Search, Server, Terminal, Users, XCircle, ZoomIn, ZoomOut,
 } from 'lucide-react';
-import { apiPost, formatDateTime, pluralize } from '../lib/api';
+import { apiGet, apiPost, formatDateTime, pluralize } from '../lib/api';
 import { isValidHostTarget } from '../../shared/network';
 import { Field, InlineNotice, Modal, Spinner, cx } from '../components/ui';
 import { TerminalShellModal, type TerminalShellKind } from '../components/TerminalShellModal';
@@ -98,6 +98,14 @@ interface WhoisResult {
 }
 
 type ToolId = 'dns' | 'url' | 'whois' | 'port' | 'ping' | 'traceroute' | 'contacts';
+
+interface ShellCredential {
+  id: string;
+  name: string;
+  hostHint: string | null;
+}
+
+const shellCredentialLabel = (credential: ShellCredential) => `${credential.name}${credential.hostHint ? ` · ${credential.hostHint}` : ''}`;
 
 const TOOLS: { id: ToolId; label: string; description: string; icon: typeof Search }[] = [
   { id: 'dns', label: 'DNS lookup', description: 'Find IP addresses for a host name.', icon: Search },
@@ -275,8 +283,10 @@ export function NetworkTools() {
   const [shellOpen, setShellOpen] = useState<TerminalShellKind | null>(null);
   const [shellHost, setShellHost] = useState('');
   const [shellPort, setShellPort] = useState('');
+  const [shellCredentials, setShellCredentials] = useState<ShellCredential[]>([]);
+  const [shellCredentialId, setShellCredentialId] = useState('');
   const [shellError, setShellError] = useState<string | null>(null);
-  const [shellTarget, setShellTarget] = useState<{ kind: TerminalShellKind; host: string; port?: number } | null>(null);
+  const [shellTarget, setShellTarget] = useState<{ kind: TerminalShellKind; host: string; port?: number; credentialId?: string } | null>(null);
   const [dnsHost, setDnsHost] = useState('');
   const [dnsBusy, setDnsBusy] = useState(false);
   const [dnsError, setDnsError] = useState<string | null>(null);
@@ -412,8 +422,15 @@ export function NetworkTools() {
   function openShellDialog(kind: TerminalShellKind) {
     setShellHost('');
     setShellPort('');
+    setShellCredentialId('');
+    setShellCredentials([]);
     setShellError(null);
     setShellOpen(kind);
+    if (kind === 'ssh') {
+      apiGet<{ items: ShellCredential[] }>('/api/tools/ssh-credentials')
+        .then((res) => setShellCredentials(res.items ?? []))
+        .catch(() => setShellCredentials([]));
+    }
   }
 
   function submitShellDialog(e: FormEvent) {
@@ -428,7 +445,7 @@ export function NetworkTools() {
       if (!Number.isInteger(port) || port < 1 || port > 65535) { setShellError('Enter a port number from 1 to 65535.'); return; }
     }
     setShellError(null);
-    setShellTarget({ kind: shellOpen, host, port });
+    setShellTarget({ kind: shellOpen, host, port, credentialId: shellOpen === 'ssh' && shellCredentialId ? shellCredentialId : undefined });
     setShellOpen(null);
   }
 
@@ -919,6 +936,21 @@ export function NetworkTools() {
                 autoFocus
               />
             </Field>
+            {shellOpen === 'ssh' && shellCredentials.length > 1 && (
+              <Field label="SSH credential profile" hint="Keep Match host automatically to pick the best profile for the host.">
+                <select className="select" value={shellCredentialId} onChange={(e) => setShellCredentialId(e.target.value)}>
+                  <option value="">Match host automatically</option>
+                  {shellCredentials.map((credential) => (
+                    <option key={credential.id} value={credential.id}>{shellCredentialLabel(credential)}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {shellOpen === 'ssh' && shellCredentials.length === 1 && (
+              <Field label="SSH credential profile" hint="The only saved SSH credential profile. Sightline uses it for this session.">
+                <input className="input" value={shellCredentialLabel(shellCredentials[0])} readOnly />
+              </Field>
+            )}
             {shellOpen === 'telnet' && (
               <Field label="Port" hint="Leave blank for port 23.">
                 <input
@@ -940,6 +972,7 @@ export function NetworkTools() {
           kind={shellTarget.kind}
           hostname={shellTarget.host}
           port={shellTarget.port}
+          credentialId={shellTarget.credentialId}
           onClose={() => setShellTarget(null)}
         />
       )}

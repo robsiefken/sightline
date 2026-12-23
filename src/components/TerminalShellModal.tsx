@@ -29,11 +29,12 @@ function formatIdleTimeout(ms: number): string {
   return `${ms} ms`;
 }
 
-export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, onClose }: {
+export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, credentialId, onClose }: {
   assetId?: string;
   kind?: TerminalShellKind;
   hostname: string;
   port?: number;
+  credentialId?: string;
   onClose: () => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -95,7 +96,7 @@ export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, onCl
     let request: Promise<SessionInfo>;
     if (assetId) request = apiPost<SessionInfo>(`/api/assets/${assetId}/ssh-terminal`, {});
     else if (kind === 'telnet') request = apiPost<SessionInfo>('/api/tools/telnet-terminal', port ? { host: hostname, port } : { host: hostname });
-    else request = apiPost<SessionInfo>('/api/tools/ssh-terminal', { host: hostname });
+    else request = apiPost<SessionInfo>('/api/tools/ssh-terminal', credentialId ? { host: hostname, credentialId } : { host: hostname });
     request
       .then((info) => {
         if (disposed) return;
@@ -154,7 +155,7 @@ export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, onCl
       try { ws?.close(); } catch { /* ignore */ }
       terminal.dispose();
     };
-  }, [assetId, kind, hostname, port, label, socketPath]);
+  }, [assetId, kind, hostname, port, credentialId, label, socketPath]);
 
   const credentialNote = assetId
     ? 'Connects with the SSH credential used during discovery.'

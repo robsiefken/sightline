@@ -163,8 +163,12 @@ export async function createSshTerminalTicket(assetId: string, actor = 'Unknown 
   });
 }
 
-function pickToolSshCredential(host: string): Credential | { status: number; message: string } {
+function pickToolSshCredential(host: string, credentialId: string): Credential | { status: number; message: string } {
   const profiles = listCredentials().filter((credential) => credential.protocol === 'ssh' && !credential.isDemo);
+  if (credentialId) {
+    const chosen = profiles.find((profile) => profile.id === credentialId);
+    return chosen ?? { status: 400, message: 'Choose a valid SSH credential profile.' };
+  }
   const lower = host.toLowerCase();
   const asset = getAssetByHostname(host) ?? getAssetByIpOrExternal(host);
   if (asset && !asset.isDemo) {
@@ -183,11 +187,11 @@ function pickToolSshCredential(host: string): Credential | { status: number; mes
   };
 }
 
-export function createToolSshTerminalTicket(hostInput: string, actor = 'Unknown user'): TicketSession | { ok: false; status: number; message: string } {
+export function createToolSshTerminalTicket(hostInput: string, credentialId = '', actor = 'Unknown user'): TicketSession | { ok: false; status: number; message: string } {
   const host = hostInput.trim();
   if (!host) return { ok: false, status: 400, message: 'Enter an IP address or host name.' };
   if (!isValidHostTarget(host)) return { ok: false, status: 400, message: 'Enter a valid IP address or host name.' };
-  const selected = pickToolSshCredential(host);
+  const selected = pickToolSshCredential(host, credentialId);
   if ('status' in selected) return { ok: false, ...selected };
   const entry = getCredentialSecret(selected.id);
   if (!entry || entry.credential.protocol !== 'ssh') {

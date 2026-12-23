@@ -1508,8 +1508,15 @@ app.post('/api/tools/whois', requirePermission('inventory.view'), asyncRoute(asy
   }
 }));
 
+app.get('/api/tools/ssh-credentials', requirePermission('inventory.manage'), (_req, res) => {
+  const items = listCredentials()
+    .filter((credential) => credential.protocol === 'ssh' && !credential.isDemo)
+    .map((credential) => ({ id: credential.id, name: credential.name, hostHint: credential.hostHint }));
+  res.json({ items });
+});
+
 app.post('/api/tools/ssh-terminal', requirePermission('inventory.manage'), (req, res) => {
-  const result = createToolSshTerminalTicket(str(req.body?.host, 253), activityActor(req));
+  const result = createToolSshTerminalTicket(str(req.body?.host, 253), str(req.body?.credentialId, 80), activityActor(req));
   if (!result.ok) throw new HttpError(result.status, result.message);
   const { ok: _ok, ...session } = result;
   res.status(201).json(session);

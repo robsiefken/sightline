@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -8,6 +9,7 @@ import type { Asset } from '../shared/types';
 let tempDir = '';
 let dbApi: typeof import('../server/db');
 let assetPing: typeof import('../server/asset-ping');
+let networkTools: typeof import('../server/network-tools');
 
 before(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sightline-asset-ping-test-'));
@@ -15,6 +17,7 @@ before(async () => {
   process.env.SIGHTLINE_ENCRYPTION_KEY = 'a'.repeat(64);
   dbApi = await import('../server/db');
   assetPing = await import('../server/asset-ping');
+  networkTools = await import('../server/network-tools');
   dbApi.initSchema();
 });
 
@@ -51,10 +54,14 @@ test('asset ping sets Online when the ping gets a reply', async () => {
   }
 });
 
-test('asset ping sets Offline when the ping gets no reply', async () => {
+test('asset ping sets Offline when the ping gets no reply and TCP reports the host unreachable', async () => {
   const asset = createAsset({ hostname: 'PING-NO-REPLY-HOST', ip: '192.0.2.20', status: 'online' });
   try {
-    const outcome = await assetPing.pingAssetStatus(asset, async () => ({ reachable: false, replyMs: null }));
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: false, replyMs: null }),
+      async () => ({ reachable: false }),
+    );
     assert.equal(outcome.checked, true);
     assert.equal(outcome.reachable, false);
     assert.equal(outcome.replyMs, null);
@@ -63,6 +70,59 @@ test('asset ping sets Offline when the ping gets no reply', async () => {
   } finally {
     dbApi.deleteAsset(asset.id);
   }
+});
+
+test('asset ping sets Online when ICMP gets no reply but a TCP fallback connects', async () => {
+  const asset = createAsset({ hostname: 'PING-BLOCKED-ICMP-HOST', ip: '192.0.2.21', status: 'offline' });
+  try {
+    const pingedHosts: string[] = [];
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async (host) => { pingedHosts.push(host); return { reachable: false, replyMs: null }; },
+      async (host) => { pingedHosts.push(host); return { reachable: true }; },
+    );
+    assert.deepEqual(pingedHosts, ['192.0.2.21', '192.0.2.21']);
+    assert.equal(outcome.checked, true);
+    assert.equal(outcome.reachable, true);
+    assert.equal(outcome.replyMs, null);
+    assert.equal(outcome.asset?.status, 'online');
+    assert.equal(dbApi.getAsset(asset.id)?.status, 'online');
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
+test('asset ping leaves the status unchanged when ICMP and TCP cannot confirm either state', async () => {
+  const asset = createAsset({ hostname: 'PING-UNKNOWN-PROBE-HOST', ip: '192.0.2.22', status: 'online' });
+  const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
+  dbApi.db.prepare('UPDATE assets SET updated_at = ? WHERE id = ?').run(oldUpdatedAt, asset.id);
+  try {
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: false, replyMs: null }),
+      async () => ({ reachable: null }),
+    );
+    assert.equal(outcome.checked, false);
+    assert.equal(outcome.reachable, null);
+    assert.equal(outcome.asset, null);
+    assert.match(outcome.error ?? '', /status is unchanged/i);
+    assert.equal(dbApi.getAsset(asset.id)?.status, 'online');
+    assert.equal(dbApi.getAsset(asset.id)?.updatedAt, oldUpdatedAt);
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
+test('TCP fallback treats an open port and a refused connection as a reachable host', async () => {
+  const server = net.createServer((socket) => socket.end());
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as net.AddressInfo).port;
+  try {
+    assert.deepEqual(await networkTools.quickTcpReachable('127.0.0.1', [port], 500), { reachable: true });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  assert.deepEqual(await networkTools.quickTcpReachable('127.0.0.1', [port], 500), { reachable: true });
 });
 
 test('82-minute sweep checks only inventoried assets with an IP', async () => {
@@ -80,12 +140,18 @@ test('82-minute sweep checks only inventoried assets with an IP', async () => {
   ).asset;
   try {
     const pingedHosts: string[] = [];
-    const result = await assetPing.runAssetPingSweep(async (host) => {
-      pingedHosts.push(host);
-      if (host === '192.0.2.31') return { reachable: true, replyMs: 3.5 };
-      if (host === '192.0.2.32') return { reachable: false, replyMs: null };
-      throw new Error(`Unexpected ping target: ${host}`);
-    });
+    const result = await assetPing.runAssetPingSweep(
+      async (host) => {
+        pingedHosts.push(host);
+        if (host === '192.0.2.31') return { reachable: true, replyMs: 3.5 };
+        if (host === '192.0.2.32') return { reachable: false, replyMs: null };
+        throw new Error(`Unexpected ping target: ${host}`);
+      },
+      async (host) => {
+        if (host === '192.0.2.32') return { reachable: false };
+        throw new Error(`Unexpected TCP fallback target: ${host}`);
+      },
+    );
     assert.deepEqual([...pingedHosts].sort(), ['192.0.2.31', '192.0.2.32']);
     assert.deepEqual(result, { checked: 2, online: 1, offline: 1 });
     assert.equal(dbApi.getAsset(replyAsset.id)?.status, 'online');
@@ -137,11 +203,15 @@ test('the asset ping runner sweeps at startup, then updates statuses and skips d
       if (host === '192.0.2.52') return { reachable: false, replyMs: null };
       throw new Error(`Unexpected ping target: ${host}`);
     };
+    const mockTcp = async (host: string) => {
+      if (host === '192.0.2.52') return { reachable: false };
+      throw new Error(`Unexpected TCP fallback target: ${host}`);
+    };
     await new Promise<void>((resolve, reject) => {
       timeout = setTimeout(() => reject(new Error('The asset ping runner did not run a sweep in time.')), 2000);
       assetPing.startAssetPingRunner(undefined, async () => {
         try {
-          await assetPing.runAssetPingSweep(mockPing);
+          await assetPing.runAssetPingSweep(mockPing, mockTcp);
           assetPing.stopAssetPingRunner();
           if (timeout) clearTimeout(timeout);
           resolve();
@@ -207,7 +277,11 @@ test('manual status stays protected when a ping returns a different result', asy
     assert.equal(pending.source, 'network');
 
     // When the ping agrees with the manual value, no pending change is left behind.
-    const same = await assetPing.pingAssetStatus(asset, async () => ({ reachable: false, replyMs: null }));
+    const same = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: false, replyMs: null }),
+      async () => ({ reachable: false }),
+    );
     assert.equal(same.asset?.status, 'offline');
     assert.equal(dbApi.getAssetManualState(asset.id).pendingChanges.some((change) => change.field === 'status'), false);
   } finally {

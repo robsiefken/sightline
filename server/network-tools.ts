@@ -694,6 +694,63 @@ export async function quickPing(hostInput: string): Promise<QuickPingResult> {
   return { reachable: false, replyMs: null };
 }
 
+export interface QuickTcpResult {
+  /** true when a TCP port answered or refused, false when the network reports the host unreachable, null when probes cannot tell. */
+  reachable: boolean | null;
+}
+
+export const QUICK_TCP_FALLBACK_PORTS = [80, 443, 22, 445, 3389, 9100, 631, 8080];
+
+/** Check a few TCP ports when ICMP gets no reply. A connection or refusal proves the host is up. */
+export function quickTcpReachable(hostInput: string, ports: number[] = QUICK_TCP_FALLBACK_PORTS, timeoutMs = 800): Promise<QuickTcpResult> {
+  let host: string;
+  try {
+    host = normalizeHost(hostInput);
+  } catch {
+    return Promise.resolve({ reachable: null });
+  }
+  if (!ports.length) return Promise.resolve({ reachable: null });
+  return new Promise((resolve) => {
+    const sockets: net.Socket[] = [];
+    let pending = ports.length;
+    let unreachable = false;
+    let settled = false;
+    const finish = (reachable: boolean | null) => {
+      if (settled) return;
+      settled = true;
+      for (const socket of sockets) socket.destroy();
+      resolve({ reachable });
+    };
+    const fail = () => {
+      pending -= 1;
+      if (pending === 0) finish(unreachable ? false : null);
+    };
+    for (const port of ports) {
+      const socket = net.connect({ host, port });
+      sockets.push(socket);
+      let socketDone = false;
+      const miss = () => {
+        if (socketDone) return;
+        socketDone = true;
+        socket.destroy();
+        fail();
+      };
+      socket.setTimeout(timeoutMs, miss);
+      socket.once('connect', () => finish(true));
+      socket.once('error', (err: NodeJS.ErrnoException) => {
+        if (socketDone) return;
+        const code = err.code ?? '';
+        if (code === 'ECONNREFUSED' || code === 'ECONNRESET') {
+          finish(true);
+          return;
+        }
+        if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') unreachable = true;
+        miss();
+      });
+    }
+  });
+}
+
 export async function tracerouteTool(hostInput: string): Promise<TracerouteToolResult> {
   const host = normalizeHost(hostInput);
   const started = Date.now();

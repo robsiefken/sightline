@@ -3632,9 +3632,9 @@ interface MockSnmpTable {
   rows: (string | number | Buffer)[][];
 }
 
-async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[], tables: MockSnmpTable[] = []): Promise<{ close: () => Promise<void> }> {
+async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[], tables: MockSnmpTable[] = [], address = '127.0.0.1'): Promise<{ close: () => Promise<void> }> {
   const agent = snmp.createAgent(
-    { port, address: '127.0.0.1', transport: 'udp4', disableAuthorization: true },
+    { port, address, transport: 'udp4', disableAuthorization: true },
     () => undefined,
   );
   const mib = agent.getMib();
@@ -3865,6 +3865,108 @@ test('LLDP scan adds TP-Link EAP and switch hardware facts from SNMP neighbour t
   } finally {
     await api('DELETE', `/api/credentials/${credId}`);
     await agent.close();
+  }
+});
+
+test('LLDP scan keeps one real link for answering peers and adds a reverse link only for peers that do not answer', async () => {
+  const port = await freePort();
+  const switchScalars = (name: string): MockSnmpScalar[] => [
+    { oid: '1.3.6.1.2.1.1.1.0', type: 'string', value: 'TP-Link TL-SG3428 28-Port Gigabit L2 Managed Switch' },
+    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.11863.6' },
+    { oid: '1.3.6.1.2.1.1.3.0', type: 'integer', value: 720000 },
+    { oid: '1.3.6.1.2.1.1.5.0', type: 'string', value: name },
+    { oid: '1.3.6.1.2.1.1.6.0', type: 'string', value: 'Comms room 1' },
+    { oid: '1.3.6.1.2.1.1.7.0', type: 'integer', value: 2 },
+  ];
+  const lldpTables = (localPortNum: number, localPortDesc: string, neighbors: {
+    chassis: Buffer; portId: string; systemName: string; systemDesc: string; caps: Buffer;
+  }[]): MockSnmpTable[] => [
+    {
+      name: 'mockLldpPort', oid: '1.0.8802.1.1.2.1.3.7.1', indexColumn: 'lldpLocPortNum',
+      columns: [
+        { number: 1, name: 'lldpLocPortNum', type: 'integer' },
+        { number: 2, name: 'lldpLocPortIdSubtype', type: 'integer' },
+        { number: 3, name: 'lldpLocPortId', type: 'string' },
+        { number: 4, name: 'lldpLocPortDesc', type: 'string' },
+      ],
+      rows: [[localPortNum, 5, localPortDesc, localPortDesc]],
+    },
+    {
+      name: 'mockLldpRem', oid: '1.0.8802.1.1.2.1.4.1.1',
+      indexColumns: ['lldpRemTimeMark', 'lldpRemLocalPortNum', 'lldpRemIndex'],
+      columns: [
+        { number: 1, name: 'lldpRemTimeMark', type: 'integer' },
+        { number: 2, name: 'lldpRemLocalPortNum', type: 'integer' },
+        { number: 3, name: 'lldpRemIndex', type: 'integer' },
+        { number: 4, name: 'lldpRemChassisIdSubtype', type: 'integer' },
+        { number: 5, name: 'lldpRemChassisId', type: 'octet' },
+        { number: 6, name: 'lldpRemPortIdSubtype', type: 'integer' },
+        { number: 7, name: 'lldpRemPortId', type: 'string' },
+        { number: 8, name: 'lldpRemPortDesc', type: 'string' },
+        { number: 9, name: 'lldpRemSysName', type: 'string' },
+        { number: 10, name: 'lldpRemSysDesc', type: 'string' },
+        { number: 11, name: 'lldpRemSysCapSupported', type: 'octet' },
+        { number: 12, name: 'lldpRemSysCapEnabled', type: 'octet' },
+      ],
+      rows: neighbors.map((neighbor, index) => [
+        index + 1, localPortNum, index + 1, 4, neighbor.chassis, 5, neighbor.portId, neighbor.portId,
+        neighbor.systemName, neighbor.systemDesc, neighbor.caps, neighbor.caps,
+      ]),
+    },
+  ];
+  const switchDesc = 'TP-Link TL-SG3428 28-Port Gigabit L2 Managed Switch';
+  const agentA = await startMockSnmpAgent(port, switchScalars('mock-lldp-peer-a'), lldpTables(5, 'GE1/0/5', [
+    { chassis: Buffer.from([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x02]), portId: 'GE1/0/8', systemName: 'mock-lldp-peer-b', systemDesc: switchDesc, caps: Buffer.from([0x20]) },
+    { chassis: Buffer.from([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x03]), portId: 'eth0', systemName: 'mock-silent-printer', systemDesc: 'HP LaserJet printer', caps: Buffer.from([0x01]) },
+  ]), '127.0.0.1');
+  const agentB = await startMockSnmpAgent(port, switchScalars('mock-lldp-peer-b'), lldpTables(8, 'GE1/0/8', [
+    { chassis: Buffer.from([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x01]), portId: 'GE1/0/5', systemName: 'mock-lldp-peer-a', systemDesc: switchDesc, caps: Buffer.from([0x20]) },
+  ]), '127.0.0.2');
+  const credRes = await api('POST', '/api/credentials', {
+    name: 'LLDP reverse link mock profile', kind: 'snmp_v2c', hostHint: '127.0.0.1',
+    fields: { port: String(port) }, secret: { community: 'public' },
+  });
+  assert.equal(credRes.status, 201);
+  const credId = credRes.json.credential.id;
+  try {
+    const created = await api('POST', '/api/scans', {
+      name: 'LLDP reverse link scan', target: '127.0.0.1-127.0.0.2', mode: 'live', profile: 'lldp',
+      protocols: ['lldp'], credentialIds: [credId],
+    });
+    assert.equal(created.status, 201);
+    let finished = created.json.scan;
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      const polled = await api('GET', `/api/scans/${finished.id}`);
+      finished = polled.json;
+      if (finished.status === 'completed' || finished.status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal(finished.status, 'completed', finished.error ?? '');
+
+    const peerA = (await api('GET', '/api/assets?search=mock-lldp-peer-a&pageSize=20')).json.items
+      .find((item: any) => item.hostname === 'mock-lldp-peer-a');
+    const peerB = (await api('GET', '/api/assets?search=mock-lldp-peer-b&pageSize=20')).json.items
+      .find((item: any) => item.hostname === 'mock-lldp-peer-b');
+    const silent = (await api('GET', '/api/assets?search=mock-silent-printer&pageSize=20')).json.items
+      .find((item: any) => item.hostname === 'mock-silent-printer');
+    assert.ok(peerA && peerB && silent);
+
+    // Both peers answer LLDP, so each keeps only its own real row and gets no reverse duplicate.
+    assert.deepEqual(peerA.lldpLinks, [
+      { localPort: 'GE1/0/5', neighbor: 'mock-lldp-peer-b', neighborPort: 'GE1/0/8', capabilities: ['bridge'] },
+      { localPort: 'GE1/0/5', neighbor: 'mock-silent-printer', neighborPort: 'eth0', capabilities: ['station only'] },
+    ]);
+    assert.deepEqual(peerB.lldpLinks, [
+      { localPort: 'GE1/0/8', neighbor: 'mock-lldp-peer-a', neighborPort: 'GE1/0/5', capabilities: ['bridge'] },
+    ]);
+    // The silent printer does not answer LLDP, so it gets the reverse link.
+    assert.deepEqual(silent.lldpLinks, [
+      { localPort: 'eth0', neighbor: 'mock-lldp-peer-a', neighborPort: 'GE1/0/5', capabilities: [] },
+    ]);
+  } finally {
+    await api('DELETE', `/api/credentials/${credId}`);
+    await agentA.close();
+    await agentB.close();
   }
 });
 

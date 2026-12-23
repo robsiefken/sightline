@@ -1088,6 +1088,20 @@ test('SSH terminal requires manage permission and connects with saved discovery 
 
     const toolDenied = await request('POST', '/api/tools/ssh-terminal', { host: '127.0.0.1' }, viewerCookie);
     assert.equal(toolDenied.status, 403);
+    assert.equal((await request('GET', '/api/tools/ssh-credentials', undefined, viewerCookie)).status, 403);
+    const profileList = await request('GET', '/api/tools/ssh-credentials', undefined, adminCookie);
+    assert.equal(profileList.status, 200);
+    const listedProfile = profileList.json.items.find((item: any) => item.id === credentialId);
+    assert.ok(listedProfile);
+    assert.equal(listedProfile.name, 'SSH terminal test profile');
+    assert.deepEqual(Object.keys(listedProfile).sort(), ['hostHint', 'id', 'name']);
+    assert.equal(profileList.text.includes(password), false);
+    const chosenTicket = await request('POST', '/api/tools/ssh-terminal', { host: '127.0.0.1', credentialId }, adminCookie);
+    assert.equal(chosenTicket.status, 201);
+    assert.equal(chosenTicket.json.credentialName, 'SSH terminal test profile');
+    const badCredential = await request('POST', '/api/tools/ssh-terminal', { host: '127.0.0.1', credentialId: 'crd_missing' }, adminCookie);
+    assert.equal(badCredential.status, 400);
+    assert.match(badCredential.json.error, /valid SSH credential profile/i);
     const toolBadHost = await request('POST', '/api/tools/ssh-terminal', { host: 'bad host!' }, adminCookie);
     assert.equal(toolBadHost.status, 400);
     const toolTicketRes = await request('POST', '/api/tools/ssh-terminal', { host: '127.0.0.1' }, adminCookie);
@@ -1466,6 +1480,168 @@ test('telnet terminal opens a ticket for a host and streams data', async () => {
     assert.deepEqual([...negotiation.subarray(0, 6)], [255, 252, 1, 255, 254, 1]);
   } finally {
     if (viewerId) await api('DELETE', `/api/users/${viewerId}`);
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      telnetServer.close(() => { clearTimeout(timer); resolve(); });
+    });
+  }
+});
+
+test('telnet terminal rejects invalid or reused tickets and closes after the idle timeout', async () => {
+  const telnetPort = await freePort();
+  const sockets = new Set<net.Socket>();
+  const telnetServer = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.write('login: ');
+    socket.on('data', (chunk) => socket.write(`echo:${chunk.toString('utf8')}`));
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => { /* ignore client disconnects */ });
+  });
+  await new Promise<void>((resolve, reject) => {
+    telnetServer.once('error', reject);
+    telnetServer.listen(telnetPort, '127.0.0.1', () => resolve());
+  });
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const waitForTelnetActivity = async (predicate: (entry: any) => boolean, description: string) => {
+    const deadline = Date.now() + 4000;
+    let rows: any[] = [];
+    while (Date.now() < deadline) {
+      const db = new DatabaseSync(path.join(dataDir, 'sightline.db'));
+      try {
+        rows = db.prepare("SELECT title, detail FROM activity WHERE title LIKE 'Telnet terminal %' ORDER BY created_at DESC LIMIT 20").all();
+        const found = rows.find(predicate);
+        if (found) return found as { title: string; detail: string };
+      } finally {
+        db.close();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail(`Missing Telnet terminal activity: ${description}. Last rows: ${JSON.stringify(rows)}`);
+  };
+  async function rejectedTelnetTicket(ticket: string) {
+    const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/telnet-terminal?ticket=${encodeURIComponent(ticket)}`;
+    return new Promise<{ message: string; code: number }>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      let message = '';
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Telnet invalid ticket check timed out')); }, 5000);
+      ws.on('message', (raw) => {
+        let parsed: any;
+        try { parsed = JSON.parse(raw.toString()); } catch { return; }
+        if (parsed.type === 'error') message = String(parsed.message);
+      });
+      ws.on('close', (code) => { clearTimeout(timer); resolve({ message, code }); });
+      ws.on('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+  }
+  async function runTelnetSession({ emptyInputAtMs = 0, keepAlive = false }: { emptyInputAtMs?: number; keepAlive?: boolean }) {
+    const ticketRes = await request('POST', '/api/tools/telnet-terminal', { host: '127.0.0.1', port: telnetPort }, adminCookie);
+    assert.equal(ticketRes.status, 201);
+    assert.equal(ticketRes.json.idleTimeoutMs, 1500);
+    const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/telnet-terminal?ticket=${encodeURIComponent(ticketRes.json.ticket)}`;
+    return new Promise<{ ticket: string; messages: any[]; readyAt: number; closedAt: number; emptyInputAt: number; inputTimes: number[]; code: number; reason: string }>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const messages: any[] = [];
+      const inputTimes: number[] = [];
+      const keepAliveTimers: ReturnType<typeof setTimeout>[] = [];
+      let readyAt = 0;
+      let closedAt = 0;
+      let emptyInputAt = 0;
+      let closed = false;
+      let emptyInputTimer: ReturnType<typeof setTimeout> | null = null;
+      const timer = setTimeout(() => { ws.terminate(); reject(new Error('Telnet idle timeout check timed out')); }, 9000);
+      const clearTimers = () => {
+        clearTimeout(timer);
+        if (emptyInputTimer) clearTimeout(emptyInputTimer);
+        for (const keepAliveTimer of keepAliveTimers) clearTimeout(keepAliveTimer);
+      };
+      ws.on('message', (raw) => {
+        let message: any;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        messages.push(message);
+        if (message.type === 'ready') {
+          readyAt = Date.now();
+          if (emptyInputAtMs > 0) {
+            emptyInputTimer = setTimeout(() => {
+              if (closed) return;
+              emptyInputAt = Date.now();
+              ws.send(JSON.stringify({ type: 'input', data: '' }));
+            }, emptyInputAtMs);
+          }
+          if (keepAlive) {
+            for (const delay of [400, 800, 1200, 1600, 2000]) {
+              keepAliveTimers.push(setTimeout(() => {
+                if (closed) return;
+                inputTimes.push(Date.now());
+                ws.send(JSON.stringify({ type: 'input', data: 'x' }));
+              }, delay));
+            }
+          }
+        }
+        if (message.type === 'error') {
+          clearTimers();
+          ws.close();
+          reject(new Error(message.message));
+        }
+      });
+      ws.on('close', (code, reason) => {
+        closed = true;
+        closedAt = Date.now();
+        clearTimers();
+        resolve({ ticket: ticketRes.json.ticket, messages, readyAt, closedAt, emptyInputAt, inputTimes, code, reason: reason.toString() });
+      });
+      ws.on('error', (err) => { clearTimers(); reject(err); });
+    });
+  }
+  try {
+    const invalidTicket = await rejectedTelnetTicket('not-a-real-ticket');
+    assert.match(invalidTicket.message, /expired or is not valid/i);
+    assert.equal(invalidTicket.code, 1008);
+
+    const idleSession = await runTelnetSession({});
+    assert.ok(idleSession.readyAt > 0, 'Idle timeout session did not become ready.');
+    assert.equal(idleSession.code, 1000);
+    assert.equal(idleSession.reason, 'Idle timeout');
+    assert.ok(idleSession.closedAt - idleSession.readyAt >= 1000, 'Idle timeout closed the session too early.');
+    assert.ok(idleSession.closedAt - idleSession.readyAt < 2400, `Idle timeout closed the session too late: ${idleSession.closedAt - idleSession.readyAt} ms.`);
+    const idleStatuses = idleSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
+    assert.ok(idleStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing idle timeout status: ${JSON.stringify(idleStatuses)}`);
+    const idleDisconnect = await waitForTelnetActivity(
+      (entry) => entry.title === 'Telnet terminal disconnected from 127.0.0.1' && /inactivity/i.test(entry.detail),
+      'idle timeout disconnect event',
+    );
+    assert.match(idleDisconnect.detail, /Closed after 1\.5 seconds of inactivity/);
+    assert.match(idleDisconnect.detail, /Opened by API Admin/);
+
+    const reusedTicket = await rejectedTelnetTicket(idleSession.ticket);
+    assert.match(reusedTicket.message, /expired or is not valid/i);
+    assert.equal(reusedTicket.code, 1008);
+
+    const activeSession = await runTelnetSession({ keepAlive: true });
+    assert.ok(activeSession.readyAt > 0, 'Active idle timeout session did not become ready.');
+    assert.equal(activeSession.inputTimes.length, 5, 'The active idle timeout session did not accept all keep-alive inputs.');
+    const lastInputAt = activeSession.inputTimes[activeSession.inputTimes.length - 1];
+    assert.ok(lastInputAt - activeSession.readyAt >= 1800, 'The keep-alive inputs did not continue past the first idle period.');
+    assert.ok(activeSession.closedAt > lastInputAt, 'The session closed before the last keep-alive input.');
+    assert.ok(activeSession.closedAt - lastInputAt >= 1000, 'The session closed too early after the final keyboard input.');
+    assert.ok(activeSession.closedAt - activeSession.readyAt > 2500, 'The session did not stay open past the first idle timeout.');
+    assert.equal(activeSession.code, 1000);
+    assert.equal(activeSession.reason, 'Idle timeout');
+    const activeStatuses = activeSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
+    assert.ok(activeStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing active idle timeout status: ${JSON.stringify(activeStatuses)}`);
+
+    const emptyInputSession = await runTelnetSession({ emptyInputAtMs: 800 });
+    assert.ok(emptyInputSession.readyAt > 0, 'Empty input idle timeout session did not become ready.');
+    assert.ok(emptyInputSession.emptyInputAt > 0, 'The empty input message was not sent.');
+    assert.equal(emptyInputSession.code, 1000);
+    assert.equal(emptyInputSession.reason, 'Idle timeout');
+    assert.ok(emptyInputSession.closedAt > emptyInputSession.emptyInputAt, 'The session closed before the empty input was sent.');
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt >= 1000, 'Empty input idle timeout closed the session too early.');
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt < 2200, `Empty input reset the idle timer: session lasted ${emptyInputSession.closedAt - emptyInputSession.readyAt} ms.`);
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.emptyInputAt < 1300, 'Empty input reset the idle timer.');
+    const emptyInputStatuses = emptyInputSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
+    assert.ok(emptyInputStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing empty input idle timeout status: ${JSON.stringify(emptyInputStatuses)}`);
+  } finally {
+    for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 1000);
       telnetServer.close(() => { clearTimeout(timer); resolve(); });

@@ -6,8 +6,10 @@ screenshots/
 data/*.db
 data/*.db-*
 data/.secret.key
+data/shared-contacts.sqlite*
 .env
 *.log
+/tmp-*.png
 .DS_Store
 
 .dev.vars

@@ -445,7 +445,7 @@ export function NetworkTools() {
       if (!Number.isInteger(port) || port < 1 || port > 65535) { setShellError('Enter a port number from 1 to 65535.'); return; }
     }
     setShellError(null);
-    setShellTarget({ kind: shellOpen, host, port, credentialId: shellOpen === 'ssh' && shellCredentialId ? shellCredentialId : undefined });
+    setShellTarget({ kind: shellOpen, host, port, credentialId: shellCredentialId || undefined });
     setShellOpen(null);
   }
 
@@ -936,19 +936,23 @@ export function NetworkTools() {
                 autoFocus
               />
             </Field>
-            {shellOpen === 'ssh' && shellCredentials.length > 1 && (
-              <Field label="SSH credential profile" hint="Keep Match host automatically to pick the best profile for the host.">
-                <select className="select" value={shellCredentialId} onChange={(e) => setShellCredentialId(e.target.value)}>
-                  <option value="">Match host automatically</option>
-                  {shellCredentials.map((credential) => (
-                    <option key={credential.id} value={credential.id}>{shellCredentialLabel(credential)}</option>
-                  ))}
-                </select>
-              </Field>
-            )}
-            {shellOpen === 'ssh' && shellCredentials.length === 1 && (
-              <Field label="SSH credential profile" hint="The only saved SSH credential profile. Sightline uses it for this session.">
-                <input className="input" value={shellCredentialLabel(shellCredentials[0])} readOnly />
+            {shellOpen === 'ssh' && shellCredentials.length > 0 && (
+              <Field
+                label="SSH credential profile"
+                hint={shellCredentials.length === 1
+                  ? 'The only saved SSH credential profile. Sightline uses it for this session.'
+                  : 'Keep Match host automatically to pick the best profile for the host.'}
+              >
+                {shellCredentials.length === 1 ? (
+                  <input className="input" value={shellCredentialLabel(shellCredentials[0])} readOnly />
+                ) : (
+                  <select className="select" value={shellCredentialId} onChange={(e) => setShellCredentialId(e.target.value)}>
+                    <option value="">Match host automatically</option>
+                    {shellCredentials.map((credential) => (
+                      <option key={credential.id} value={credential.id}>{shellCredentialLabel(credential)}</option>
+                    ))}
+                  </select>
+                )}
               </Field>
             )}
             {shellOpen === 'telnet' && (

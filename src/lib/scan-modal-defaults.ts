@@ -1,7 +1,7 @@
 import type { Credential, Scan } from '../../shared/types';
 
-export type ScanProtocol = 'snmp' | 'wmi' | 'ssh';
-const SCAN_PROTOCOL_ORDER: ScanProtocol[] = ['snmp', 'wmi', 'ssh'];
+export type ScanProtocol = 'snmp' | 'lldp' | 'wmi' | 'ssh';
+const SCAN_PROTOCOL_ORDER: ScanProtocol[] = ['snmp', 'lldp', 'wmi', 'ssh'];
 export const DEFAULT_SCAN_PROFILE = 'windows-wmi';
 export const DEFAULT_SCAN_PROTOCOLS: ScanProtocol[] = ['wmi'];
 

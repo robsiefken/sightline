@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   CalendarClock, CheckCircle2, ChevronRight, Clock, FlaskConical, History, Info, Play, Plus, Radar,
-  RefreshCw, ScanSearch, Trash2, TriangleAlert, XCircle,
+  RefreshCw, ScanSearch, Share2, Trash2, TriangleAlert, XCircle,
 } from 'lucide-react';
 import type { Protocol, Scan, Schedule } from '../../shared/types';
 import {
@@ -20,6 +20,7 @@ const QUICK_PLAYBOOKS = [
   { profile: 'windows-wmi', title: 'Windows fleet', target: '10.10.30.0/24', desc: 'WMI · workstations', icon: 'win' },
   { profile: 'deep', title: 'Deep inventory', target: '10.20.0.0/24', desc: 'SNMP + WMI + SSH · data centre', icon: 'deep' },
   { profile: 'quick', title: 'Print & IoT VLAN', target: '10.10.40.0/24', desc: 'SNMP system group · fast sweep', icon: 'quick' },
+  { profile: 'lldp', title: 'LLDP topology', target: '10.10.0.0/24', desc: 'SNMP + LLDP · EAPs & switches', icon: 'lldp' },
 ];
 
 const SCAN_STATUS: Record<string, { label: string; cls: string }> = {
@@ -191,7 +192,7 @@ export function Discovery() {
         <div>
           <div className="eyebrow">Discovery <span className="eyebrow__sep">/</span> Scans &amp; schedules</div>
           <h1>Discovery</h1>
-          <p className="page-sub">Sweep your network, pull facts over SNMP, WMI and SSH, and keep the inventory fresh on a schedule.</p>
+          <p className="page-sub">Sweep your network, pull facts over SNMP, LLDP, WMI and SSH, and keep the inventory fresh on a schedule.</p>
         </div>
         {canRun && (
           <div className="page-head__actions">
@@ -286,7 +287,7 @@ export function Discovery() {
                 {QUICK_PLAYBOOKS.map((p) => (
                   <button type="button" key={p.profile} className="playbook" onClick={() => openScan({ profile: p.profile, target: p.target, mode: 'live' })}>
                     <span className={cx('playbook__icon', `playbook__icon--${p.icon}`)}>
-                      {p.icon === 'win' ? <ScanSearch size={18} /> : p.icon === 'deep' ? <Radar size={18} /> : <FlaskConical size={18} />}
+                      {p.icon === 'win' ? <ScanSearch size={18} /> : p.icon === 'deep' ? <Radar size={18} /> : p.icon === 'lldp' ? <Share2 size={18} /> : <FlaskConical size={18} />}
                     </span>
                     <span className="playbook__text">
                       <strong>{p.title}</strong>
@@ -528,7 +529,7 @@ function ScheduleModal({ credentials, onClose, onCreated }: { credentials: Crede
         <div className="field">
           <span className="field__label">Protocols</span>
           <div className="chip-options">
-            {(['snmp', 'wmi', 'ssh'] as Protocol[]).map((p) => (
+            {(['snmp', 'lldp', 'wmi', 'ssh'] as Protocol[]).map((p) => (
               <button type="button" key={p} aria-pressed={protocols.includes(p)} className={cx('chip-option', protocols.includes(p) && 'chip-option--active')} onClick={() => setProtocols((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]))}>
                 {protocols.includes(p) && <CheckCircle2 size={14} />} {p.toUpperCase()}
               </button>

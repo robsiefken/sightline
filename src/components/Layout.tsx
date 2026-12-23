@@ -381,6 +381,7 @@ export function Layout() {
           <div className="collector-card__rows">
             {(health?.protocolHealth ?? [
               { key: 'snmp', label: 'SNMP', status: 'needs_setup', assets: 0, detail: '' },
+              { key: 'lldp', label: 'LLDP', status: 'needs_setup', assets: 0, detail: '' },
               { key: 'wmi', label: 'WMI', status: 'needs_setup', assets: 0, detail: '' },
               { key: 'ssh', label: 'SSH', status: 'needs_setup', assets: 0, detail: '' },
               { key: 'cloud', label: 'Cloud APIs', status: 'needs_setup', assets: 0, detail: '' },

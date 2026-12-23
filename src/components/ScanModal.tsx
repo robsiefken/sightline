@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FlaskConical, KeyRound, Monitor, Network, Radar, ShieldCheck, Terminal } from 'lucide-react';
+import { FlaskConical, KeyRound, Monitor, Network, Radar, Share2, ShieldCheck, Terminal } from 'lucide-react';
 import type { Scan } from '../../shared/types';
 import { apiGet, apiPost, hostCountHint, isPrivateTarget, scanTargetHint, type CredentialsResponse } from '../lib/api';
 import type { ScanPrefill } from '../lib/app-context';
@@ -8,25 +8,28 @@ import { scrollModalToTop } from '../lib/modal-scroll';
 import { DEFAULT_SCAN_PROTOCOLS, initialScanProfile, lastUsedWmiCredentialId, mergeCredentialSelection, normalizeCollectorProtocols, profileAfterProtocolToggle, toggleCollectorProtocol } from '../lib/scan-modal-defaults';
 import { Field, InlineNotice, Modal, Spinner, cx } from './ui';
 
-type CollectorProtocol = 'snmp' | 'wmi' | 'ssh';
+type CollectorProtocol = 'snmp' | 'lldp' | 'wmi' | 'ssh';
 
 export const SCAN_PROFILES: { key: string; label: string; desc: string; protocols: CollectorProtocol[] }[] = [
   { key: 'deep', label: 'Deep inventory', desc: 'SNMP, WMI and SSH for complete hardware and OS facts', protocols: ['snmp', 'wmi', 'ssh'] },
   { key: 'quick', label: 'Quick sweep', desc: 'Network probe plus SNMP system group — fast and low impact', protocols: ['snmp'] },
   { key: 'windows-wmi', label: 'Windows fleet', desc: 'WMI for Windows workstations and servers', protocols: ['wmi'] },
   { key: 'network-snmp', label: 'Network gear', desc: 'SNMP system group plus SSH where port 22 is open', protocols: ['snmp', 'ssh'] },
+  { key: 'lldp', label: 'LLDP topology', desc: 'SNMP system group plus LLDP neighbor tables for switches and EAPs', protocols: ['snmp', 'lldp'] },
   { key: 'linux-ssh', label: 'Linux servers', desc: 'SSH OS and hardware facts plus SNMP', protocols: ['snmp', 'ssh'] },
   { key: 'custom', label: 'Custom', desc: 'Pick the protocols yourself', protocols: ['snmp'] },
 ];
 
 const PROTOCOL_META: { key: CollectorProtocol; label: string; desc: string; icon: typeof Network }[] = [
   { key: 'snmp', label: 'SNMP', desc: 'Switches, routers, printers, UPS and IoT', icon: Network },
+  { key: 'lldp', label: 'LLDP topology', desc: 'Neighbor links from switches and EAPs over SNMP', icon: Share2 },
   { key: 'wmi', label: 'WMI', desc: 'Windows OS, hardware, disks and uptime', icon: Monitor },
   { key: 'ssh', label: 'SSH', desc: 'Linux and macOS hosts, network appliances', icon: Terminal },
 ];
 
 const PROTOCOL_HELP: Record<CollectorProtocol, { label: string; none: string }> = {
   snmp: { label: 'SNMP profile', none: 'None — public community' },
+  lldp: { label: 'SNMP profile (LLDP)', none: 'None — public community' },
   wmi: { label: 'WMI profile', none: 'None — skip WMI' },
   ssh: { label: 'SSH profile', none: 'None — skip SSH' },
 };
@@ -78,6 +81,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
 
   const hint = useMemo(() => hostCountHint(target), [target]);
   const activeProfile = SCAN_PROFILES.find((p) => p.key === profile) ?? SCAN_PROFILES[1];
+  const credentialProtocols = Array.from(new Set(protocols.map((p) => (p === 'lldp' ? 'snmp' : p) as CollectorProtocol)));
 
   function pickProfile(key: string) {
     setProfile(key);
@@ -86,7 +90,11 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
   }
 
   function toggleProtocol(key: CollectorProtocol) {
-    const nextProtocols = toggleCollectorProtocol(protocols, key);
+    let nextProtocols = toggleCollectorProtocol(protocols, key);
+    // LLDP neighbor tables are read over SNMP, so keep SNMP selected with LLDP.
+    if (nextProtocols.includes('lldp') && !nextProtocols.includes('snmp')) {
+      nextProtocols = normalizeCollectorProtocols([...nextProtocols, 'snmp']);
+    }
     const active = SCAN_PROFILES.find((p) => p.key === profile);
     if (active) setProfile(profileAfterProtocolToggle(profile, active.protocols, nextProtocols));
     setProtocols(nextProtocols);
@@ -104,7 +112,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
     }
     setSubmitting(true);
     try {
-      const credentialIds = protocols.map((p) => selected[p]).filter(Boolean);
+      const credentialIds = credentialProtocols.map((p) => selected[p]).filter(Boolean);
       const res = await apiPost<{ scan: Scan }>('/api/scans', {
         name: name.trim() || undefined,
         target: target.trim(),
@@ -219,7 +227,7 @@ export function ScanModal({ open, prefill, onClose, onCreated }: { open: boolean
               <span className="muted">Stored encrypted on the server · optional for SNMP (falls back to <code>public</code>)</span>
             </div>
             <div className="form-grid form-grid--3">
-              {protocols.map((p) => {
+              {credentialProtocols.map((p) => {
                 const options = credentials.filter((c) => c.protocol === p);
                 return (
                   <Field key={p} label={PROTOCOL_HELP[p].label}>

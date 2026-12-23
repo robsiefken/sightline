@@ -28,6 +28,7 @@ import { collectWindowsWithFallback, getWindowsScannerPayload, handleWindowsScan
 import { getWindowsCommandPayload, handleWindowsCommandResult, renderWindowsCommandAgentScript, renderWindowsCommandBootstrap, runWindowsCommand } from '../server/collectors/windows-command';
 import { classifyWindowsAssetType, isLocalHost, localWindowsScript, normalizeChassisTypes, wmiErrorHint } from '../server/collectors/wmi';
 import { classifySnmp, formatSnmpMibLog, snmpCollect, snmpTest } from '../server/collectors/snmp';
+import { decodeLldpCapabilities, lldpNeighborInfo, parseLldpCollection } from '../server/collectors/lldp';
 import { cleanSnmpMibValue, selectSnmpVendorMibs } from '../server/collectors/snmp-mibs';
 import { buildPrinterFindings, buildPrinterHealth, decodeDetectedErrorState, decodePrinterAlertCode, formatPrinterHealthLog, normalizePrinterHealth } from '../server/collectors/printer-info';
 import { checkWebsiteUrl, getCertificateExpiry, normalizeWebsiteUrl } from '../server/collectors/uptime';
@@ -695,7 +696,7 @@ test('health returns an empty workspace and protocol status', async () => {
   for (const key of ['assets', 'scans', 'credentials', 'cloudAccounts', 'schedules', 'findings', 'activity']) {
     assert.equal(res.json.counts[key], 0, `Expected ${key} to be empty`);
   }
-  assert.deepEqual(res.json.protocolHealth.map((item: any) => item.key), ['snmp', 'wmi', 'ssh', 'cloud']);
+  assert.deepEqual(res.json.protocolHealth.map((item: any) => item.key), ['snmp', 'lldp', 'wmi', 'ssh', 'cloud']);
   const wmi = res.json.protocolHealth.find((item: any) => item.key === 'wmi');
   assert.equal(wmi.status, 'needs_setup');
   assert.match(wmi.detail, /WMI transport/);
@@ -3625,7 +3626,8 @@ interface MockSnmpScalar {
 interface MockSnmpTable {
   name: string;
   oid: string;
-  indexColumn: string;
+  indexColumn?: string;
+  indexColumns?: string[];
   columns: { number: number; name: string; type?: 'string' | 'integer' | 'octet' }[];
   rows: (string | number | Buffer)[][];
 }
@@ -3666,7 +3668,7 @@ async function startMockSnmpAgent(port: number, scalars: MockSnmpScalar[], table
         type: column.type === 'integer' ? snmp.ObjectType.Integer : snmp.ObjectType.OctetString,
         maxAccess: snmp.MaxAccess['read-only'],
       })),
-      tableIndex: [{ columnName: table.indexColumn }],
+      tableIndex: (table.indexColumns ?? [table.indexColumn ?? '']).map((columnName) => ({ columnName })),
     });
     for (const row of table.rows) mib.addTableRow(table.name, row);
   });
@@ -3737,6 +3739,130 @@ test('SNMP MIB fields line reports READ, MISSING, fallback and timeout from mock
   } finally {
     await readAgent.close();
     await timeoutAgent.close();
+  }
+});
+
+test('LLDP tables map EAP neighbours, ports, capabilities and management addresses', () => {
+  const portRows = [
+    { oid: '1.0.8802.1.1.2.1.3.7.1.2.5', value: 5 },
+    { oid: '1.0.8802.1.1.2.1.3.7.1.3.5', value: Buffer.from('GigabitEthernet 1/0/5') },
+    { oid: '1.0.8802.1.1.2.1.3.7.1.4.5', value: Buffer.from('GE1/0/5') },
+  ];
+  const remRows = [
+    { oid: '1.0.8802.1.1.2.1.4.1.1.4.7.5.1', value: 4 },
+    { oid: '1.0.8802.1.1.2.1.4.1.1.5.7.5.1', value: Buffer.from([0xaa, 0xbb, 0xcc, 0x11, 0x22, 0x33]) },
+    { oid: '1.0.8802.1.1.2.1.4.1.1.6.7.5.1', value: 5 },
+    { oid: '1.0.8802.1.1.2.1.4.1.1.7.7.5.1', value: Buffer.from('eth0') },
+    { oid: '1.0.8802.1.1.2.1.4.1.1.9.7.5.1', value: Buffer.from('EAP670-Lobby') },
+    { oid: '1.0.8802.1.1.2.1.4.1.1.10.7.5.1', value: Buffer.from('EAP670(EU) v1.0.3') },
+    { oid: '1.0.8802.1.1.2.1.4.1.1.11.7.5.1', value: Buffer.from([0x30]) },
+  ];
+  const manAddrRows = [
+    { oid: '1.0.8802.1.1.2.1.4.2.1.1.7.5.1.1.192.168.10.42', value: 2 },
+  ];
+  const collection = parseLldpCollection(portRows, remRows, manAddrRows);
+  assert.equal(collection.ports.length, 1);
+  assert.equal(collection.ports[0].label, 'GE1/0/5');
+  assert.equal(collection.neighbors.length, 1);
+  const neighbor = collection.neighbors[0];
+  assert.equal(neighbor.localPort, 'GE1/0/5');
+  assert.equal(neighbor.chassisId, 'AA:BB:CC:11:22:33');
+  assert.equal(neighbor.portId, 'eth0');
+  assert.equal(neighbor.systemName, 'EAP670-Lobby');
+  assert.deepEqual(neighbor.managementAddresses, ['192.168.10.42']);
+  assert.deepEqual(neighbor.capabilities, ['bridge', 'WLAN access point']);
+  assert.deepEqual(decodeLldpCapabilities(Buffer.from([0x30])), ['bridge', 'WLAN access point']);
+  const info = lldpNeighborInfo(neighbor);
+  assert.equal(info.type, 'access_point');
+  assert.equal(info.manufacturer, 'TP-Link');
+  assert.equal(info.model, 'EAP670');
+});
+
+test('LLDP scan adds TP-Link EAP and switch hardware facts from SNMP neighbour tables', async () => {
+  const port = await freePort();
+  const agent = await startMockSnmpAgent(port, [
+    { oid: '1.3.6.1.2.1.1.1.0', type: 'string', value: 'TP-Link TL-SG3428 28-Port Gigabit L2 Managed Switch' },
+    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.11863.6' },
+    { oid: '1.3.6.1.2.1.1.3.0', type: 'integer', value: 720000 },
+    { oid: '1.3.6.1.2.1.1.5.0', type: 'string', value: 'mock-lldp-switch' },
+    { oid: '1.3.6.1.2.1.1.6.0', type: 'string', value: 'Comms room 1' },
+    { oid: '1.3.6.1.2.1.1.7.0', type: 'integer', value: 2 },
+  ], [
+    {
+      name: 'mockLldpPort', oid: '1.0.8802.1.1.2.1.3.7.1', indexColumn: 'lldpLocPortNum',
+      columns: [
+        { number: 1, name: 'lldpLocPortNum', type: 'integer' },
+        { number: 2, name: 'lldpLocPortIdSubtype', type: 'integer' },
+        { number: 3, name: 'lldpLocPortId', type: 'string' },
+        { number: 4, name: 'lldpLocPortDesc', type: 'string' },
+      ],
+      rows: [[5, 5, 'GigabitEthernet 1/0/5', 'GE1/0/5']],
+    },
+    {
+      name: 'mockLldpRem', oid: '1.0.8802.1.1.2.1.4.1.1',
+      indexColumns: ['lldpRemTimeMark', 'lldpRemLocalPortNum', 'lldpRemIndex'],
+      columns: [
+        { number: 1, name: 'lldpRemTimeMark', type: 'integer' },
+        { number: 2, name: 'lldpRemLocalPortNum', type: 'integer' },
+        { number: 3, name: 'lldpRemIndex', type: 'integer' },
+        { number: 4, name: 'lldpRemChassisIdSubtype', type: 'integer' },
+        { number: 5, name: 'lldpRemChassisId', type: 'octet' },
+        { number: 6, name: 'lldpRemPortIdSubtype', type: 'integer' },
+        { number: 7, name: 'lldpRemPortId', type: 'string' },
+        { number: 8, name: 'lldpRemPortDesc', type: 'string' },
+        { number: 9, name: 'lldpRemSysName', type: 'string' },
+        { number: 10, name: 'lldpRemSysDesc', type: 'string' },
+        { number: 11, name: 'lldpRemSysCapSupported', type: 'octet' },
+        { number: 12, name: 'lldpRemSysCapEnabled', type: 'octet' },
+      ],
+      rows: [[1, 5, 1, 4, Buffer.from([0xaa, 0xbb, 0xcc, 0x11, 0x22, 0x33]), 5, 'eth0', 'eth0', 'EAP670-Lobby', 'EAP670(EU) v1.0.3', Buffer.from([0x30]), Buffer.from([0x30])]],
+    },
+  ]);
+  const credRes = await api('POST', '/api/credentials', {
+    name: 'LLDP mock switch SNMP profile', kind: 'snmp_v2c', hostHint: '127.0.0.1',
+    fields: { port: String(port) }, secret: { community: 'public' },
+  });
+  assert.equal(credRes.status, 201);
+  const credId = credRes.json.credential.id;
+  try {
+    const created = await api('POST', '/api/scans', {
+      name: 'LLDP EAP inventory scan', target: '127.0.0.1', mode: 'live', profile: 'lldp',
+      protocols: ['lldp'], credentialIds: [credId],
+    });
+    assert.equal(created.status, 201);
+    assert.deepEqual(created.json.scan.protocols, ['snmp', 'lldp']);
+    let finished = created.json.scan;
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      const polled = await api('GET', `/api/scans/${finished.id}`);
+      finished = polled.json;
+      if (finished.status === 'completed' || finished.status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    assert.equal(finished.status, 'completed', finished.error ?? '');
+    assert.ok(finished.logs.some((entry: any) => String(entry.message).includes('LLDP: 1 neighbor link')));
+
+    const eapRes = await api('GET', '/api/assets?search=EAP670-Lobby&pageSize=20');
+    assert.equal(eapRes.status, 200);
+    const eap = eapRes.json.items.find((item: any) => item.hostname === 'EAP670-Lobby');
+    assert.ok(eap, 'LLDP neighbour EAP should be added to the inventory');
+    assert.equal(eap.type, 'access_point');
+    assert.equal(eap.manufacturer, 'TP-Link');
+    assert.equal(eap.model, 'EAP670');
+    assert.equal(eap.mac, 'AA:BB:CC:11:22:33');
+    assert.ok(eap.sources.includes('lldp'));
+    assert.ok(eap.tags.includes('lldp-neighbor'));
+    assert.match(eap.notes, /LLDP: linked to mock-lldp-switch GE1\/0\/5 · peer port eth0/);
+
+    const switchRes = await api('GET', '/api/assets?search=mock-lldp-switch&pageSize=20');
+    const sw = switchRes.json.items.find((item: any) => item.hostname === 'mock-lldp-switch');
+    assert.ok(sw);
+    assert.equal(sw.type, 'switch');
+    assert.equal(sw.manufacturer, 'TP-Link');
+    assert.ok(sw.sources.includes('snmp') && sw.sources.includes('lldp'));
+    assert.match(sw.notes, /LLDP GE1\/0\/5 → EAP670-Lobby \(eth0\) · bridge, WLAN access point/);
+  } finally {
+    await api('DELETE', `/api/credentials/${credId}`);
+    await agent.close();
   }
 });
 
@@ -7680,7 +7806,10 @@ test('device rescans reuse last scan protocols and credential profiles by defaul
   assert.deepEqual(prefillCredentialSelection(credentials, ['wmi'], ['snmp-1']), {});
   assert.deepEqual(prefillCredentialSelection(credentials, ['snmp'], undefined), {});
 
-  // Toggling a protocol updates the credential field list and keeps it in SNMP, WMI, SSH order.
+  assert.deepEqual(rescanScanDefaults({ profile: 'lldp', protocols: ['snmp', 'lldp'], credentialIds: ['snmp-1'] }).protocols, ['snmp', 'lldp']);
+
+  // Toggling a protocol updates the credential field list and keeps it in SNMP, LLDP, WMI, SSH order.
+  assert.deepEqual(toggleCollectorProtocol(['snmp'], 'lldp'), ['snmp', 'lldp']);
   assert.deepEqual(toggleCollectorProtocol(['snmp', 'wmi', 'ssh'], 'wmi'), ['snmp', 'ssh']);
   assert.deepEqual(toggleCollectorProtocol(['snmp', 'ssh'], 'wmi'), ['snmp', 'wmi', 'ssh']);
   assert.deepEqual(toggleCollectorProtocol(['snmp', 'ssh'], 'ssh'), ['snmp']);

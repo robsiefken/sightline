@@ -1081,6 +1081,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .playbook__icon--win { background: #e6edff; color: #2d4fbf; }
 .playbook__icon--deep { background: var(--ink); color: var(--lime); }
 .playbook__icon--quick { background: #fcf0dc; color: #95580b; }
+.playbook__icon--lldp { background: #e4f6d8; color: #3d6b12; }
 .playbook__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .playbook__text strong { font-size: 12.5px; font-weight: 650; }
 .playbook__text .mono { font-size: 9.5px; color: #4f4a42; margin-top: 1px; }
@@ -1116,6 +1117,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; background: #eeeae0; bor
 .proto-chip--wmi { background: #e6edff; color: #2d4fbf; }
 .proto-chip--ssh { background: #efe8fb; color: #6b3fc4; }
 .proto-chip--cloud { background: #fcf0dc; color: #95580b; }
+.proto-chip--lldp { background: #e4f6d8; color: #3d6b12; }
 .history-result { font-size: 11px; color: #4f4a42; white-space: nowrap; }
 .history-result b { font-weight: 700; color: var(--ink); }
 .data-table .scan-pill { padding: 4px 7px; font-size: 8.5px; background: #eeeae1; color: #5c574d; }
@@ -2114,6 +2116,7 @@ code { background: var(--chip); color: var(--ink-2); }
 .source-pill--wmi, .coverage-row__icon--wmi, .source-row__icon--wmi, .collector-icon--wmi, .proto-chip--wmi, .playbook__icon--win, .export-option__icon--json, .activity-row__icon--scan { background: rgba(112, 146, 255, 0.14); color: #9bb4ff; }
 .source-pill--ssh, .coverage-row__icon--ssh, .source-row__icon--ssh, .collector-icon--ssh, .proto-chip--ssh { background: rgba(167, 139, 250, 0.14); color: #bfa8ff; }
 .source-pill--cloud, .coverage-row__icon--cloud, .source-row__icon--cloud, .collector-icon--cloud, .proto-chip--cloud, .playbook__icon--quick, .activity-row__icon--cloud { background: rgba(255, 180, 84, 0.13); color: #ffb454; }
+.source-pill--lldp, .coverage-row__icon--lldp, .source-row__icon--lldp, .proto-chip--lldp, .playbook__icon--lldp { background: rgba(155, 225, 93, 0.14); color: #b8ff5c; }
 .source-pill--network, .source-pill--manual, .source-row__icon--network, .source-row__icon--manual, .proto-chip { background: var(--chip); color: var(--muted); }
 .activity-row__icon--discovery, .trail-scan__icon { background: rgba(184, 255, 92, 0.12); color: #b8ff5c; }
 .export-option__icon--csv { background: var(--ok-bg); color: var(--ok); }

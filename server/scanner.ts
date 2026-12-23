@@ -31,6 +31,7 @@ import { buildPrinterFindings } from './collectors/printer-info';
 import { collectCloud, formatMissingCloudResourceNote } from './collectors/cloud';
 import { resolveTargets, fingerprintHost, runPool, tcpProbeHost, type NetworkFact } from './collectors/network';
 import { snmpCollect, snmpTest, type SnmpCollectResult, type SnmpConfig } from './collectors/snmp';
+import { collectLldp, formatLldpLink, lldpNeighborInfo, type LldpCollection, type LldpNeighbor } from './collectors/lldp';
 import { sshCollect, sshTest, type SshConfig } from './collectors/ssh';
 import { normalizeInstalledPrinters, normalizeIpConfigurations, normalizeMemoryModules, normalizePendingRestart, normalizeWindowsShares, runWindowsPowerAction, wmiDependency, wmiErrorHint, wmiTest, type WmiConfig } from './collectors/wmi';
 import { collectWindowsWithFallback } from './collectors/windows-scanner';
@@ -181,6 +182,22 @@ function failScan(scanId: string, error: unknown): void {
 
 // ── Live network scan ────────────────────────────────────────
 
+function normalizeMacKey(value: string | null | undefined): string {
+  return (value ?? '').replace(/[^0-9a-f]/gi, '').toLowerCase();
+}
+
+function macFromKey(key: string): string | null {
+  if (key.length !== 12) return null;
+  return (key.match(/../g) ?? []).map((part) => part.toUpperCase()).join(':');
+}
+
+type LldpFact = AssetInput & { hostname: string; type: AssetType };
+
+function markLldp(fact: AssetInput & { hostname: string }): void {
+  fact.tags = Array.from(new Set([...(fact.tags ?? []), 'lldp']));
+  fact.sources = Array.from(new Set<DiscoverySource>([...(fact.sources ?? []), 'lldp']));
+}
+
 async function runLiveScan(scan: Scan): Promise<void> {
   const scanId = scan.id;
   const { targets, kind } = await resolveTargets(scan.target, {
@@ -189,6 +206,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
   });
   const total = targets.length;
   const protocols = new Set<Protocol>(scan.protocols);
+  const wantSnmp = protocols.has('snmp') || protocols.has('lldp');
 
   // Resolve credential profiles selected for this scan.
   const credentialEntries = scan.credentialIds
@@ -199,7 +217,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
   const wmiEntry = credentialEntries.find((e) => e.credential.protocol === 'wmi');
 
   if (kind === 'hostname') await log(scanId, `${scan.target} resolved to ${targets.join(', ')}`);
-  await log(scanId, `Starting live inventory of ${scan.target} · ${total} address${total === 1 ? '' : 'es'} · TCP probe${protocols.has('snmp') ? ', SNMP' : ''}${protocols.has('wmi') ? ', WMI' : ''}${protocols.has('ssh') ? ', SSH' : ''}`);
+  await log(scanId, `Starting live inventory of ${scan.target} · ${total} address${total === 1 ? '' : 'es'} · TCP probe${wantSnmp ? ', SNMP' : ''}${protocols.has('lldp') ? ', LLDP' : ''}${protocols.has('wmi') ? ', WMI' : ''}${protocols.has('ssh') ? ', SSH' : ''}`);
   await log(scanId, 'Only read-only inventory queries run on targets. Windows scans briefly deploy a temporary local scanner service and remove it when finished.');
 
   // Phase 1: TCP sweep
@@ -222,8 +240,8 @@ async function runLiveScan(scan: Scan): Promise<void> {
   // Phase 2: SNMP MIB-II system group
   updateScan(scanId, { progress: 40, phase: 'Querying SNMP agents' });
   const snmpFacts = new Map<string, NetworkFact>();
-  if (protocols.has('snmp')) {
-    let snmpCfg: SnmpConfig;
+  let snmpCfg: SnmpConfig = { version: 'v2c', community: 'public', port: 161 };
+  if (wantSnmp) {
     if (snmpEntry) {
       snmpCfg = credSnmpConfig(snmpEntry);
       await log(scanId, `SNMP profile: ${snmpEntry.credential.name} (${snmpEntry.credential.kind === 'snmp_v3' ? 'v3' : 'v2c'})`);
@@ -240,7 +258,7 @@ async function runLiveScan(scan: Scan): Promise<void> {
         result = await snmpCollect(ip, { ...snmpCfg, timeoutMs: open ? 1400 : 550, retries: 0 });
       } catch { /* no agent or auth failed */ }
       snmpDone += 1;
-      updateScan(scanId, { progress: 40 + Math.round((snmpDone / total) * 28) });
+      updateScan(scanId, { progress: 40 + Math.round((snmpDone / total) * 22) });
       return { ip, fact: result?.fact ?? null, mibLog: result?.mibLog ?? null, printerLog: result?.printerLog ?? null };
     });
     for (const r of snmpResponses) if (r.fact) {
@@ -250,6 +268,36 @@ async function runLiveScan(scan: Scan): Promise<void> {
       if (r.printerLog) await log(scanId, r.printerLog, /no Printer MIB/.test(r.printerLog) ? 'warn' : 'info');
     }
     await log(scanId, snmpFacts.size ? `SNMP replied from ${snmpFacts.size} device${snmpFacts.size === 1 ? '' : 's'}` : 'No SNMP agents replied with the selected profile', snmpFacts.size ? 'info' : 'warn');
+  }
+
+  // Phase 2b: LLDP neighbor tables (IEEE 802.1AB) over SNMP.
+  const lldpCollections = new Map<string, LldpCollection>();
+  if (protocols.has('lldp')) {
+    updateScan(scanId, { progress: 62, phase: 'Reading LLDP neighbor tables' });
+    const lldpHosts = [...snmpFacts.keys()];
+    if (!lldpHosts.length) {
+      await log(scanId, 'LLDP: no SNMP devices replied, so no LLDP tables could be read.', 'warn');
+    } else {
+      let lldpDone = 0;
+      const lldpResults = await runPool(lldpHosts, 12, async (ip) => {
+        let collection: LldpCollection | null = null;
+        try {
+          collection = await collectLldp(ip, snmpCfg);
+        } catch { /* device has no LLDP agent */ }
+        lldpDone += 1;
+        updateScan(scanId, { progress: Math.min(68, 62 + Math.round((lldpDone / lldpHosts.length) * 6)) });
+        return { ip, collection };
+      });
+      let links = 0;
+      for (const r of lldpResults) {
+        if (!r.collection || !r.collection.neighbors.length) continue;
+        lldpCollections.set(r.ip, r.collection);
+        links += r.collection.neighbors.length;
+      }
+      await log(scanId, links
+        ? `LLDP: ${links} neighbor link${links === 1 ? '' : 's'} read from ${lldpCollections.size} of ${lldpHosts.length} SNMP device${lldpHosts.length === 1 ? '' : 's'}`
+        : `LLDP: no neighbor entries on ${lldpHosts.length} SNMP device${lldpHosts.length === 1 ? '' : 's'}. Turn on LLDP on the switches and EAPs.`, links ? 'info' : 'warn');
+    }
   }
 
   // Build candidates from all responsive hosts (TCP or SNMP)
@@ -275,6 +323,76 @@ async function runLiveScan(scan: Scan): Promise<void> {
   });
   for (const fact of fingerprinted) if (fact.ip) candidates.set(fact.ip, fact);
   await log(scanId, `${candidates.size} host${candidates.size === 1 ? '' : 's'} identified at the network layer`);
+
+  // Phase 2c: merge LLDP links and add EAP/switch neighbours that did not answer SNMP.
+  const extraLldpFacts: { key: string; fact: LldpFact }[] = [];
+  if (lldpCollections.size) {
+    const allFacts = (): LldpFact[] => [...candidates.values(), ...extraLldpFacts.map((entry) => entry.fact)];
+    const factKey = (fact: AssetInput & { hostname: string }) => normalizeMacKey(fact.mac) || `host:${(fact.hostname ?? '').toLowerCase()}`;
+    const findKnown = (neighbor: LldpNeighbor): LldpFact | null => {
+      const macKey = normalizeMacKey(neighbor.chassisId);
+      if (macKey.length === 12) {
+        const byMac = allFacts().find((fact) => normalizeMacKey(fact.mac) === macKey);
+        if (byMac) return byMac;
+      }
+      const address = neighbor.managementAddresses.find((item) => /^\d+\.\d+\.\d+\.\d+$/.test(item));
+      if (address && candidates.has(address)) return candidates.get(address)!;
+      const host = (neighbor.systemName ?? '').trim().toLowerCase();
+      return host ? allFacts().find((fact) => (fact.hostname ?? '').trim().toLowerCase() === host) ?? null : null;
+    };
+    const notesByKey = new Map<string, string[]>();
+    const addNote = (fact: AssetInput & { hostname: string }, line: string) => {
+      const key = factKey(fact);
+      notesByKey.set(key, [...(notesByKey.get(key) ?? []), line]);
+    };
+    for (const [localIp, collection] of lldpCollections) {
+      const local = candidates.get(localIp);
+      if (!local) continue;
+      markLldp(local);
+      const localName = local.hostname || localIp;
+      for (const neighbor of collection.neighbors) {
+        const portLabel = neighbor.localPort ?? (neighbor.localPortNum !== null ? `port ${neighbor.localPortNum}` : 'unknown port');
+        const info = lldpNeighborInfo(neighbor);
+        const macKey = normalizeMacKey(neighbor.chassisId);
+        const mac = macFromKey(macKey);
+        let target = findKnown(neighbor);
+        if (!target) {
+          const hostname = neighbor.systemName || neighbor.chassisId || `lldp-${localName}-${portLabel}`;
+          const key = macKey.length === 12 ? `mac:${macKey}` : `host:${hostname.toLowerCase()}`;
+          const existingExtra = extraLldpFacts.find((entry) => entry.key === key);
+          if (existingExtra) target = existingExtra.fact;
+          else {
+            const fact: LldpFact = {
+              externalId: `lldp:${macKey.length === 12 ? macKey : hostname.toLowerCase()}`,
+              hostname,
+              ip: neighbor.managementAddresses.find((item) => /^\d+\.\d+\.\d+\.\d+$/.test(item)) ?? null,
+              mac,
+              type: info.type,
+              status: 'online',
+              tags: ['lldp', 'lldp-neighbor'],
+              sources: ['lldp'],
+            };
+            extraLldpFacts.push({ key, fact });
+            target = fact;
+          }
+        }
+        if ((!target.type || target.type === 'unknown') && info.type !== 'unknown') target.type = info.type;
+        for (const field of ['manufacturer', 'model', 'firmware', 'os', 'osVersion'] as const) {
+          if (!target[field] && info[field]) target[field] = info[field];
+        }
+        if (!target.mac && mac) target.mac = mac;
+        if ((!target.hostname || target.hostname === target.ip) && neighbor.systemName) target.hostname = neighbor.systemName;
+        markLldp(target);
+        addNote(local, `LLDP ${formatLldpLink(portLabel, neighbor)}`);
+        addNote(target, `LLDP: linked to ${localName} ${portLabel}${neighbor.portId ? ` · peer port ${neighbor.portId}` : ''}`);
+      }
+    }
+    for (const fact of allFacts()) {
+      const lines = notesByKey.get(factKey(fact));
+      if (lines?.length) fact.notes = [fact.notes?.trim(), ...lines].filter(Boolean).join('\n').slice(0, 2000);
+    }
+    if (extraLldpFacts.length) await log(scanId, `LLDP: added details for ${extraLldpFacts.length} neighbour${extraLldpFacts.length === 1 ? '' : 's'} that did not answer SNMP`);
+  }
 
   // Phase 3: WMI collection for Windows candidates
   let skippedNoCreds = 0;
@@ -393,18 +511,21 @@ async function runLiveScan(scan: Scan): Promise<void> {
   let discovered = 0;
   let updated = 0;
   const seenIds = new Set<string>();
-  for (const fact of candidates.values()) {
-    if (!fact.ip) continue;
-    const { asset, created } = upsertDiscoveredAsset(fact, 'network', scanId, { matchHostname: kind === 'hostname', targetHostname: kind === 'hostname' ? scan.target : null });
-    const sshCredentialId = sshCredentialByIp.get(fact.ip);
+  const saveQueue: { fact: AssetInput & { hostname: string }; source: DiscoverySource }[] = [
+    ...[...candidates.values()].filter((fact) => !!fact.ip).map((fact) => ({ fact: fact as AssetInput & { hostname: string }, source: 'network' as DiscoverySource })),
+    ...extraLldpFacts.map((entry) => ({ fact: entry.fact, source: 'lldp' as DiscoverySource })),
+  ];
+  for (const { fact, source } of saveQueue) {
+    const { asset, created } = upsertDiscoveredAsset(fact, source, scanId, { matchHostname: kind === 'hostname', targetHostname: kind === 'hostname' ? scan.target : null });
+    const sshCredentialId = fact.ip ? sshCredentialByIp.get(fact.ip) : undefined;
     if (sshCredentialId) setAssetSshCredentialId(asset.id, sshCredentialId);
-    const wmiCredentialId = wmiCredentialByIp.get(fact.ip);
+    const wmiCredentialId = fact.ip ? wmiCredentialByIp.get(fact.ip) : undefined;
     if (wmiCredentialId) setAssetWmiCredentialId(asset.id, wmiCredentialId);
     if (seenIds.has(asset.id)) continue;
     seenIds.add(asset.id);
     if (created) {
       discovered += 1;
-      addActivity('discovery', 'New asset discovered', `${asset.hostname} · ${asset.ip} · ${TYPE_LABELS[asset.type]} via ${asset.sources.map((s) => s.toUpperCase()).join(', ')}`, asset.id);
+      addActivity('discovery', 'New asset discovered', `${asset.hostname} · ${asset.ip ?? 'no IP'} · ${TYPE_LABELS[asset.type]} via ${asset.sources.map((s) => s.toUpperCase()).join(', ')}`, asset.id);
     } else updated += 1;
 
     // Lightweight, deterministic finding checks. Deeper findings come from cloud sync and manual review.

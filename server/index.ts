@@ -220,6 +220,7 @@ const DEFAULT_PROTOCOLS: Record<string, Protocol[]> = {
   'windows-wmi': ['wmi'],
   'network-snmp': ['snmp', 'ssh'],
   'linux-ssh': ['snmp', 'ssh'],
+  lldp: ['snmp', 'lldp'],
   custom: ['snmp'],
 };
 
@@ -229,15 +230,18 @@ const PROFILE_LABELS: Record<string, string> = {
   'windows-wmi': 'Windows fleet',
   'network-snmp': 'Network gear',
   'linux-ssh': 'Linux servers',
+  lldp: 'LLDP topology',
   custom: 'Custom',
 };
 
-const VALID_PROTOCOLS: Protocol[] = ['snmp', 'wmi', 'ssh'];
+const VALID_PROTOCOLS: Protocol[] = ['snmp', 'lldp', 'wmi', 'ssh'];
 
 function normalizeProtocols(raw: unknown, profile: string): Protocol[] {
   const source = Array.isArray(raw) && raw.length ? raw : DEFAULT_PROTOCOLS[profile] ?? ['snmp'];
-  const protocols = Array.from(new Set(source.filter((p): p is Protocol => VALID_PROTOCOLS.includes(p as Protocol))));
-  if (!protocols.length) throw new HttpError(400, 'Select at least one collection protocol (SNMP, WMI or SSH).');
+  const protocols = VALID_PROTOCOLS.filter((p) => source.includes(p));
+  if (!protocols.length) throw new HttpError(400, 'Select at least one collection protocol (SNMP, LLDP, WMI or SSH).');
+  // LLDP-MIB is read over SNMP, so an LLDP scan always needs the SNMP collector.
+  if (protocols.includes('lldp') && !protocols.includes('snmp')) protocols.unshift('snmp');
   return protocols;
 }
 

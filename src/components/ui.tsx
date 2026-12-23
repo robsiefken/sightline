@@ -1,7 +1,7 @@
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import {
   Check, CircleAlert, CircleHelp, Cloud, Cpu, HardDrive, Info, Laptop, Loader2, Monitor, Network, Pencil, Printer,
-  Radar, Router, Server, Terminal, TriangleAlert, Wifi, X, type LucideIcon,
+  Radar, Router, Server, Share2, Terminal, TriangleAlert, Wifi, X, type LucideIcon,
 } from 'lucide-react';
 import type { AssetStatus, AssetType, Criticality, DiscoverySource, Severity } from '../../shared/types';
 import { ASSET_TYPE_LABELS, severityLabel, statusLabel } from '../lib/api';
@@ -75,6 +75,7 @@ export function CriticalityPill({ level, compact = false }: { level: Criticality
 
 const SOURCE_ICONS: Record<DiscoverySource, LucideIcon> = {
   snmp: Network,
+  lldp: Share2,
   wmi: Monitor,
   ssh: Terminal,
   cloud: Cloud,
@@ -84,6 +85,7 @@ const SOURCE_ICONS: Record<DiscoverySource, LucideIcon> = {
 
 const SOURCE_NAMES: Record<DiscoverySource, string> = {
   snmp: 'SNMP',
+  lldp: 'LLDP',
   wmi: 'WMI',
   ssh: 'SSH',
   cloud: 'Cloud API',

@@ -539,6 +539,12 @@
 :root[data-theme="light"] .source-row__icon--ssh,
 :root[data-theme="light"] .collector-icon--ssh,
 :root[data-theme="light"] .proto-chip--ssh { background: #efe8fb; color: #5b38b8; }
+
+:root[data-theme="light"] .source-pill--lldp,
+:root[data-theme="light"] .coverage-row__icon--lldp,
+:root[data-theme="light"] .source-row__icon--lldp,
+:root[data-theme="light"] .proto-chip--lldp,
+:root[data-theme="light"] .playbook__icon--lldp { background: #e4f6d8; color: #3d6b12; }
 :root[data-theme="light"] .source-pill--cloud,
 :root[data-theme="light"] .coverage-row__icon--cloud,
 :root[data-theme="light"] .source-row__icon--cloud,

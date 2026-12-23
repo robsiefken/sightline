@@ -211,6 +211,7 @@ export function Overview() {
               <Link to="/integrations" key={p.key} className="coverage-row">
                 <span className={cx('coverage-row__icon', `coverage-row__icon--${p.key}`)}>
                   {p.key === 'snmp' && <SourceIcon source="snmp" size={16} />}
+                  {p.key === 'lldp' && <SourceIcon source="lldp" size={16} />}
                   {p.key === 'wmi' && <SourceIcon source="wmi" size={16} />}
                   {p.key === 'ssh' && <SourceIcon source="ssh" size={16} />}
                   {p.key === 'cloud' && <SourceIcon source="cloud" size={16} />}

@@ -92,6 +92,7 @@ const BUILT_IN_DEVICE_TYPE_LABELS: Record<AssetType, string> = {
 
 const SOURCE_LABELS: Record<DiscoverySource, string> = {
   snmp: 'SNMP',
+  lldp: 'LLDP',
   ssh: 'SSH',
   wmi: 'WMI',
   cloud: 'Cloud APIs',
@@ -1125,6 +1126,7 @@ export function upsertDiscoveredAsset(
     const mergedTags = Array.from(new Set([...(existing.tags ?? []), ...input.tags]));
     protectOrApply('tags', mergedTags);
   }
+  if (input.notes) protectOrApply('notes', input.notes);
   merged.sources = Array.from(new Set([...existing.sources, source, ...(input.sources ?? [])])) as DiscoverySource[];
   merged.lastSeen = now;
   merged.updatedAt = now;
@@ -2277,13 +2279,21 @@ export function getOverviewData(): OverviewData {
   const cloudReady = clouds.some((c) => !c.isDemo);
   const wmiTransport = wmiDependency();
   const wmiProfiles = creds.some((c) => c.protocol === 'wmi' && !c.isDemo);
+  const snmpReady = creds.some((c) => c.protocol === 'snmp' && !c.isDemo);
   const protocolHealth: OverviewData['protocolHealth'] = [
     {
       key: 'snmp',
       label: 'SNMP',
       assets: assets.filter((a) => a.sources.includes('snmp')).length,
-      status: creds.some((c) => c.protocol === 'snmp' && !c.isDemo) ? 'operational' : 'needs_setup',
-      detail: creds.some((c) => c.protocol === 'snmp' && !c.isDemo) ? 'Read-only profile configured' : 'Add a community or v3 profile for live scans',
+      status: snmpReady ? 'operational' : 'needs_setup',
+      detail: snmpReady ? 'Read-only profile configured' : 'Add a community or v3 profile for live scans',
+    },
+    {
+      key: 'lldp',
+      label: 'LLDP',
+      assets: assets.filter((a) => a.sources.includes('lldp')).length,
+      status: snmpReady ? 'operational' : 'needs_setup',
+      detail: snmpReady ? 'Reads LLDP-MIB over SNMP' : 'Add an SNMP profile for LLDP scans',
     },
     {
       key: 'wmi',
@@ -2335,7 +2345,7 @@ export function getOverviewData(): OverviewData {
       discoveredThisWeek: assets.filter((a) => new Date(a.firstSeen).getTime() > weekAgo).length,
       openFindings: findings.length,
       criticalFindings: severityCounts.critical ?? 0,
-      sources: 4,
+      sources: protocolHealth.length,
       coveragePercent: total ? Math.round((managed / total) * 100) : 0,
       lastScanAt: lastScan?.completedAt ?? lastScan?.startedAt ?? null,
       lastScanName: lastScan?.name ?? null,

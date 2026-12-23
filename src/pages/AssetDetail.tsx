@@ -180,6 +180,7 @@ function Fact({ label, value, mono, wide }: { label: string; value: ReactNode; m
 
 const SOURCE_DESCRIPTION: Record<Exclude<DiscoverySource, 'manual'>, string> = {
   snmp: 'SNMP system group',
+  lldp: 'LLDP neighbor table',
   wmi: 'WMI (Windows)',
   ssh: 'SSH shell',
   cloud: 'Cloud provider API',

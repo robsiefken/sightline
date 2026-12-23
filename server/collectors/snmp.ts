@@ -74,7 +74,7 @@ const MANUFACTURERS: [RegExp, string][] = [
   [/pure storage|flasharray/i, 'Pure Storage'],
   [/netgear/i, 'Netgear'],
   [/linksys/i, 'Linksys'],
-  [/tp-link|tplink/i, 'TP-Link'],
+  [/tp-link|tplink|\beap\d+|tl-s[glsx]/i, 'TP-Link'],
   [/sophos|sfos|astaro/i, 'Sophos'],
   [/mikrotik|routeros/i, 'MikroTik'],
   [/ruckus/i, 'Ruckus'],
@@ -133,6 +133,7 @@ export function classifySnmp(sysDescr: string, hostname = '', sysServices = 0): 
     /ProLiant\s+DL\d+\s+Gen\d+/i,
     /XGS?\s*\d{2,4}[A-Za-z]*/i,
     /(?:TP-Link|JetStream)\s+[\w-]+/i,
+    /\bTL-S[GLSX][\w-]*/i,
     /(?:Linksys\s+)?(?:LGS\d+[\w-]*|LAPAC\d+[\w-]*|EAP\d+[\w-]*|Archer\s+[\w-]+)/i,
     /Q\d{3,4}[\w-]*/i,
     /Desigo\s+PXC[\w.]+/i,
@@ -304,7 +305,13 @@ async function readVendorMibValues(host: string, cfg: SnmpConfig, mibs: SnmpVend
   return { values: result, diagnostics };
 }
 
-function snmpWalkSubtree(host: string, cfg: SnmpConfig, baseOid: string): Promise<PrinterWalkVarbind[]> {
+export interface SnmpWalkRow {
+  oid: string;
+  value: unknown;
+}
+
+/** Walk one SNMP subtree and return up to `limit` rows. Resolves an empty list on agent errors. */
+export function snmpWalk(host: string, cfg: SnmpConfig, baseOid: string, limit = 250): Promise<SnmpWalkRow[]> {
   return new Promise((resolve) => {
     let session: ReturnType<typeof createSession>;
     try {
@@ -314,7 +321,7 @@ function snmpWalkSubtree(host: string, cfg: SnmpConfig, baseOid: string): Promis
       return;
     }
     let settled = false;
-    const rows: PrinterWalkVarbind[] = [];
+    const rows: SnmpWalkRow[] = [];
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -324,10 +331,13 @@ function snmpWalkSubtree(host: string, cfg: SnmpConfig, baseOid: string): Promis
     session.on('error', () => finish(() => resolve(rows)));
     const feedCb = (varbinds: { oid: string; value: unknown }[]) => {
       for (const vb of varbinds) {
-        if (!vb || snmp.isVarbindError(vb as any)) continue;
-        if (!vb.oid || !vb.oid.startsWith(`${baseOid}.`)) continue;
+        if (!vb) continue;
+        // Stop at the end of the subtree or an endOfMibView error. Without this,
+        // an agent that has no table at this OID keeps the walk open until timeout.
+        if (snmp.isVarbindError(vb as any)) return true;
+        if (!vb.oid || !vb.oid.startsWith(`${baseOid}.`)) return true;
         rows.push({ oid: vb.oid, value: vb.value });
-        if (rows.length >= 250) return true;
+        if (rows.length >= limit) return true;
       }
       return false;
     };
@@ -338,6 +348,10 @@ function snmpWalkSubtree(host: string, cfg: SnmpConfig, baseOid: string): Promis
       finish(() => resolve(rows));
     }
   });
+}
+
+function snmpWalkSubtree(host: string, cfg: SnmpConfig, baseOid: string): Promise<PrinterWalkVarbind[]> {
+  return snmpWalk(host, cfg, baseOid, 250);
 }
 
 async function readPrinterHealth(host: string, cfg: SnmpConfig, sysUpTime: number | null): Promise<PrinterHealth | null> {

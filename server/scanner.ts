@@ -394,7 +394,10 @@ async function runLiveScan(scan: Scan): Promise<void> {
         addNote(local, `LLDP ${formatLldpLink(portLabel, neighbor)}`);
         addNote(target, `LLDP: linked to ${localName} ${portLabel}${neighbor.portId ? ` · peer port ${neighbor.portId}` : ''}`);
         addLink(local, { localPort: portLabel, neighbor: lldpNeighborName(neighbor), neighborPort: neighbor.portId ?? null, capabilities: neighbor.capabilities });
-        addLink(target, { localPort: neighbor.portId ?? 'unknown port', neighbor: localName, neighborPort: portLabel, capabilities: [] });
+        // A peer that answers LLDP will add its own real row. Keep a reverse row only for peers that do not answer.
+        if (!target.ip || !lldpCollections.has(target.ip)) {
+          addLink(target, { localPort: neighbor.portId ?? 'unknown port', neighbor: localName, neighborPort: portLabel, capabilities: [] });
+        }
       }
     }
     for (const fact of allFacts()) {

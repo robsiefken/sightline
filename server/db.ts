@@ -1223,7 +1223,13 @@ export function createManualAsset(input: AssetInput & { siteId?: string | null }
 }
 
 /** Apply a detected status change, but keep a hand-edited status and record the detected value as pending. */
-function applyAssetStatus(id: string, status: AssetStatus, source: DiscoverySource, detectedAt: string = nowIso()): Asset | null {
+function applyAssetStatus(
+  id: string,
+  status: AssetStatus,
+  source: DiscoverySource,
+  detectedAt: string = nowIso(),
+  skipUnchanged = false,
+): Asset | null {
   const existing = getAsset(id);
   if (!existing) return null;
   const protection = readAssetProtection(id);
@@ -1251,6 +1257,9 @@ function applyAssetStatus(id: string, status: AssetStatus, source: DiscoverySour
   } else {
     delete pending.status;
   }
+  if (skipUnchanged && nextStatus === existing.status && JSON.stringify(pending) === JSON.stringify(protection.pending)) {
+    return existing;
+  }
   db.prepare('UPDATE assets SET status = ?, pending_changes = ?, updated_at = ? WHERE id = ?').run(
     nextStatus, JSON.stringify(pending), detectedAt, id,
   );
@@ -1264,7 +1273,7 @@ export function markMissingCloudAssetOffline(id: string, detectedAt: string = no
 
 /** Apply a live reachability result, such as from a ping, to the asset status. */
 export function setAssetLiveStatus(id: string, status: AssetStatus): Asset | null {
-  return applyAssetStatus(id, status, 'network');
+  return applyAssetStatus(id, status, 'network', nowIso(), true);
 }
 
 export function updateAssetDetails(

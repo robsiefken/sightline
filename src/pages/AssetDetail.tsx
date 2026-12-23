@@ -302,6 +302,11 @@ function trayStatusPillClass(status: PrinterTray['status']): string {
   return 'pill--neutral';
 }
 
+function macLookupKey(value: string | null): string {
+  const key = (value ?? '').replace(/[^a-f0-9]/gi, '').toLowerCase();
+  return key.length === 12 ? key : '';
+}
+
 export function AssetDetail() {
   const { id } = useParams<{ id: string }>();
   const { openScan, toast, bumpRefresh, refreshTick, can } = useAppActions();
@@ -332,6 +337,7 @@ export function AssetDetail() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [deviceImage, setDeviceImage] = useState<DeviceImage | null>(null);
   const [deviceImageFailed, setDeviceImageFailed] = useState(false);
+  const [lldpAssetIds, setLldpAssetIds] = useState<Record<string, string>>({});
   const statusCheckedId = useRef<string | null>(null);
 
   function load(showSpinner = false) {
@@ -356,7 +362,7 @@ export function AssetDetail() {
 
   // Run one quick ping when an asset page opens, then show the live status and any pending change.
   useEffect(() => {
-    if (!canEdit || !id || statusCheckedId.current === id) return;
+    if (!canEdit || !id || !data || data.asset.id !== id || statusCheckedId.current === id) return;
     statusCheckedId.current = id;
     apiPost<{ asset?: Asset; manualFields?: string[]; pendingChanges?: AssetPendingChange[] }>(`/api/assets/${id}/check-status`, {})
       .then((res) => {
@@ -371,7 +377,7 @@ export function AssetDetail() {
           : prev));
       })
       .catch(() => { /* status check is optional */ });
-  }, [canEdit, id]);
+  }, [canEdit, data, id]);
 
   const rescanTarget = data ? rescanTargetForAsset(data.asset) : undefined;
   const rescanDefaults = rescanScanDefaults(data?.lastScan);
@@ -420,6 +426,27 @@ export function AssetDetail() {
 
   const typeLabels = useMemo(() => mergeDeviceTypeLabels(deviceTypes), [deviceTypes]);
   const categoryLabels = useMemo(() => Object.fromEntries(categories.map((category) => [category.id, category.name])), [categories]);
+
+  const lldpNeighborKey = (data?.asset.lldpLinks ?? []).map((link) => link.neighbor).join('\u0000');
+  useEffect(() => {
+    if (!id || !data || data.asset.id !== id || !data.asset.lldpLinks?.length) return;
+    let active = true;
+    apiGet<{ items: Asset[] }>('/api/assets?pageSize=10000')
+      .then((res) => {
+        if (!active) return;
+        const ids: Record<string, string> = {};
+        for (const item of res.items) {
+          if (item.id === id) continue;
+          const hostname = item.hostname.trim().toLowerCase();
+          if (hostname) ids[hostname] = item.id;
+          const mac = macLookupKey(item.mac);
+          if (mac) ids[mac] = item.id;
+        }
+        setLldpAssetIds(ids);
+      })
+      .catch(() => { if (active) setLldpAssetIds({}); });
+    return () => { active = false; };
+  }, [id, lldpNeighborKey]);
 
   const original = useMemo(() => (data ? toForm(data.asset) : null), [data]);
   const dirty = !!form && !!original && JSON.stringify(form) !== JSON.stringify(original);
@@ -542,6 +569,10 @@ export function AssetDetail() {
 
   const tags = form?.tags ?? asset.tags;
   const lldpLinks = asset.lldpLinks ?? [];
+  const lldpNeighborHref = (neighbor: string): string | null => {
+    const idForNeighbor = lldpAssetIds[neighbor.trim().toLowerCase()] ?? lldpAssetIds[macLookupKey(neighbor)];
+    return idForNeighbor ? `/assets/${idForNeighbor}` : null;
+  };
   const canEditAll = can('inventory.manage') && can('users.manage');
   const canViewPowerProfiles = can('integrations.view') || can('integrations.manage') || can('discovery.run');
   const showPowerActions = isWindowsAsset && !asset.isDemo && can('inventory.manage');
@@ -1092,14 +1123,17 @@ export function AssetDetail() {
                       </tr>
                     </thead>
                     <tbody>
-                      {lldpLinks.map((link, index) => (
-                        <tr key={`${link.localPort}-${link.neighbor}-${index}`}>
-                          <td className="mono">{link.localPort}</td>
-                          <td>{link.neighbor}</td>
-                          <td className="mono">{link.neighborPort ?? '—'}</td>
-                          <td>{link.capabilities.length ? link.capabilities.join(', ') : '—'}</td>
-                        </tr>
-                      ))}
+                      {lldpLinks.map((link, index) => {
+                        const href = lldpNeighborHref(link.neighbor);
+                        return (
+                          <tr key={`${link.localPort}-${link.neighbor}-${index}`}>
+                            <td className="mono">{link.localPort}</td>
+                            <td>{href ? <Link to={href} className="inline-link">{link.neighbor}</Link> : link.neighbor}</td>
+                            <td className="mono">{link.neighborPort ?? '—'}</td>
+                            <td>{link.capabilities.length ? link.capabilities.join(', ') : '—'}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

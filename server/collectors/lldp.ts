@@ -257,5 +257,5 @@ export function normalizeLldpLinks(input: unknown): LldpLink[] {
     links = addLldpLink(links, { localPort, neighbor, neighborPort, capabilities });
     if (links.length >= 200) break;
   }
-  return links.slice(0, 200);
+  return links;
 }

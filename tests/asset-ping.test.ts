@@ -166,6 +166,22 @@ test('the asset ping runner sweeps at startup, then updates statuses and skips d
   }
 });
 
+test('asset ping leaves Updated unchanged when the current status already matches', async () => {
+  const asset = createAsset({ hostname: 'PING-SAME-STATUS-HOST', ip: '192.0.2.60', status: 'online' });
+  const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
+  dbApi.db.prepare('UPDATE assets SET updated_at = ? WHERE id = ?').run(oldUpdatedAt, asset.id);
+  try {
+    const outcome = await assetPing.pingAssetStatus(asset, async () => ({ reachable: true, replyMs: 3 }));
+    assert.equal(outcome.checked, true);
+    assert.equal(outcome.reachable, true);
+    assert.equal(outcome.asset?.status, 'online');
+    assert.equal(outcome.asset?.updatedAt, oldUpdatedAt);
+    assert.equal(dbApi.getAsset(asset.id)?.updatedAt, oldUpdatedAt);
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
 test('manual status stays protected when a ping returns a different result', async () => {
   const asset = createAsset({ hostname: 'MANUAL-STATUS-HOST', ip: '192.0.2.40', status: 'unknown' });
   try {

@@ -82,7 +82,7 @@ The **LLDP topology** scan profile reads the standard LLDP-MIB over SNMP. It doe
 
 Sightline checks if an inventoried asset answers ICMP echo requests (ping). When a user with edit inventory permission opens an asset page, Sightline sends one quick ping to the asset IP. Users with view-only permission do not start a ping and cannot use the status check endpoint. If the host replies, the asset status changes to **Online**. If the host does not reply, the status changes to **Offline**. If the ping cannot run, the status does not change. This can happen when the server does not allow raw ping or the `ping` command is missing. Assets with no IP address are skipped.
 
-A background sweep runs every 82 minutes. The timer starts with the server, and the first sweep runs 82 minutes after start. The sweep checks only real inventory assets with an IP address. It skips demo assets and assets with no IP or a blank IP. It sends up to 16 pings at the same time. The server log shows one line for each sweep that checks at least one asset, for example `[asset-ping] checked 2 assets · 1 online · 1 offline`.
+A background sweep runs once when the server starts, then every 82 minutes. The startup sweep makes statuses fresh after a restart. The sweep checks only real inventory assets with an IP address. It skips demo assets and assets with no IP or a blank IP. It sends up to 16 pings at the same time. The server log shows one line for each sweep that checks at least one asset, for example `[asset-ping] checked 2 assets · 1 online · 1 offline`.
 
 A status set by hand stays protected. A ping result does not overwrite it. If the ping result is different, Sightline shows it as a pending change with source **Network probe**. Accept the change on the asset page to use the ping value. If the ping result matches the manual value, Sightline clears the pending change. A quick ping uses the server `ping` command with one echo request and a short wait. It passes the IP address as a checked argument without a shell.
 
@@ -309,6 +309,7 @@ The tests use a mock registry state or mock WMI replies, so they do not change W
 | `SIGHTLINE_ENCRYPTION_KEY` | (none) | Key that encrypts saved credentials and cloud secrets with AES-256-GCM. Use 64 hex characters for a 256-bit key. Other text is hashed with SHA-256 to make a key. If you do not set it, Sightline creates `data/.secret.key` on first start. |
 | `SIGHTLINE_BRAVE_SEARCH_API_KEY` | (none) | Optional Brave Search API key. When set, Sightline looks up device profile images with Brave Image Search first. Without the key, it uses Openverse and then Wikimedia Commons. |
 | `SIGHTLINE_DEVICE_IMAGE_FAILURE_TTL_MS` | `600000` | How long Sightline remembers a failed device image lookup for an asset. Page views in that time do not search again. |
+| `SIGHTLINE_ASSET_PING_INTERVAL_MS` | `4920000` | How often the background asset ping sweep runs, in milliseconds. The default is 82 minutes. Tests can set a small value. |
 
 Keep the same key for the life of the database. If the key changes, saved secrets cannot be read.
 

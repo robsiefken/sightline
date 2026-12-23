@@ -7,6 +7,12 @@ import { quickPing, type QuickPingResult } from './network-tools';
 export const ASSET_PING_INTERVAL_MS = 82 * 60 * 1000;
 const ASSET_PING_CONCURRENCY = 16;
 
+/** Background sweep interval. Set SIGHTLINE_ASSET_PING_INTERVAL_MS to override it in tests. */
+export function assetPingIntervalMs(): number {
+  const override = Number(process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS);
+  return Number.isFinite(override) && override > 0 ? override : ASSET_PING_INTERVAL_MS;
+}
+
 let statusPingTimer: NodeJS.Timeout | null = null;
 let statusPingBusy = false;
 
@@ -56,7 +62,7 @@ export async function runAssetPingSweep(
 }
 
 export function startAssetPingRunner(
-  intervalMs = ASSET_PING_INTERVAL_MS,
+  intervalMs = assetPingIntervalMs(),
   sweep: () => Promise<unknown> = runAssetPingSweep,
 ): void {
   if (statusPingTimer) return;
@@ -73,4 +79,13 @@ export function startAssetPingRunner(
   };
   statusPingTimer = setInterval(() => { void tick(); }, intervalMs);
   statusPingTimer.unref?.();
+  // Run one sweep at startup so statuses are fresh after a restart.
+  void tick();
+}
+
+/** Stop the background sweep timer. Used by tests and shutdown. */
+export function stopAssetPingRunner(): void {
+  if (!statusPingTimer) return;
+  clearInterval(statusPingTimer);
+  statusPingTimer = null;
 }

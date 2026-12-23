@@ -98,24 +98,71 @@ test('82-minute sweep checks only inventoried assets with an IP', async () => {
   }
 });
 
-test('the asset ping runner schedules the default sweep every 82 minutes', async () => {
-  const realSetInterval = globalThis.setInterval;
-  const scheduled: { ms: number | null; tick: (() => void) | null } = { ms: null, tick: null };
-  let sweepCalls = 0;
-  globalThis.setInterval = ((handler: () => void, timeout?: number) => {
-    scheduled.ms = timeout ?? null;
-    scheduled.tick = () => handler();
-    return { unref() {} } as unknown as NodeJS.Timeout;
-  }) as typeof setInterval;
+test('the asset ping interval defaults to 82 minutes and can be overridden for tests', () => {
+  const previous = process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS;
   try {
-    assetPing.startAssetPingRunner(undefined, async () => { sweepCalls += 1; });
-    assert.equal(scheduled.ms, 82 * 60 * 1000);
-    assert.equal(sweepCalls, 0);
-    scheduled.tick?.();
-    assert.equal(sweepCalls, 1);
-    await new Promise((resolve) => setImmediate(resolve));
+    delete process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS;
+    assert.equal(assetPing.assetPingIntervalMs(), 82 * 60 * 1000);
+    process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS = '25';
+    assert.equal(assetPing.assetPingIntervalMs(), 25);
+    process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS = '0';
+    assert.equal(assetPing.assetPingIntervalMs(), 82 * 60 * 1000);
+    process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS = 'not-a-number';
+    assert.equal(assetPing.assetPingIntervalMs(), 82 * 60 * 1000);
   } finally {
-    globalThis.setInterval = realSetInterval;
+    if (previous === undefined) delete process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS;
+    else process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS = previous;
+  }
+});
+
+test('the asset ping runner sweeps at startup, then updates statuses and skips demo and no-IP assets', async () => {
+  const previousInterval = process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS;
+  // A long interval proves the sweep comes from startup, not from the timer.
+  process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS = '60000';
+  const replyAsset = createAsset({ hostname: 'RUNNER-REPLY-HOST', ip: '192.0.2.51', status: 'unknown' });
+  const offlineAsset = createAsset({ hostname: 'RUNNER-OFFLINE-HOST', ip: '192.0.2.52', status: 'unknown' });
+  const noIpAsset = createAsset({ hostname: 'RUNNER-NO-IP-HOST', status: 'unknown' });
+  const demo = dbApi.upsertDiscoveredAsset(
+    { hostname: 'RUNNER-DEMO-HOST', ip: '192.0.2.53', type: 'server', status: 'online' },
+    'snmp',
+    null,
+    { isDemo: true },
+  ).asset;
+  const pingedHosts: string[] = [];
+  let timeout: NodeJS.Timeout | null = null;
+  try {
+    const mockPing = async (host: string) => {
+      pingedHosts.push(host);
+      if (host === '192.0.2.51') return { reachable: true, replyMs: 5 };
+      if (host === '192.0.2.52') return { reachable: false, replyMs: null };
+      throw new Error(`Unexpected ping target: ${host}`);
+    };
+    await new Promise<void>((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error('The asset ping runner did not run a sweep in time.')), 2000);
+      assetPing.startAssetPingRunner(undefined, async () => {
+        try {
+          await assetPing.runAssetPingSweep(mockPing);
+          assetPing.stopAssetPingRunner();
+          if (timeout) clearTimeout(timeout);
+          resolve();
+        } catch (err) {
+          assetPing.stopAssetPingRunner();
+          if (timeout) clearTimeout(timeout);
+          reject(err);
+        }
+      });
+    });
+    assert.deepEqual([...pingedHosts].sort(), ['192.0.2.51', '192.0.2.52']);
+    assert.equal(dbApi.getAsset(replyAsset.id)?.status, 'online');
+    assert.equal(dbApi.getAsset(offlineAsset.id)?.status, 'offline');
+    assert.equal(dbApi.getAsset(noIpAsset.id)?.status, 'unknown');
+    assert.equal(dbApi.getAsset(demo.id)?.status, 'online');
+  } finally {
+    assetPing.stopAssetPingRunner();
+    if (timeout) clearTimeout(timeout);
+    if (previousInterval === undefined) delete process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS;
+    else process.env.SIGHTLINE_ASSET_PING_INTERVAL_MS = previousInterval;
+    for (const id of [replyAsset.id, offlineAsset.id, noIpAsset.id, demo.id]) dbApi.deleteAsset(id);
   }
 });
 

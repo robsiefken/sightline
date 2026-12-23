@@ -3,9 +3,9 @@ import type http from 'node:http';
 import { StringDecoder } from 'node:string_decoder';
 import type { WebSocket } from 'ws';
 import { isValidHostTarget } from '../shared/network';
+import { formatIdleTimeout } from '../shared/terminal';
 import { addActivity } from './db';
-import { formatIdleTimeout, formatSessionDuration, resolveIdleTimeoutMs } from './ssh-terminal';
-import { attachTerminalWebSocket, createTicketStore, ticketExpiresAt } from './terminal-sockets';
+import { attachTerminalWebSocket, createTicketStore, formatSessionDuration, resolveIdleTimeoutMs, ticketExpiresAt } from './terminal-sockets';
 
 interface TelnetTicket {
   host: string;

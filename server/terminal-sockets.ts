@@ -4,6 +4,28 @@ import { WebSocketServer, type WebSocket } from 'ws';
 
 const TICKET_TTL_MS = 30_000;
 const INVALID_TICKET_MESSAGE = 'Terminal session expired or is not valid. Close this window and try again.';
+const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+const MIN_IDLE_TIMEOUT_MS = 1_000;
+const MAX_IDLE_TIMEOUT_MS = 60 * 60_000;
+
+export function envTimeoutMs(name: string, fallback: number, min: number, max: number): number {
+  const envValue = Number(process.env[name]);
+  if (!Number.isFinite(envValue) || envValue <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.round(envValue)));
+}
+
+export function resolveIdleTimeoutMs(): number {
+  return envTimeoutMs('SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS, MIN_IDLE_TIMEOUT_MS, MAX_IDLE_TIMEOUT_MS);
+}
+
+export function formatSessionDuration(ms: number): string {
+  if (ms < 1_000) return `${ms} ms`;
+  const totalSeconds = Math.max(1, Math.round(ms / 1_000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
 
 /** Short-lived single-use tickets for terminal WebSocket sessions. */
 export function createTicketStore<T extends { expiresAt: number }>() {

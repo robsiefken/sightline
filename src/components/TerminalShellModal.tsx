@@ -3,6 +3,7 @@ import { Terminal as TerminalIcon } from 'lucide-react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { formatIdleTimeout } from '../../shared/terminal';
 import { apiPost } from '../lib/api';
 import { Modal, cx } from './ui';
 
@@ -17,18 +18,6 @@ interface SessionInfo {
   idleTimeoutMs: number;
 }
 
-function formatIdleTimeout(ms: number): string {
-  if (ms % 60_000 === 0) {
-    const minutes = ms / 60_000;
-    return `${minutes} minute${minutes === 1 ? '' : 's'}`;
-  }
-  if (ms >= 1_000) {
-    const seconds = Math.round(ms / 100) / 10;
-    return `${seconds} second${seconds === 1 ? '' : 's'}`;
-  }
-  return `${ms} ms`;
-}
-
 export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, credentialId, onClose }: {
   assetId?: string;
   kind?: TerminalShellKind;
@@ -41,7 +30,6 @@ export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, cred
   const [status, setStatus] = useState('Starting terminal…');
   const [connected, setConnected] = useState(false);
   const [session, setSession] = useState<SessionInfo | null>(null);
-  const [idleTimeoutMs, setIdleTimeoutMs] = useState<number | null>(null);
   const label = kind === 'telnet' ? 'Telnet' : 'SSH';
   const socketPath = kind === 'telnet' ? '/api/telnet-terminal' : '/api/ssh-terminal';
 
@@ -96,12 +84,11 @@ export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, cred
     let request: Promise<SessionInfo>;
     if (assetId) request = apiPost<SessionInfo>(`/api/assets/${assetId}/ssh-terminal`, {});
     else if (kind === 'telnet') request = apiPost<SessionInfo>('/api/tools/telnet-terminal', port ? { host: hostname, port } : { host: hostname });
-    else request = apiPost<SessionInfo>('/api/tools/ssh-terminal', credentialId ? { host: hostname, credentialId } : { host: hostname });
+    else request = apiPost<SessionInfo>('/api/tools/ssh-terminal', { host: hostname, credentialId });
     request
       .then((info) => {
         if (disposed) return;
         setSession(info);
-        setIdleTimeoutMs(info.idleTimeoutMs);
         const target = info.username ? `${info.username}@${info.host}:${info.port}` : `${info.host}:${info.port}`;
         setStatus(`Connecting to ${target}…`);
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -162,8 +149,8 @@ export function TerminalShellModal({ assetId, kind = 'ssh', hostname, port, cred
     : kind === 'telnet'
       ? 'Connects over Telnet without encryption.'
       : 'Connects with a saved SSH credential profile.';
-  const timeoutNote = idleTimeoutMs
-    ? `The session closes after ${formatIdleTimeout(idleTimeoutMs)} without keyboard input.`
+  const timeoutNote = session
+    ? `The session closes after ${formatIdleTimeout(session.idleTimeoutMs)} without keyboard input.`
     : 'The session closes automatically after a period without keyboard input.';
 
   return (

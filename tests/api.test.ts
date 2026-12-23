@@ -1404,6 +1404,62 @@ test('SSH terminal requires manage permission and connects with saved discovery 
   }
 });
 
+test('tool SSH terminal uses the chosen profile or matches the host hint automatically', async () => {
+  const adminCookie = await loginCookie('admin@example.com', 'Api-Test-Password-1!');
+  const firstRes = await api('POST', '/api/credentials', {
+    name: 'SSH hint profile one',
+    kind: 'ssh_password',
+    hostHint: 'terminal-one.example.test',
+    username: 'profile-one',
+    fields: { port: '2201' },
+    secret: { password: 'hint-pass-one' },
+  });
+  assert.equal(firstRes.status, 201);
+  const firstId = firstRes.json.credential.id;
+  const secondRes = await api('POST', '/api/credentials', {
+    name: 'SSH hint profile two',
+    kind: 'ssh_password',
+    hostHint: 'terminal-two.example.test',
+    username: 'profile-two',
+    fields: { port: '2202' },
+    secret: { password: 'hint-pass-two' },
+  });
+  assert.equal(secondRes.status, 201);
+  const secondId = secondRes.json.credential.id;
+  try {
+    const list = await request('GET', '/api/tools/ssh-credentials', undefined, adminCookie);
+    assert.equal(list.status, 200);
+    const listedIds = list.json.items.map((item: any) => item.id);
+    assert.ok(listedIds.includes(firstId));
+    assert.ok(listedIds.includes(secondId));
+    assert.equal(list.text.includes('hint-pass'), false);
+
+    const chosen = await request('POST', '/api/tools/ssh-terminal', { host: 'terminal-one.example.test', credentialId: secondId }, adminCookie);
+    assert.equal(chosen.status, 201);
+    assert.equal(chosen.json.credentialName, 'SSH hint profile two');
+    assert.equal(chosen.json.username, 'profile-two');
+    assert.equal(chosen.json.port, 2202);
+    assert.ok(chosen.json.ticket);
+    assert.equal(chosen.text.includes('hint-pass'), false);
+
+    const autoOne = await request('POST', '/api/tools/ssh-terminal', { host: 'terminal-one.example.test' }, adminCookie);
+    assert.equal(autoOne.status, 201);
+    assert.equal(autoOne.json.credentialName, 'SSH hint profile one');
+    assert.equal(autoOne.json.username, 'profile-one');
+    assert.equal(autoOne.json.port, 2201);
+    assert.ok(autoOne.json.ticket);
+
+    const autoTwo = await request('POST', '/api/tools/ssh-terminal', { host: '  TERMINAL-TWO.EXAMPLE.TEST ' }, adminCookie);
+    assert.equal(autoTwo.status, 201);
+    assert.equal(autoTwo.json.credentialName, 'SSH hint profile two');
+    assert.equal(autoTwo.json.username, 'profile-two');
+    assert.equal(autoTwo.json.port, 2202);
+  } finally {
+    await api('DELETE', `/api/credentials/${firstId}`);
+    await api('DELETE', `/api/credentials/${secondId}`);
+  }
+});
+
 test('telnet terminal opens a ticket for a host and streams data', async () => {
   const telnetPort = await freePort();
   const received: Buffer[] = [];

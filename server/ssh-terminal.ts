@@ -5,12 +5,13 @@ import type { WebSocket } from 'ws';
 import type { Asset, Credential } from '../shared/types';
 import { assetConnectionTarget, assetConnectionTargets } from '../shared/asset-target';
 import { isValidHostTarget } from '../shared/network';
+import { formatIdleTimeout } from '../shared/terminal';
 import {
   addActivity, getAsset, getAssetByHostname, getAssetByIpOrExternal, getAssetSshCredentialId, getCredential, getCredentialSecret, getScan, listCredentials,
   setAssetSshCredentialId, touchCredential,
 } from './db';
 import { normalizePrivateKey, type SshConfig } from './collectors/ssh';
-import { attachTerminalWebSocket, createTicketStore, ticketExpiresAt } from './terminal-sockets';
+import { attachTerminalWebSocket, createTicketStore, envTimeoutMs, formatSessionDuration, resolveIdleTimeoutMs, ticketExpiresAt } from './terminal-sockets';
 
 interface TerminalTicket {
   assetId: string | null;
@@ -27,47 +28,13 @@ interface TerminalTicket {
   expiresAt: number;
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
-const MIN_IDLE_TIMEOUT_MS = 1_000;
-const MAX_IDLE_TIMEOUT_MS = 60 * 60_000;
 const DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS = 3_000;
 const MIN_HOSTNAME_LOOKUP_TIMEOUT_MS = 100;
 const MAX_HOSTNAME_LOOKUP_TIMEOUT_MS = 15_000;
 const tickets = createTicketStore<TerminalTicket>();
 
-function envTimeoutMs(name: string, fallback: number, min: number, max: number): number {
-  const envValue = Number(process.env[name]);
-  if (!Number.isFinite(envValue) || envValue <= 0) return fallback;
-  return Math.min(max, Math.max(min, Math.round(envValue)));
-}
-
 function resolveHostnameLookupTimeoutMs(): number {
   return envTimeoutMs('SIGHTLINE_SSH_HOSTNAME_LOOKUP_TIMEOUT_MS', DEFAULT_HOSTNAME_LOOKUP_TIMEOUT_MS, MIN_HOSTNAME_LOOKUP_TIMEOUT_MS, MAX_HOSTNAME_LOOKUP_TIMEOUT_MS);
-}
-
-export function resolveIdleTimeoutMs(): number {
-  return envTimeoutMs('SIGHTLINE_SSH_TERMINAL_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS, MIN_IDLE_TIMEOUT_MS, MAX_IDLE_TIMEOUT_MS);
-}
-
-export function formatIdleTimeout(ms: number): string {
-  if (ms % 60_000 === 0) {
-    const minutes = ms / 60_000;
-    return `${minutes} minute${minutes === 1 ? '' : 's'}`;
-  }
-  if (ms >= 1_000) {
-    const seconds = Math.round(ms / 100) / 10;
-    return `${seconds} second${seconds === 1 ? '' : 's'}`;
-  }
-  return `${ms} ms`;
-}
-
-export function formatSessionDuration(ms: number): string {
-  if (ms < 1_000) return `${ms} ms`;
-  const totalSeconds = Math.max(1, Math.round(ms / 1_000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
 
 function findDiscoveryCredentialId(asset: Asset): string | null {
@@ -163,8 +130,12 @@ export async function createSshTerminalTicket(assetId: string, actor = 'Unknown 
   });
 }
 
+export function listToolSshProfiles(): Credential[] {
+  return listCredentials().filter((credential) => credential.protocol === 'ssh' && !credential.isDemo);
+}
+
 function pickToolSshCredential(host: string, credentialId: string): Credential | { status: number; message: string } {
-  const profiles = listCredentials().filter((credential) => credential.protocol === 'ssh' && !credential.isDemo);
+  const profiles = listToolSshProfiles();
   if (credentialId) {
     const chosen = profiles.find((profile) => profile.id === credentialId);
     return chosen ?? { status: 400, message: 'Choose a valid SSH credential profile.' };

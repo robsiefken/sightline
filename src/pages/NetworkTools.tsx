@@ -286,7 +286,7 @@ export function NetworkTools() {
   const [shellCredentials, setShellCredentials] = useState<ShellCredential[]>([]);
   const [shellCredentialId, setShellCredentialId] = useState('');
   const [shellError, setShellError] = useState<string | null>(null);
-  const [shellTarget, setShellTarget] = useState<{ kind: TerminalShellKind; host: string; port?: number; credentialId?: string } | null>(null);
+  const [shellTarget, setShellTarget] = useState<{ kind: TerminalShellKind; host: string; port?: number; credentialId: string } | null>(null);
   const [dnsHost, setDnsHost] = useState('');
   const [dnsBusy, setDnsBusy] = useState(false);
   const [dnsError, setDnsError] = useState<string | null>(null);
@@ -445,7 +445,7 @@ export function NetworkTools() {
       if (!Number.isInteger(port) || port < 1 || port > 65535) { setShellError('Enter a port number from 1 to 65535.'); return; }
     }
     setShellError(null);
-    setShellTarget({ kind: shellOpen, host, port, credentialId: shellCredentialId || undefined });
+    setShellTarget({ kind: shellOpen, host, port, credentialId: shellCredentialId });
     setShellOpen(null);
   }
 

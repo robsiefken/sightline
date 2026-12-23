@@ -120,7 +120,8 @@ import { sharedContacts, startSharedContactsScheduler } from './shared-contacts/
 import { getWindowsScannerPayload, handleWindowsScannerResult } from './collectors/windows-scanner';
 import { getWindowsCommandPayload, handleWindowsCommandResult, type WindowsCommandShell } from './collectors/windows-command';
 import { normalizeMemoryModules } from './collectors/wmi';
-import { attachSshTerminalWebSocket, createSshTerminalTicket, createToolSshTerminalTicket, isSshTerminalAvailable, resolveIdleTimeoutMs } from './ssh-terminal';
+import { attachSshTerminalWebSocket, createSshTerminalTicket, createToolSshTerminalTicket, isSshTerminalAvailable, listToolSshProfiles } from './ssh-terminal';
+import { resolveIdleTimeoutMs } from './terminal-sockets';
 import { attachTelnetTerminalWebSocket, createTelnetTerminalTicket } from './telnet-terminal';
 import { isWindowsCommandAvailable, runAssetWindowsCommand, WindowsCommandError } from './windows-command';
 import { deviceImageKey, findDeviceImage, forgetDeviceImageFailure, hasRecentDeviceImageFailure, rememberDeviceImageFailure } from './device-image';
@@ -1509,9 +1510,7 @@ app.post('/api/tools/whois', requirePermission('inventory.view'), asyncRoute(asy
 }));
 
 app.get('/api/tools/ssh-credentials', requirePermission('inventory.manage'), (_req, res) => {
-  const items = listCredentials()
-    .filter((credential) => credential.protocol === 'ssh' && !credential.isDemo)
-    .map((credential) => ({ id: credential.id, name: credential.name, hostHint: credential.hostHint }));
+  const items = listToolSshProfiles().map(({ id, name, hostHint }) => ({ id, name, hostHint }));
   res.json({ items });
 });
 

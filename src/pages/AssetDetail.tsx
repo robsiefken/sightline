@@ -427,9 +427,12 @@ export function AssetDetail() {
   const typeLabels = useMemo(() => mergeDeviceTypeLabels(deviceTypes), [deviceTypes]);
   const categoryLabels = useMemo(() => Object.fromEntries(categories.map((category) => [category.id, category.name])), [categories]);
 
-  const lldpNeighborKey = (data?.asset.lldpLinks ?? []).map((link) => link.neighbor).join('\u0000');
+  // Reload the lookup list only when the asset or its LLDP neighbor list changes, not on other data refreshes.
+  const lldpNeighborKey = data && data.asset.id === id && data.asset.lldpLinks?.length
+    ? JSON.stringify(data.asset.lldpLinks.map((link) => [link.localPort, link.neighbor, link.neighborPort]))
+    : '';
   useEffect(() => {
-    if (!id || !data || data.asset.id !== id || !data.asset.lldpLinks?.length) return;
+    if (!id || !lldpNeighborKey) return;
     let active = true;
     apiGet<{ items: Asset[] }>('/api/assets?pageSize=10000')
       .then((res) => {

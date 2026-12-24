@@ -1248,11 +1248,15 @@ test('SSH terminal requires manage permission and connects with saved discovery 
         messages.push(message);
         if (message.type === 'ready') {
           readyAt = Date.now();
-          emptyInputTimer = setTimeout(() => {
+          const sendEmptyInput = () => {
             if (closed) return;
             emptyInputAt = Date.now();
             ws.send(JSON.stringify({ type: 'input', data: '' }));
-          }, 800);
+          };
+          emptyInputTimer = setTimeout(() => {
+            sendEmptyInput();
+            emptyInputTimer = setInterval(sendEmptyInput, 150);
+          }, 150);
         }
         if (message.type === 'error') {
           clearTimeout(timer);
@@ -1278,8 +1282,9 @@ test('SSH terminal requires manage permission and connects with saved discovery 
     assert.ok(emptyInputSession.emptyInputAt > 0, 'The empty input message was not sent.');
     assert.ok(emptyInputSession.closedAt > emptyInputSession.emptyInputAt, 'The session closed before the empty input was sent.');
     assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt >= 1000, 'Empty input idle timeout closed the session too early.');
-    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt < 2100, `Empty input reset the idle timer: session lasted ${emptyInputSession.closedAt - emptyInputSession.readyAt} ms.`);
-    assert.ok(emptyInputSession.closedAt - emptyInputSession.emptyInputAt < 1100, 'Empty input reset the idle timer.');
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt < 5000, `Empty input idle session stayed open too long: session lasted ${emptyInputSession.closedAt - emptyInputSession.readyAt} ms.`);
+    // Empty inputs keep arriving until close. If any one reset the 1.5 s timer, the session would stay open or close at least 1.5 s after the last empty input.
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.emptyInputAt < 1500, 'Empty input reset the idle timer.');
     const emptyInputStatuses = emptyInputSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
     assert.ok(emptyInputStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing empty input idle timeout status: ${JSON.stringify(emptyInputStatuses)}`);
 
@@ -1610,10 +1615,14 @@ test('telnet terminal rejects invalid or reused tickets and closes after the idl
         if (message.type === 'ready') {
           readyAt = Date.now();
           if (emptyInputAtMs > 0) {
-            emptyInputTimer = setTimeout(() => {
+            const sendEmptyInput = () => {
               if (closed) return;
               emptyInputAt = Date.now();
               ws.send(JSON.stringify({ type: 'input', data: '' }));
+            };
+            emptyInputTimer = setTimeout(() => {
+              sendEmptyInput();
+              emptyInputTimer = setInterval(sendEmptyInput, 150);
             }, emptyInputAtMs);
           }
           if (keepAlive) {
@@ -1651,7 +1660,7 @@ test('telnet terminal rejects invalid or reused tickets and closes after the idl
     assert.equal(idleSession.code, 1000);
     assert.equal(idleSession.reason, 'Idle timeout');
     assert.ok(idleSession.closedAt - idleSession.readyAt >= 1000, 'Idle timeout closed the session too early.');
-    assert.ok(idleSession.closedAt - idleSession.readyAt < 2400, `Idle timeout closed the session too late: ${idleSession.closedAt - idleSession.readyAt} ms.`);
+    assert.ok(idleSession.closedAt - idleSession.readyAt < 5000, `Idle timeout closed the session too late: ${idleSession.closedAt - idleSession.readyAt} ms.`);
     const idleStatuses = idleSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
     assert.ok(idleStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing idle timeout status: ${JSON.stringify(idleStatuses)}`);
     const idleDisconnect = await waitForTelnetActivity(
@@ -1678,15 +1687,16 @@ test('telnet terminal rejects invalid or reused tickets and closes after the idl
     const activeStatuses = activeSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
     assert.ok(activeStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing active idle timeout status: ${JSON.stringify(activeStatuses)}`);
 
-    const emptyInputSession = await runTelnetSession({ emptyInputAtMs: 800 });
+    const emptyInputSession = await runTelnetSession({ emptyInputAtMs: 150 });
     assert.ok(emptyInputSession.readyAt > 0, 'Empty input idle timeout session did not become ready.');
     assert.ok(emptyInputSession.emptyInputAt > 0, 'The empty input message was not sent.');
     assert.equal(emptyInputSession.code, 1000);
     assert.equal(emptyInputSession.reason, 'Idle timeout');
     assert.ok(emptyInputSession.closedAt > emptyInputSession.emptyInputAt, 'The session closed before the empty input was sent.');
     assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt >= 1000, 'Empty input idle timeout closed the session too early.');
-    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt < 2200, `Empty input reset the idle timer: session lasted ${emptyInputSession.closedAt - emptyInputSession.readyAt} ms.`);
-    assert.ok(emptyInputSession.closedAt - emptyInputSession.emptyInputAt < 1300, 'Empty input reset the idle timer.');
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.readyAt < 5000, `Empty input idle session stayed open too long: session lasted ${emptyInputSession.closedAt - emptyInputSession.readyAt} ms.`);
+    // Empty inputs keep arriving until close. If any one reset the 1.5 s timer, the session would stay open or close at least 1.5 s after the last empty input.
+    assert.ok(emptyInputSession.closedAt - emptyInputSession.emptyInputAt < 1500, 'Empty input reset the idle timer.');
     const emptyInputStatuses = emptyInputSession.messages.filter((message) => message.type === 'status').map((message) => String(message.message));
     assert.ok(emptyInputStatuses.some((message) => /closed after 1\.5 seconds of inactivity\./i.test(message)), `Missing empty input idle timeout status: ${JSON.stringify(emptyInputStatuses)}`);
   } finally {

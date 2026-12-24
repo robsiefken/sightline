@@ -1194,7 +1194,7 @@ export function upsertDiscoveredAsset(
       external_id = ?, hostname = ?, ip = ?, mac = ?, type = ?, manufacturer = ?, model = ?, serial = ?, os = ?,
       os_version = ?, firmware = ?, status = ?, criticality = ?, location = ?, department = ?, subnet = ?, vlan = ?,
       gateway = ?, uptime_hours = ?, logged_on_user = ?, installed_apps = ?, ip_configurations = ?, cpu_model = ?, cpu_cores = ?, memory_gb = ?, memory_modules = ?, shares = ?, printers = ?, printer_health = ?, lldp_links = ?, pending_restart = ?, disk_gb = ?, open_ports = ?,
-      sources = ?, tags = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
+      sources = ?, tags = ?, notes = ?, cloud_provider = ?, cloud_region = ?, cloud_account_id = ?, instance_type = ?,
       manual_fields = ?, pending_changes = ?, last_seen = ?, last_scan_id = ?, updated_at = ?
     WHERE id = ?
   `).run(
@@ -1203,7 +1203,7 @@ export function upsertDiscoveredAsset(
     merged.department, merged.subnet, merged.vlan, merged.gateway, merged.uptimeHours, merged.loggedOnUser,
     JSON.stringify(merged.installedApps ?? []), JSON.stringify(merged.ipConfigurations ?? []), merged.cpuModel, merged.cpuCores,
     merged.memoryGb, JSON.stringify(merged.memoryModules ?? []), JSON.stringify(merged.shares ?? []), JSON.stringify(merged.printers ?? []), merged.printerHealth ? JSON.stringify(merged.printerHealth) : null, JSON.stringify(merged.lldpLinks ?? []), merged.pendingRestart ? JSON.stringify(merged.pendingRestart) : null, merged.diskGb, JSON.stringify(merged.openPorts), JSON.stringify(merged.sources),
-    JSON.stringify(merged.tags), merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
+    JSON.stringify(merged.tags), merged.notes, merged.cloudProvider, merged.cloudRegion, merged.cloudAccountId, merged.instanceType,
     JSON.stringify([...manualFields]), JSON.stringify(pending), merged.lastSeen, merged.lastScanId, merged.updatedAt, merged.id,
   );
 

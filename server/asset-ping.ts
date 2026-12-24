@@ -47,13 +47,7 @@ export async function pingAssetStatus(
     try {
       tcp = await tcpFallbackFn(target.ip);
     } catch { /* treat as unknown */ }
-    if (tcp.reachable === true) {
-      reachable = true;
-      replyMs = null;
-      error = undefined;
-    } else if (tcp.reachable === false) {
-      reachable = false;
-    } else {
+    if (tcp.reachable === null) {
       return {
         asset: null,
         checked: false,
@@ -62,6 +56,9 @@ export async function pingAssetStatus(
         error: 'No ICMP reply and no TCP answer. The host may block probes, so the status is unchanged.',
       };
     }
+    reachable = tcp.reachable;
+    replyMs = null;
+    error = undefined;
   }
   let asset: Asset | null = null;
   if (reachable === true) asset = setAssetLiveStatus(target.id, 'online');

@@ -41,8 +41,8 @@ export async function pingAssetStatus(
   let reachable = ping.reachable;
   let replyMs = ping.replyMs;
   let error = ping.error;
-  if (reachable === false) {
-    // ICMP can be blocked while the host is up. Try TCP before marking the asset Offline.
+  if (reachable !== true) {
+    // ICMP can be blocked, or the server may have no usable ping command. Try TCP before giving up.
     let tcp: QuickTcpResult = { reachable: null };
     try {
       tcp = await tcpFallbackFn(target.ip);
@@ -53,7 +53,7 @@ export async function pingAssetStatus(
         checked: false,
         reachable: null,
         replyMs: null,
-        error: 'No ICMP reply and no TCP answer. The host may block probes, so the status is unchanged.',
+        error: ping.error ?? 'No ICMP reply and no TCP answer. The host may block probes, so the status is unchanged.',
       };
     }
     reachable = tcp.reachable;

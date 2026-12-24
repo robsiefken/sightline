@@ -3827,16 +3827,16 @@ test('LLDP scan adds TP-Link EAP and switch hardware facts from SNMP neighbour t
       ],
       rows: [[1, 5, 1, 4, Buffer.from([0xaa, 0xbb, 0xcc, 0x11, 0x22, 0x33]), 5, 'eth0', 'eth0', 'EAP670-Lobby', 'EAP670(EU) v1.0.3', Buffer.from([0x30]), Buffer.from([0x30])]],
     },
-  ]);
+  ], '127.0.0.3');
   const credRes = await api('POST', '/api/credentials', {
-    name: 'LLDP mock switch SNMP profile', kind: 'snmp_v2c', hostHint: '127.0.0.1',
+    name: 'LLDP mock switch SNMP profile', kind: 'snmp_v2c', hostHint: '127.0.0.3',
     fields: { port: String(port) }, secret: { community: 'public' },
   });
   assert.equal(credRes.status, 201);
   const credId = credRes.json.credential.id;
   try {
     const created = await api('POST', '/api/scans', {
-      name: 'LLDP EAP inventory scan', target: '127.0.0.1', mode: 'live', profile: 'lldp',
+      name: 'LLDP EAP inventory scan', target: '127.0.0.3', mode: 'live', profile: 'lldp',
       protocols: ['lldp'], credentialIds: [credId],
     });
     assert.equal(created.status, 201);
@@ -3928,19 +3928,19 @@ test('LLDP scan keeps one real link for answering peers and adds a reverse link 
   const agentA = await startMockSnmpAgent(port, switchScalars('mock-lldp-peer-a'), lldpTables(5, 'GE1/0/5', [
     { chassis: Buffer.from([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x02]), portId: 'GE1/0/8', systemName: 'mock-lldp-peer-b', systemDesc: switchDesc, caps: Buffer.from([0x20]) },
     { chassis: Buffer.from([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x03]), portId: 'eth0', systemName: 'mock-silent-printer', systemDesc: 'HP LaserJet printer', caps: Buffer.from([0x01]) },
-  ]), '127.0.0.1');
+  ]), '127.0.0.4');
   const agentB = await startMockSnmpAgent(port, switchScalars('mock-lldp-peer-b'), lldpTables(8, 'GE1/0/8', [
     { chassis: Buffer.from([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x01]), portId: 'GE1/0/5', systemName: 'mock-lldp-peer-a', systemDesc: switchDesc, caps: Buffer.from([0x20]) },
-  ]), '127.0.0.2');
+  ]), '127.0.0.5');
   const credRes = await api('POST', '/api/credentials', {
-    name: 'LLDP reverse link mock profile', kind: 'snmp_v2c', hostHint: '127.0.0.1',
+    name: 'LLDP reverse link mock profile', kind: 'snmp_v2c', hostHint: '127.0.0.4',
     fields: { port: String(port) }, secret: { community: 'public' },
   });
   assert.equal(credRes.status, 201);
   const credId = credRes.json.credential.id;
   try {
     const created = await api('POST', '/api/scans', {
-      name: 'LLDP reverse link scan', target: '127.0.0.1-127.0.0.2', mode: 'live', profile: 'lldp',
+      name: 'LLDP reverse link scan', target: '127.0.0.4-127.0.0.5', mode: 'live', profile: 'lldp',
       protocols: ['lldp'], credentialIds: [credId],
     });
     assert.equal(created.status, 201);

@@ -90,6 +90,68 @@ test('asset ping sets Offline when the ping gets no reply and TCP reports the ho
   }
 });
 
+test('asset ping uses the TCP fallback when the ping command is missing and sets Online', async () => {
+  const asset = createAsset({ hostname: 'PING-MISSING-COMMAND-HOST', ip: '192.0.2.23', status: 'offline' });
+  try {
+    const fallbackHosts: string[] = [];
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: null, replyMs: null, error: 'The ping command is not available on the Sightline server.' }),
+      async (host) => { fallbackHosts.push(host); return { reachable: true }; },
+    );
+    assert.deepEqual(fallbackHosts, ['192.0.2.23']);
+    assert.equal(outcome.checked, true);
+    assert.equal(outcome.reachable, true);
+    assert.equal(outcome.replyMs, null);
+    assert.equal(outcome.asset?.status, 'online');
+    assert.equal(dbApi.getAsset(asset.id)?.status, 'online');
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
+test('asset ping uses the TCP fallback when raw ping is not permitted and sets Offline', async () => {
+  const asset = createAsset({ hostname: 'PING-NOT-PERMITTED-HOST', ip: '192.0.2.24', status: 'online' });
+  try {
+    const fallbackHosts: string[] = [];
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: null, replyMs: null, error: 'The ping command is not permitted on the Sightline server.' }),
+      async (host) => { fallbackHosts.push(host); return { reachable: false }; },
+    );
+    assert.deepEqual(fallbackHosts, ['192.0.2.24']);
+    assert.equal(outcome.checked, true);
+    assert.equal(outcome.reachable, false);
+    assert.equal(outcome.asset?.status, 'offline');
+    assert.equal(dbApi.getAsset(asset.id)?.status, 'offline');
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
+test('asset ping keeps the ping error and status when the ping command cannot run and TCP cannot tell', async () => {
+  const asset = createAsset({ hostname: 'PING-NO-COMMAND-NO-TCP-HOST', ip: '192.0.2.25', status: 'online' });
+  const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
+  dbApi.db.prepare('UPDATE assets SET updated_at = ? WHERE id = ?').run(oldUpdatedAt, asset.id);
+  try {
+    let fallbackCalls = 0;
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: null, replyMs: null, error: 'The ping command is not permitted on the Sightline server.' }),
+      async () => { fallbackCalls += 1; return { reachable: null }; },
+    );
+    assert.equal(fallbackCalls, 1);
+    assert.equal(outcome.checked, false);
+    assert.equal(outcome.reachable, null);
+    assert.equal(outcome.asset, null);
+    assert.match(outcome.error ?? '', /not permitted/i);
+    assert.equal(dbApi.getAsset(asset.id)?.status, 'online');
+    assert.equal(dbApi.getAsset(asset.id)?.updatedAt, oldUpdatedAt);
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
 test('asset ping sets Online when ICMP gets no reply but a TCP fallback connects', async () => {
   const asset = createAsset({ hostname: 'PING-BLOCKED-ICMP-HOST', ip: '192.0.2.21', status: 'offline' });
   try {

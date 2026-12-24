@@ -699,7 +699,7 @@ export interface QuickTcpResult {
   reachable: boolean | null;
 }
 
-export const QUICK_TCP_FALLBACK_PORTS = [80, 443, 22, 445, 3389, 9100, 631, 8080];
+const QUICK_TCP_FALLBACK_PORTS = [80, 443, 22, 445, 3389, 9100, 631, 8080];
 
 /** Check a few TCP ports when ICMP gets no reply. A connection or refusal proves the host is up. */
 export function quickTcpReachable(hostInput: string, ports: number[] = QUICK_TCP_FALLBACK_PORTS, timeoutMs = 800): Promise<QuickTcpResult> {

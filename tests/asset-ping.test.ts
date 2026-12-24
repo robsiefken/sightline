@@ -54,6 +54,24 @@ test('asset ping sets Online when the ping gets a reply', async () => {
   }
 });
 
+test('asset ping does not run the TCP fallback when the ping gets a reply', async () => {
+  const asset = createAsset({ hostname: 'PING-NO-FALLBACK-HOST', ip: '192.0.2.11', status: 'unknown' });
+  let fallbackCalls = 0;
+  try {
+    const outcome = await assetPing.pingAssetStatus(
+      asset,
+      async () => ({ reachable: true, replyMs: 2 }),
+      async () => { fallbackCalls += 1; return { reachable: true }; },
+    );
+    assert.equal(outcome.checked, true);
+    assert.equal(outcome.reachable, true);
+    assert.equal(outcome.asset?.status, 'online');
+    assert.equal(fallbackCalls, 0);
+  } finally {
+    dbApi.deleteAsset(asset.id);
+  }
+});
+
 test('asset ping sets Offline when the ping gets no reply and TCP reports the host unreachable', async () => {
   const asset = createAsset({ hostname: 'PING-NO-REPLY-HOST', ip: '192.0.2.20', status: 'online' });
   try {
